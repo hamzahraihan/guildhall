@@ -1,0 +1,57 @@
+# M0 host contract
+
+Status: verified against OpenCode v2.4.3 (`@opencode/cli`, Windows 11, pwsh) with plugin SDK `@opencode/plugin` 2.0.12 at `C:\Users\Asep Saepuloh\.config\opencode\node_modules\@opencode\plugin`. Evidence: the SDK type declarations (`dist/promise/*.d.ts`), the running server's OpenAPI document (`GET /openapi.json`), and the live diamond run of 2026-12-09 (issue #1, see the last section).
+
+## Plugin API shape
+
+The v2 plugin API is `define(plugin)` from `@opencode/plugin/promise`: `Plugin = { id: string, setup(context) => Cleanup | void }`. This is a domain-object API, not v1 hooks. `setup` receives domains: `app`, `location`, `options`, `agent`, `aisdk`, `command`, `event`, `experimental.terminal`, `integration`, `mcp`, `model`, `generate`, `permission`, `plugin`, `provider`, `reference`, `rpc`, `session`, `shell`, `skill`, `storage`, `tool`, `vcs`, `websearch`, `worktree`.
+
+Registration is `transform(editor, callback)` for each domain and `hook(name, callback)` for hookable domains; both return `{ dispose }` registrations. `PluginOptions` is `Readonly<Record<string, any>>`: free-form values from the plugin's entry in the OpenCode config.
+
+## Decision matrix (spec section 14)
+
+| Question | Answer | Evidence | Decision |
+| --- | --- | --- | --- |
+| Can a plugin register agents? | Yes. `AgentEditor` has no `add`, but `update(id, draft)` creates the agent when the id is absent. | `agent.d.ts`; docs/build/plugins server page ("The update method creates the agent if it does not exist"); live-verified 2026-12-09 | Register the three default agents from `setup()` via `agent.transform` + `editor.update`. No opencode.json `agents` map needed. |
+| Can a before-execute hook edit `subagent` input? | Yes. `execute.before` receives mutable `{ tool: string, sessionID, agent, messageID, id, input: unknown }`. | `tool.d.ts` `ToolHooks` | Hook `execute.before`, match the subagent tool name from `tool.list()`, inject the brief into `input`. |
+| Can a model be set per call? | Yes. `session.create` accepts `model: Model.Ref` and `agent: Agent.ID`, and `session.switchModel` exists. | `/api/session` request body | Set the tier's model at child-session creation. |
+| Is the child session id readable? | Yes. `session.create({ parentID })` returns the child `Session.Info` with its `id` (idempotent when `id` is passed). | `/api/session` request body; `session.d.ts` | Bind the node to the child session id at dispatch. |
+| Does the host deliver completions to the parent? | Yes. "Each time the child finishes running, it sends its last reply to the parent as a `<background-result kind="subagent">` message and wakes the parent, unless the parent has a staged revert." | `/api/session` request body | Consume the completion; keep `graph status` plus the stall nudge as the safety net. |
+| Are idle and error events exposed? | Yes. From the host's event manifest (`@opencode/schema/dist/event-manifest.d.ts`): completion is `session.execution.succeeded` (with `.started`, `.failed`, `.interrupted`); idle is `session.idle` and `session.status` (status type `idle`/`retry`/…); there is no `session.error` — failures surface as `session.execution.failed`, `session.step.failed`, `session.tool.failed`, `session.retry.scheduled`. Live behavior confirmed 2026-12-09: each child completion woke the Guildmaster. | `event-manifest.d.ts`; `event.d.ts`; live run | Subscribe via `event.subscribe`; treat `session.execution.*` as the child lifecycle signal. Subscriber-level capture against a live stream is still pending (the run server's INFO log did not carry session events); do not block on it before #9/#11. |
+| Can the prompt hook rewrite a message? | Yes. `SessionHooks.prompt` receives `{ prompt: SessionPrompt, ... }` with a mutable `prompt`. | `session.d.ts` | Rewrite the cue word (`/quest`) in the prompt hook. |
+| Can permissions deny `subagent` to workers? | Yes. `Agent.Info.permissions` is `[{ action, resource, effect: allow \| deny \| ask }]`, `session.create` accepts `permissions` (child inherits the parent's rules unless passed), and the `permission.evaluate` hook can mutate the effect. | `agent.d.ts`, `session.d.ts`, `permission.d.ts` | Deny `subagent` on the Construct's ruleset and pass it at child creation; keep the evaluate hook as a backstop. |
+| Is the shell hook mutable? | Yes. `create.before` receives mutable `{ command, cwd, timeout, shell, env }`. | `shell.d.ts` | Use it to enforce the `done` policy and scrub the environment. |
+| Subagent depth default, minimum host version | Depth is 1 in this deployment. Minimum host version: v2.4.3. | Environment | Record depth 1; pin host ≥ 2.4.3. |
+
+## Other verified facts
+
+- Tools are registered through `ToolDomain.transform(ToolEditor { list, get, namespace, add, update, remove })`. `Tool.Info = { name, input, description, execute(input, ctx), output?, options?: { namespace?, permission?, codemode?, pinned? } }`. `Tool.Context = { sessionID, agent, messageID, id, progress }`; the plugin context adds `signal` and a `progress` promise.
+- **Live finding (2026-12-09): a tool that returns `output` but declares no `output` schema has its result rejected host-side** ("declared output without an output schema") — in Code Mode the model sees a rejection even though the tool's side effects ran. Both Guildhall tools now declare `output: { type: "object", properties: { output: { type: "string" } }, required: ["output"] }` and results reach the model.
+- `app.version` is a string (e.g. `"2.4.3"`); `setup()` refuses hosts older than 2.4.3 with a clear error (`assertHostVersion` in `src/adapter/plugin.ts`).
+- Plugin package loading from a local directory works via the package's `exports["."]` entrypoint, referenced from `opencode.json` as `{ "package": "<abs-path>", "options": {...} }` (verified live in a scratch project; `opencode plugin list` shows it as `guildhall`). Project config lives at the project root or under `.opencode/`; config edits reload live.
+- `session.prompt` and `session.synthetic` both accept `{ id?, text, files?, agents?, skills?, metadata?, delivery?: "steer" | "queue", resume? }`. `resume: false` queues without starting the agent. `synthetic` adds a `description` and is the injection path with a short transcript label; both are idempotent on `id`.
+- `session.shell`, `session.command`, `session.interrupt`, `session.wait`, `session.background`, `session.compact`, `session.move`, `session.switchAgent`, `session.switchModel` exist on the server, so the plugin can drive sessions without the CLI.
+- `WorktreeDomain` lets a plugin register a worktree implementation (`create/remove/list` with an `AbortSignal`); later registrations win. `VcsDomain` likewise for VCS implementations. The host's own worktree API (`/api/worktree`) takes `{ projectID, from?, branch?, directory?, name? }`.
+- `CommandEditor.add` lets a plugin register commands, so `/quest` can be a plugin command instead of only a cue word.
+- Child sessions inherit the parent's `metadata` and permission rules unless overridden.
+- Session status, messages, diffs, context and inbox are all readable over REST, so a dead orchestrator can be reconstructed from the host as well as from the ledger.
+
+## Cold-start baseline
+
+Not yet measured. Count the first request's system prompt, tool schemas, agent descriptions and skill descriptions with and without Guildhall loaded, using the same config and a fixed tokenizer, and record both numbers here (spec section 13). Budget: at most 3,000 tokens of overhead. (Tracked by issue #4.)
+
+## Live diamond check (issue #1, 2026-12-09)
+
+A scratch git repo (`G:\Temp\tmp\opencode\guildhall-live1`, throwaway) ran the full diamond on the real host: `opencode run --agent guildmaster --model opencode/muse-ember-1.1-free --auto`, plugin loaded from this repo via `opencode.jsonc`, plan at `.guild/plans/current.md` — scout root → alpha/beta constructs (parallel, disjoint writes) → merge (integrate role, read-only verification). Each construct's done command (`npm run test-a` / `test-b` / `test-all`) was allowlisted and re-run server-side by `guild_report`.
+
+Result (second run, after the fixes below): all four nodes `done` on attempt 1; 29 ledger events with contiguous seqs; 3 `gate_result` events all exit 0; wall time 92 s (ledger timestamps 03:48:18–03:49:50 UTC); `alpha.txt` = exactly `ALPHA`, `beta.txt` = exactly `BETA` (byte-verified); `git status` showed only the two node outputs plus the harness transcript. Child sessions: scout `ses_da7154439ffdy5pTe50yzvcW0l`, alpha `ses_da714a81cffe0u0H5Wt9Kz2sLf`, beta `ses_da714a812ffezOE6AOQrpGk8Xa`, merge `ses_da7142f3dffen04qNBneiCUCJs`. The Guildmaster saw real `guild_graph` outputs and drove `next → brief → dispatch` without reading the ledger directly.
+
+Three host-contract surprises found and fixed in the adapter during the first live run:
+
+1. **Missing tool output schema** (above): results were rejected host-side while side effects applied. Fixed by declaring `output` on both tools.
+2. **No tamper baseline**: the judge compared live `git status --porcelain` against the write set, so the harness's own untracked transcript file tripped `tampered` for the scout. Fixed: `guild_graph brief` snapshots the changed paths as the node's baseline; the judge only counts changes since the brief. Protected-path checks are unaffected.
+3. **Ledger seq race**: parallel alpha/beta reports opened the store at the same seq and duplicated it, bricking later opens ("ledger out of order"). Fixed: all ledger open/append sequences serialize through one promise chain (`ToolsState.serialize`); the done command runs outside the lock and phase B re-opens the store fresh. Regression-tested with genuinely concurrent reports.
+
+Known tradeoff, recorded deliberately: in a shared tree, sibling write sets excuse changed paths at report time (a parallel node's own files cannot be attributed by `git status`). A node writing a *dispatchable* sibling's files would not be flagged by the write-set check; protected paths always are. Isolated workspaces (issue #12) remove the need for the excuse.
+
+Host version gate: `setup()` throws for hosts older than 2.4.3 or with an unparseable version string, before registering anything.
