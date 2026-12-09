@@ -99,3 +99,12 @@ the file. Keys: `tiers` (model fallback chains per tier), `shell`, `cue`,
 `ledger.snapshotEvery`, and `integrations` (`sandbox`, `workspace`:
 `auto`, `off`, or a provider name). Unknown keys warn; invalid values fail
 plugin load with the file and key named. See `docs/spec.md` section 9.
+
+When a tier chain is configured (`tiers.standard: ["model-a", "model-b"]`,
+`backoffMs` between steps), a provider failure (429/5xx/timeout/unavailable
+model) retries the node on the next model in the chain after the backoff, in
+a fresh child session; the model tried is recorded per attempt in the ledger
+and shown by `guild_graph status`. Exhausting the chain (or `maxAttempts`)
+fails the node with reason `provider` and dependents follow `runWhen`. With
+no chains configured, dispatch is unchanged. Token-usage events are not yet
+emitted by the adapter, so the run token ceiling has no live source yet.

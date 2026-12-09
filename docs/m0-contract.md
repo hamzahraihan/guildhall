@@ -33,6 +33,16 @@ Registration is `transform(editor, callback)` for each domain and `hook(name, ca
 - `session.shell`, `session.command`, `session.interrupt`, `session.wait`, `session.background`, `session.compact`, `session.move`, `session.switchAgent`, `session.switchModel` exist on the server, so the plugin can drive sessions without the CLI.
 - `WorktreeDomain` lets a plugin register a worktree implementation (`create/remove/list` with an `AbortSignal`); later registrations win. `VcsDomain` likewise for VCS implementations. The host's own worktree API (`/api/worktree`) takes `{ projectID, from?, branch?, directory?, name? }`.
 - `CommandEditor.add` lets a plugin register commands, so `/quest` can be a plugin command instead of only a cue word. **Verified live (issue #5, 2026-12-09):** plugin-registered `/plan` and `/execute` fire under `opencode run`; the command handler's `session.prompt({ sessionID, text, delivery })` delivers the template into the invoking session. `/plan` wrote a parser-valid plan and `/execute <name>` drove it to `done` (gate exit 0) in a scratch project.
+- **Tier-chain dispatch (verified live, issue #7, 2026-12-09):** the built-in
+  `subagent` tool accepts a `model` input field mutated by an `execute.before`
+  hook — no schema rejection. An unavailable model fails **synchronously**
+  inside the tool call ("Model X is not available"), surfacing as a tool
+  `execute.after` error (`{ status: "error" }`), *not* as
+  `session.execution.failed` (no child session ever exists). Guildhall
+  therefore records the provider failure from the hook's pending binding on
+  `execute.after` error, and from `session.execution.failed` for failures
+  inside a started child session. The model actually tried per attempt is
+  recorded on `node_dispatched` (tracker lookup at report time).
 - Child sessions inherit the parent's `metadata` and permission rules unless overridden.
 - Session status, messages, diffs, context and inbox are all readable over REST, so a dead orchestrator can be reconstructed from the host as well as from the ledger.
 
