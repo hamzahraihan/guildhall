@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadGuildhallConfig } from '../src/adapter/config.ts';
+import plugin from '../src/adapter/plugin.ts';
 import { ConfigError, parseJsonc, resolveGuildhallConfig } from '../src/core/config.ts';
 import { DEFAULT_DONE_ALLOWLIST } from '../src/core/done-policy.ts';
 import { parsePlanFile } from '../src/core/plan.ts';
@@ -263,5 +264,72 @@ describe('adapter file discovery', () => {
     const badPath = join(root, '.opencode', 'guildhall.jsonc');
     writeFileSync(badPath, '{ "shell": }', 'utf8');
     expect(() => loadGuildhallConfig({ workspaceRoot: root, homeDir: home })).toThrow(badPath);
+  });
+});
+describe('plugin wiring', () => {
+  it('reads the quest cue and caps from guildhall.jsonc', async () => {
+    const root = tempDir('guildhall-config-plugin-');
+    mkdirSync(join(root, '.opencode'), { recursive: true });
+    writeFileSync(
+      join(root, '.opencode', 'guildhall.jsonc'),
+      '{ "cue": "gq", "caps": { "maxNodes": 1 }, "paths": { "plansDir": "plans" } }',
+      'utf8',
+    );
+    mkdirSync(join(root, 'plans'), { recursive: true });
+    writeFileSync(
+      join(root, 'plans', 'current.md'),
+      [
+        '# Plan',
+        '',
+        '```guild-graph',
+        'nodes:',
+        '  - id: a',
+        '    role: scout',
+        '    goal: Look.',
+        '  - id: b',
+        '    role: scout',
+        '    goal: Also look.',
+        '```',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const added: Array<{ name: string; execute: (input: Record<string, unknown>, ctx: never) => Promise<unknown> }> = [];
+    let promptHook: ((input: { sessionID: string; prompt: { text: string } }) => void) | undefined;
+    const context = {
+      app: { version: '2.4.3' },
+      options: {},
+      location: { directory: root },
+      agent: { transform: () => ({ dispose() {} }) },
+      session: {
+        hook: (_name: string, callback: (input: { sessionID: string; prompt: { text: string } }) => void) => {
+          promptHook = callback;
+          return { dispose() {} };
+        },
+      },
+      tool: {
+        transform: (callback: (editor: { add(tool: unknown): void }) => void) => {
+          callback({ add: (entry) => added.push(entry as never) });
+        },
+      },
+    };
+    await plugin.setup(context as never);
+
+    // Cue: only the configured word triggers the quest rewrite.
+    expect(promptHook).toBeDefined();
+    const hook = promptHook!;
+    const questInput = { sessionID: 's1', prompt: { text: 'gq fix the parser' } };
+    hook(questInput);
+    expect(questInput.prompt.text).toContain('Quest (cue "gq")');
+    const plainInput = { sessionID: 's2', prompt: { text: 'quest fix the parser' } };
+    hook(plainInput);
+    expect(plainInput.prompt.text).toBe('quest fix the parser');
+
+    // Caps + paths: the two-node plan under plans/ exceeds the configured cap.
+    const graph = added.find((tool) => tool.name === 'guild_graph');
+    expect(graph).toBeDefined();
+    await expect(graph!.execute({ action: 'next' }, {} as never)).rejects.toThrow(/over the 1-node limit/);
+    expect(existsSync(join(root, '.guild', 'runs', 'current'))).toBe(false);
   });
 });

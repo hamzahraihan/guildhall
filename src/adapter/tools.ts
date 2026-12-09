@@ -21,11 +21,13 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { composeBrief, type BriefNote } from '../core/brief.ts';
+import type { Caps } from '../core/caps.ts';
+import type { GuildhallConfig } from '../core/config.ts';
 import { decideDone } from '../core/done-policy.ts';
 import { fingerprintNode } from '../core/fingerprint.ts';
 import { dispatch, next, reportReceived, verify } from '../core/graph.ts';
 import { LedgerStore } from '../core/ledger/store.ts';
-import { parsePlanFile } from '../core/plan.ts';
+import { parsePlanFile, type PlanLimits } from '../core/plan.ts';
 import { doneOutputPath, nullSandbox } from '../core/ports.ts';
 import { redactText, redactValue } from '../core/redact.ts';
 import { judgeReport, type DoneEvidence, type ReportVerdict } from '../core/report.ts';
@@ -71,6 +73,18 @@ export interface GuildToolDeps {
   /** True when the workspace gives each node an isolated tree. */
   isolated?: boolean;
   env?: Record<string, string | undefined>;
+  /** Run caps from guildhall.jsonc: maxNodes bounds plan parsing, maxAttempts is the per-node default. */
+  caps?: Caps;
+  /** Ledger snapshot interval in events (config `ledger.snapshotEvery`). */
+  snapshotEvery?: number;
+  /** Declared shell for done commands (config `shell`). */
+  shell?: string;
+  /**
+   * The resolved guildhall.jsonc. Tier chains, integration toggles and agent
+   * toggles are read by later lanes (#7, #12, #13); tools consume the concrete
+   * fields above today.
+   */
+  guildhallConfig?: GuildhallConfig;
 }
 
 /**
@@ -341,7 +355,7 @@ async function executeDone(deps: GuildToolDeps, spec: NodeSpec, sessionID: strin
   const exitCode = deps.runCommand
     ? await deps.runCommand(command, outputPath)
     : (
-        await nullSandbox().run(command, {
+        await nullSandbox(deps.shell ? { shell: deps.shell } : {}).run(command, {
           cwd: deps.workspaceRoot,
           outputPath,
           timeoutMs: 30 * 60_000,
@@ -377,7 +391,12 @@ function recordVerdict(store: LedgerStore, run: RunState, nodeId: string, verdic
 // ---------------------------------------------------------------------------
 
 function loadPlan(deps: GuildToolDeps): Plan {
-  return parsePlanFile(readFileSync(deps.planPath, 'utf8'));
+  const limits: PlanLimits = {};
+  if (deps.caps) {
+    limits.maxNodes = deps.caps.maxNodes;
+    limits.maxAttempts = deps.caps.maxAttempts;
+  }
+  return parsePlanFile(readFileSync(deps.planPath, 'utf8'), limits);
 }
 
 function openStore(deps: GuildToolDeps): LedgerStore {
@@ -385,6 +404,7 @@ function openStore(deps: GuildToolDeps): LedgerStore {
     dir: deps.runDir,
     runId: deps.runId,
     ...(deps.now ? { now: deps.now } : {}),
+    ...(deps.snapshotEvery !== undefined ? { snapshotEvery: deps.snapshotEvery } : {}),
     redact: (payload) => redactValue(payload, deps.env ?? process.env),
   });
 }

@@ -56,7 +56,19 @@ npm run sim -- path/to/plan.md [--isolated] [--fail ids] [--fail-once ids] \
 ## Configure in OpenCode
 
 The plugin registers two tools, `guild_graph` (next/status/brief) and
-`guild_report`, plus a prompt hook that expands the quest cue. Agent definitions
-live in the `agents` map of `opencode.json` (v2 has no agent markdown directory);
-skills are listed under `skills`; commands such as `/plan` and `/execute` are
-command templates under `commands`.
+`guild_report`, plus a prompt hook that expands the quest cue. It also
+registers the Guildmaster, Scout and Construct agents itself through the
+agent editor (v2 has no agent markdown directory); commands such as `/plan`
+and `/execute` are command templates under `commands`.
+
+### `guildhall.jsonc`
+
+Guildhall reads its own config file: project `.opencode/guildhall.jsonc`
+wins over global `~/.config/opencode/guildhall.jsonc`, which wins over
+built-in defaults. Values set in `opencode.json` plugin options override
+the file. Keys: `tiers` (model fallback chains per tier), `shell`, `cue`,
+`caps` (`maxNodes`, `maxAttempts`, `maxTokens`), `doneAllowlist`, `agents`
+(`cartographer`, `arbiter` toggles), `paths` (`plansDir`, `runsDir`),
+`ledger.snapshotEvery`, and `integrations` (`sandbox`, `workspace`:
+`auto`, `off`, or a provider name). Unknown keys warn; invalid values fail
+plugin load with the file and key named. See `docs/spec.md` section 9.

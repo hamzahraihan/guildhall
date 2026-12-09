@@ -3,8 +3,9 @@
  * See docs/m0-contract.md for the verified host contract. This is the thin
  * adapter: domain logic lives in src/core, tool bodies in ./tools.ts.
  */
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { Plugin } from '@opencode/plugin';
+import { loadGuildhallConfig } from './config.ts';
 import { createGuildTools } from './tools.ts';
 import { QuestSessions, installQuestHook } from './quest.ts';
 import { GUILD_AGENTS } from './agents.ts';
@@ -31,7 +32,11 @@ export function assertHostVersion(version: string): void {
   }
 }
 
-/** Options read from the plugin's entry in opencode.json (PluginOptions is free-form). */
+/**
+ * Options read from the plugin's entry in opencode.json (PluginOptions is
+ * free-form). These override `guildhall.jsonc` values for the same fields:
+ * the opencode.json entry is the closest, most explicit configuration.
+ */
 export interface GuildhallOptions {
   /** Active run id under `.guild/runs/`. Defaults to "current". */
   runId?: string;
@@ -53,18 +58,37 @@ export default Plugin.define({
     assertHostVersion(context.app.version);
     const options = context.options as GuildhallOptions;
     const workspaceRoot = context.location.directory;
+    // guildhall.jsonc (project > global > defaults); plugin options below
+    // override the same-named values. Integration toggles are resolved into
+    // the config now; the providers that read them land in issues #12/#13,
+    // so until then the capability flags stay option-driven and the null
+    // ports record their degradations.
+    const { config, warnings } = loadGuildhallConfig({ workspaceRoot });
+    for (const warning of warnings) console.warn(`[guildhall] ${warning}`);
     const runId = options.runId ?? 'current';
-    const planPath = options.planPath ?? join(workspaceRoot, '.guild', 'plans', `${runId}.md`);
+    const plansDir = isAbsolute(config.paths.plansDir)
+      ? config.paths.plansDir
+      : join(workspaceRoot, config.paths.plansDir);
+    const runsDir = isAbsolute(config.paths.runsDir)
+      ? config.paths.runsDir
+      : join(workspaceRoot, config.paths.runsDir);
+    const planPath = options.planPath ?? join(plansDir, `${runId}.md`);
+    const cue = options.cue ?? config.cue;
     const questSessions = new QuestSessions();
     const tools = createGuildTools({
       workspaceRoot,
       runId,
-      runDir: join(workspaceRoot, '.guild', 'runs', runId),
+      runDir: join(runsDir, runId),
       planPath,
       sandboxed: options.sandboxed ?? false,
       quest: (sessionID) => (options.quest ?? false) || questSessions.isQuest(sessionID),
       isolated: options.isolated ?? false,
       env: process.env,
+      doneAllowlist: config.doneAllowlist,
+      caps: config.caps,
+      snapshotEvery: config.ledger.snapshotEvery,
+      guildhallConfig: config,
+      ...(config.shell ? { shell: config.shell } : {}),
     });
     context.tool.transform((editor) => {
       for (const tool of tools) {
@@ -92,7 +116,7 @@ export default Plugin.define({
     await installQuestHook(context, {
       sessions: questSessions,
       planPath,
-      ...(options.cue ? { cue: options.cue } : {}),
+      ...(cue ? { cue } : {}),
     });
   },
 });
