@@ -402,6 +402,11 @@ function openRun(deps: GuildToolDeps, plan: Plan): { store: LedgerStore; run: Ru
     for (const spec of plan.nodes) {
       store.append('node_added', { spec, fingerprint: fingerprintNode(spec, readBriefFile) });
     }
+    // Null ports degrade honestly (docs/spec.md section 15): one degradation
+    // event per missing capability, recorded once at seed time; the fold
+    // deduplicates by kind, so a resumed run never re-records.
+    if (!deps.sandboxed) store.append('degradation', { kind: 'no_sandbox' });
+    if (!deps.isolated) store.append('degradation', { kind: 'no_workspace_isolation' });
     run = store.fold();
   }
   return { store, run };
