@@ -302,6 +302,7 @@ describe('plugin wiring', () => {
       options: {},
       location: { directory: root },
       agent: { transform: () => ({ dispose() {} }) },
+      command: { transform: () => ({ dispose() {} }) },
       session: {
         hook: (_name: string, callback: (input: { sessionID: string; prompt: { text: string } }) => void) => {
           promptHook = callback;

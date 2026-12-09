@@ -6,6 +6,7 @@
 import { isAbsolute, join } from 'node:path';
 import { Plugin } from '@opencode/plugin';
 import { loadGuildhallConfig } from './config.ts';
+import { installGuildCommands } from './commands.ts';
 import { createGuildTools } from './tools.ts';
 import { QuestSessions, installQuestHook } from './quest.ts';
 import { GUILD_AGENTS } from './agents.ts';
@@ -88,6 +89,8 @@ export default Plugin.define({
       caps: config.caps,
       snapshotEvery: config.ledger.snapshotEvery,
       guildhallConfig: config,
+      plansDir,
+      runsDir,
       ...(config.shell ? { shell: config.shell } : {}),
     });
     context.tool.transform((editor) => {
@@ -113,6 +116,7 @@ export default Plugin.define({
         });
       }
     });
+    await installGuildCommands(context, { plansDir, maxNodes: config.caps.maxNodes });
     await installQuestHook(context, {
       sessions: questSessions,
       planPath,

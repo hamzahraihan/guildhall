@@ -1,0 +1,151 @@
+/**
+ * Command template tests (issue #5): /plan and /execute prompt building,
+ * argument parsing, and registration through a mock plugin context.
+ */
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import plugin from '../src/adapter/plugin.ts';
+import {
+  executePrompt,
+  executeUsageText,
+  parseExecuteArgs,
+  parsePlanArgs,
+  planPrompt,
+} from '../src/core/commands.ts';
+
+const PLANS_DIR = join('root', '.guild', 'plans');
+
+describe('command argument parsing', () => {
+  it('parses /plan <name> <request>', () => {
+    expect(parsePlanArgs('demo add alpha.txt')).toEqual({ name: 'demo', request: 'add alpha.txt' });
+    expect(parsePlanArgs('demo')).toEqual({ name: 'demo', request: '' });
+    expect(parsePlanArgs('  demo   spaced   out  ')).toEqual({ name: 'demo', request: 'spaced out' });
+  });
+
+  it('treats a non-slug first token as part of the request', () => {
+    expect(parsePlanArgs('fix: the parser')).toEqual({ name: null, request: 'fix: the parser' });
+    expect(parsePlanArgs('')).toEqual({ name: null, request: '' });
+    expect(parsePlanArgs('../x steal')).toEqual({ name: null, request: '../x steal' });
+  });
+
+  it('parses /execute <name> and rejects unusable names', () => {
+    expect(parseExecuteArgs('demo')).toEqual({ name: 'demo' });
+    expect(parseExecuteArgs('demo extra words')).toEqual({ name: 'demo' });
+    expect(parseExecuteArgs('')).toEqual({ name: null });
+    expect(parseExecuteArgs('../escape')).toEqual({ name: null });
+  });
+});
+
+describe('plan prompt', () => {
+  const prompt = planPrompt({ name: 'demo', request: 'add alpha.txt' }, { plansDir: PLANS_DIR });
+
+  it('targets the named plan file and carries the request', () => {
+    expect(prompt).toContain(join(PLANS_DIR, 'demo.md'));
+    expect(prompt).toContain('guild-graph');
+    expect(prompt).toContain('add alpha.txt');
+  });
+
+  it('instructs the ** writes warning and the done-command review', () => {
+    expect(prompt).toContain('default writes `**`');
+    expect(prompt).toContain('serialize');
+    expect(prompt).toContain('every done command for review');
+  });
+
+  it('instructs validation and forbids executing', () => {
+    expect(prompt).toContain('Validate before handing over');
+    expect(prompt).toContain('no cycles');
+    expect(prompt).toContain('Do not execute it');
+    expect(prompt).toContain('/execute <name>');
+    expect(prompt).toContain('at most 24 nodes');
+  });
+
+  it('leaves the name to the interview when none was given', () => {
+    const unnamed = planPrompt({ name: null, request: 'thing' }, { plansDir: PLANS_DIR });
+    expect(unnamed).toContain(join(PLANS_DIR, '<name>.md'));
+    expect(unnamed).toContain('Agree the plan name');
+  });
+});
+
+describe('execute prompt', () => {
+  const prompt = executePrompt('demo', { plansDir: PLANS_DIR });
+
+  it('loads the named plan and passes plan through the tools', () => {
+    expect(prompt).toContain(join(PLANS_DIR, 'demo.md'));
+    expect(prompt).toContain('plan: "demo"');
+    expect(prompt).toContain('every node terminal');
+  });
+
+  it('relays parser issues verbatim instead of guessing', () => {
+    expect(prompt).toContain('relay the parser issue list exactly as returned');
+    expect(prompt).toContain('do not dump a stack trace');
+  });
+
+  it('usage text names the missing argument', () => {
+    expect(executeUsageText(PLANS_DIR)).toContain('/execute <name>');
+  });
+});
+
+interface CapturedCommand {
+  name: string;
+  description?: string;
+  execute: (invocation: { sessionID: string; prompt: { text: string }; delivery: string }) => Promise<void>;
+}
+
+describe('command registration through the plugin', () => {
+  async function setup() {
+    const root = mkdtempSync(join(tmpdir(), 'guildhall-commands-'));
+    const commands: CapturedCommand[] = [];
+    const prompts: Array<{ sessionID: string; text: string; delivery?: string }> = [];
+    const context = {
+      app: { version: '2.4.3' },
+      options: {},
+      location: { directory: root },
+      agent: { transform: () => ({ dispose() {} }) },
+      command: {
+        transform: (callback: (editor: { add(command: CapturedCommand): void }) => void) => {
+          callback({ add: (command) => commands.push(command) });
+          return { dispose() {} };
+        },
+      },
+      session: {
+        hook: () => ({ dispose() {} }),
+        prompt: async (input: { sessionID: string; text: string; delivery?: string }) => {
+          prompts.push(input);
+        },
+      },
+      tool: { transform: () => ({ dispose() {} }) },
+    };
+    await plugin.setup(context as never);
+    return { root, commands, prompts };
+  }
+
+  it('registers plan and execute commands', async () => {
+    const { commands } = await setup();
+    expect(commands.map((command) => command.name).sort()).toEqual(['execute', 'plan']);
+    for (const command of commands) expect(command.description).toBeTruthy();
+  });
+
+  it('/plan prompts the session with the planning template', async () => {
+    const { root, commands, prompts } = await setup();
+    const plan = commands.find((command) => command.name === 'plan')!;
+    await plan.execute({ sessionID: 's-plan', prompt: { text: 'demo add alpha.txt' }, delivery: 'queue' });
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]!.sessionID).toBe('s-plan');
+    expect(prompts[0]!.delivery).toBe('queue');
+    expect(prompts[0]!.text).toContain(join(root, '.guild', 'plans', 'demo.md'));
+    expect(prompts[0]!.text).toContain('add alpha.txt');
+  });
+
+  it('/execute prompts with the named plan and usage when unnamed', async () => {
+    const { root, commands, prompts } = await setup();
+    const execute = commands.find((command) => command.name === 'execute')!;
+    await execute.execute({ sessionID: 's-exec', prompt: { text: 'demo' }, delivery: 'steer' });
+    expect(prompts[0]!.text).toContain(join(root, '.guild', 'plans', 'demo.md'));
+    expect(prompts[0]!.text).toContain('plan: "demo"');
+
+    await execute.execute({ sessionID: 's-exec', prompt: { text: '' }, delivery: 'steer' });
+    expect(prompts[1]!.text).toContain('needs a plan name');
+  });
+});
