@@ -18,8 +18,10 @@ import {
 import {
   createGuildTools,
   createSerializer,
+  createToolsState,
   markProviderFailure,
   resolveRunDeps,
+  stopRun,
   type GuildToolDeps,
 } from './tools.ts';
 import { QuestSessions, installQuestCommand, installQuestHook } from './quest.ts';
@@ -120,9 +122,17 @@ export default Plugin.define({
       runsDir,
       serialize,
       modelForSession: (sessionID) => tracker.resolve(sessionID)?.model,
+      // Run lifecycle (issue #9): /stop interrupts bound child sessions via
+      // the host interrupt; resume liveness rides the dispatch tracker.
+      interruptSession: async (sessionID) => {
+        await context.session.interrupt({ sessionID });
+      },
+      liveSession: (sessionID) => tracker.resolve(sessionID) !== undefined,
+      childSessions: () => tracker.boundSessions(),
       ...(config.shell ? { shell: config.shell } : {}),
     };
-    const tools = createGuildTools(toolDeps);
+    const toolsState = createToolsState(toolDeps);
+    const tools = createGuildTools(toolDeps, toolsState);
     context.tool.transform((editor) => {
       for (const tool of tools) {
         // Our structural GuildTool mirrors Tool.Info; the host's generic
@@ -146,7 +156,11 @@ export default Plugin.define({
         });
       }
     });
-    await installGuildCommands(context, { plansDir, maxNodes: config.caps.maxNodes });
+    await installGuildCommands(context, {
+      plansDir,
+      maxNodes: config.caps.maxNodes,
+      stopRun: async (planName) => stopRun(toolDeps, toolsState, planName ? { plan: planName } : {}),
+    });
     await installQuestHook(context, {
       sessions: questSessions,
       planPath,

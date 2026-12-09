@@ -18,6 +18,11 @@ export interface GuildCommandsOptions {
   plansDir: string;
   /** Node cap handed to the /plan template (config caps.maxNodes). */
   maxNodes?: number;
+  /**
+   * Halts a run immediately (issue #9): interrupts its bound child sessions
+   * and records `run_stopped`. Wired by the plugin to the adapter lifecycle.
+   */
+  stopRun?: (planName?: string) => Promise<string>;
 }
 
 /** Register the `plan` and `execute` commands with the host. */
@@ -52,6 +57,21 @@ export function installGuildCommands(
         await context.session.prompt({
           sessionID: invocation.sessionID,
           text,
+          delivery: invocation.delivery,
+        });
+      },
+    });
+    editor.add({
+      name: 'stop',
+      description: 'Halt a Guildhall run immediately: interrupt its child sessions and cancel remaining nodes. With a plan name, stops that run; otherwise the configured run.',
+      execute: async (invocation) => {
+        const { name } = parseExecuteArgs(invocation.prompt.text);
+        const result = options.stopRun
+          ? await options.stopRun(name ?? undefined)
+          : 'Guildhall /stop is not wired in this host.';
+        await context.session.prompt({
+          sessionID: invocation.sessionID,
+          text: `${result} Tell the user the run is halted and will not advance further.`,
           delivery: invocation.delivery,
         });
       },

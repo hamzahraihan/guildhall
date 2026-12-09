@@ -27,13 +27,13 @@ import type { GuildhallConfig } from '../core/config.ts';
 import { decideDone, DONE_TIMEOUT_MS, scrubEnv } from '../core/done-policy.ts';
 import { fingerprintNode } from '../core/fingerprint.ts';
 import { dispatch, next, reportReceived, verify } from '../core/graph.ts';
-import { LedgerStore } from '../core/ledger/store.ts';
+import { Lease, LedgerStore, LEASE_STALE_MS } from '../core/ledger/store.ts';
 import { parsePlanFile, type PlanLimits } from '../core/plan.ts';
 import { doneOutputPath, nullSandbox } from '../core/ports.ts';
 import { QUEST_CAP } from '../core/quest.ts';
 import { redactText, redactValue } from '../core/redact.ts';
 import { judgeReport, type DoneEvidence, type ReportVerdict } from '../core/report.ts';
-import { MAX_STALL_NUDGES, stallActions } from '../core/stall.ts';
+import { MAX_STALL_NUDGES, nodeActivity, stallActions } from '../core/stall.ts';
 import { chainExhausted, providerFailureCounts } from '../core/tiers.ts';
 import { isTerminal, type NodeRecord, type NodeSpec, type Plan, type RunState } from '../core/types.ts';
 
@@ -92,6 +92,23 @@ export interface GuildToolDeps {
   /** True when the workspace gives each node an isolated tree. */
   isolated?: boolean;
   /**
+   * Owner id written to the run lease (`lock.json`, issue #9). Defaults to a
+   * per-toolset `writer-<pid>-<rand>`; tests pin it to simulate two writers.
+   */
+  leaseOwner?: string;
+  /**
+   * Interrupts a live child session (`/stop`, issue #9). The plugin wires
+   * this to the host session interrupt; best-effort when set.
+   */
+  interruptSession?: (sessionID: string) => Promise<void>;
+  /**
+   * True when a child session is still live in this process (the plugin's
+   * dispatch tracker). Drives the resume orphan sweep.
+   */
+  liveSession?: (sessionID: string) => boolean;
+  /** Child session ids currently bound in this process, for `/stop`. */
+  childSessions?: () => readonly string[];
+  /**
    * Ledger serializer shared with the tier-dispatch hooks (issue #7), so
    * provider-failure marks cannot race tool appends. Defaults to a fresh one.
    */
@@ -115,7 +132,7 @@ export interface GuildToolDeps {
  * Per-`createGuildTools` shared state. The plugin creates one tool set per
  * process, so the serializer also serializes across both tools.
  */
-interface ToolsState {
+export interface ToolsState {
   /** Run `fn` exclusively, in call order. Guards every ledger open/append. */
   serialize: <T>(fn: () => Promise<T>) => Promise<T>;
   /**
@@ -126,6 +143,10 @@ interface ToolsState {
   baselines: Map<string, ReadonlySet<string>>;
   /** Current changed paths, excluding Guildhall's own `.guild/` tree. */
   changedNow: () => Promise<string[]>;
+  /** Run leases by run directory (issue #9): one writer per run. */
+  leases: Map<string, Lease>;
+  /** This toolset's lease owner id. */
+  leaseOwner: string;
 }
 
 const GRAPH_INPUT = {
@@ -162,15 +183,38 @@ const OUTPUT_SCHEMA = {
 /** Runs `fn` exclusively, in call order. Guards every ledger open/append. */
 export type Serializer = <T>(fn: () => Promise<T>) => Promise<T>;
 
-export function createGuildTools(deps: GuildToolDeps): GuildTool[] {
-  const state: ToolsState = {
+const defaultLeaseOwners = new WeakMap<GuildToolDeps, string>();
+
+/**
+ * Default lease owner per deps object: repeated createGuildTools calls with
+ * the same deps (and thus the same run) stay the same writer, while
+ * distinct deps objects — a second session — are distinct writers.
+ */
+function defaultLeaseOwner(deps: GuildToolDeps): string {
+  let owner = defaultLeaseOwners.get(deps);
+  if (!owner) {
+    owner = `writer-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+    defaultLeaseOwners.set(deps, owner);
+  }
+  return owner;
+}
+
+/** Build the shared per-process tool state (serializer, baselines, leases). */
+export function createToolsState(deps: GuildToolDeps): ToolsState {
+  return {
     serialize: deps.serialize ?? createSerializer(),
     baselines: new Map(),
+    leases: new Map(),
+    leaseOwner: deps.leaseOwner ?? defaultLeaseOwner(deps),
     changedNow: async () => {
       const raw = deps.changedPaths ? await deps.changedPaths() : gitChangedPaths(deps.workspaceRoot);
       return raw.filter((path) => !path.startsWith('.guild/'));
     },
   };
+}
+
+export function createGuildTools(deps: GuildToolDeps, toolsState?: ToolsState): GuildTool[] {
+  const state = toolsState ?? createToolsState(deps);
   return [graphTool(deps, state), reportTool(deps, state)];
 }
 
@@ -227,23 +271,40 @@ function graphTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
         const action = input.action;
         const sessionQuest = isQuestSession(baseDeps, ctx.sessionID);
         const plan = loadPlan(deps, sessionQuest || peekQuestRun(deps));
-        const { store, run } = openRun(deps, plan, sessionQuest);
-        if (action === 'status') return { output: formatStatus(run) };
+        const { store, run, readOnly } = openRun(deps, plan, sessionQuest, state);
+        if (action === 'status') return { output: formatStatus(deps, run) };
+        if (readOnly) throw readOnlyError(deps, state);
         if (action === 'brief') {
+          if (run.stopped) throw stoppedError(deps);
           const nodeId = input.nodeId;
           if (typeof nodeId !== 'string') throw new Error('action "brief" requires nodeId');
           const planName = typeof input.plan === 'string' ? input.plan : undefined;
           return { output: await briefFor(deps, state, plan, nodeId, planName) };
         }
         if (action !== 'next') throw new Error(`unknown action ${String(action)}`);
-        return { output: await advance(deps, plan, store, run) };
+        return { output: await advance(deps, state, plan, store, run) };
       });
     },
   };
 }
 
 /** Apply the pending transitions and append their events. */
-async function advance(deps: GuildToolDeps, plan: Plan, store: LedgerStore, run: RunState): Promise<string> {
+async function advance(
+  deps: GuildToolDeps,
+  state: ToolsState,
+  plan: Plan,
+  store: LedgerStore,
+  run: RunState,
+): Promise<string> {
+  if (run.stopped) {
+    return [
+      `run stopped: ${run.runId} was halted; nothing advances`,
+      'ready: -',
+      'retry: -',
+      'skipped: -',
+      'dispatchable: -',
+    ].join('\n');
+  }
   const records = run.nodes;
   // Nodes already ready before this call are stall candidates via their
   // brief hand-out time; nodes becoming ready now just started.
@@ -267,7 +328,7 @@ async function advance(deps: GuildToolDeps, plan: Plan, store: LedgerStore, run:
   for (const id of result.skipped) store.append('node_skipped', { id });
   applyTransitions(records, result);
   const stallLines = await applyStalls(deps, store, records, readyBefore);
-  finishIfSettled(deps, store, run);
+  finishIfSettled(deps, state, store, run);
   store.maybeSnapshot();
   const lines: string[] = [];
   lines.push(`ready: ${result.ready.join(', ') || '-'}`);
@@ -344,7 +405,9 @@ function reportTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
 
       // Phase A (serialized): dispatch if needed, record the report.
       const phaseA = await state.serialize(async () => {
-        const { store, run } = openRun(deps, plan, questRun);
+        const { store, run, readOnly } = openRun(deps, plan, questRun, state);
+        if (readOnly) throw readOnlyError(deps, state);
+        if (run.stopped) throw stoppedError(deps);
         const record = run.nodes[nodeId];
         if (!record) throw new Error(`node ${nodeId} is not in the run`);
         const current = record.state.state;
@@ -382,8 +445,16 @@ function reportTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
 
       // Phase B (serialized): fresh fold, gate evidence, verdict.
       const output = await state.serialize(async () => {
-        const { store, run } = openRun(deps, plan);
+        const { store, run, readOnly } = openRun(deps, plan, false, state);
         const record = run.nodes[nodeId]!;
+        if (run.stopped) {
+          state.baselines.delete(baselineKey);
+          return `node ${nodeId}: run stopped during report; verdict discarded`;
+        }
+        if (readOnly) {
+          state.baselines.delete(baselineKey);
+          return `node ${nodeId}: run taken over by another writer during report; verdict discarded`;
+        }
         if (doneRun.notRunReason !== undefined) {
           store.append('note_added', { nodeId, text: `done command not run: ${doneRun.notRunReason}` });
         }
@@ -418,7 +489,7 @@ function reportTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
           isolated: deps.isolated ?? false,
         });
         const verdictOutput = recordVerdict(store, run, nodeId, verdict);
-        finishIfSettled(deps, store, run);
+        finishIfSettled(deps, state, store, run);
         store.maybeSnapshot();
         state.baselines.delete(baselineKey);
         return verdictOutput;
@@ -469,6 +540,57 @@ export async function markProviderFailure(
     });
     store.maybeSnapshot();
     return true;
+  });
+}
+
+/**
+ * Halt a run immediately (issue #9, `/stop`): interrupt every bound child
+ * session first, then record `run_stopped` once. The fold cancels every
+ * non-terminal node, so the halt is durable even if this process dies right
+ * after. Idempotent: stopping an already-stopped run appends nothing.
+ * Serialized with tool appends in this process; the append proceeds even
+ * when another writer holds the lease — halting beats lease etiquette.
+ */
+export async function stopRun(
+  baseDeps: GuildToolDeps,
+  state: ToolsState,
+  options: { plan?: string } = {},
+): Promise<string> {
+  const deps = resolveRunDeps(baseDeps, options.plan ? { plan: options.plan } : {});
+  return state.serialize(async () => {
+    if (!existsSync(deps.runDir)) return `run ${deps.runId}: nothing to stop (no run has started)`;
+    const store = openStore(deps);
+    let run = store.fold();
+    if (Object.keys(run.nodes).length === 0) {
+      return `run ${deps.runId}: nothing to stop (no run has started)`;
+    }
+    if (run.stopped) return `run ${deps.runId} already stopped`;
+    const cancelled = Object.keys(run.nodes)
+      .sort()
+      .filter((id) => !isTerminal(run.nodes[id]!.state.state));
+    const sessions = new Set<string>();
+    for (const id of Object.keys(run.nodes)) {
+      const sid = run.nodes[id]!.state.sessionID;
+      if (sid && sid !== 'local' && sid !== 'tool-error') sessions.add(sid);
+    }
+    for (const sid of deps.childSessions?.() ?? []) sessions.add(sid);
+    let interrupted = 0;
+    if (deps.interruptSession) {
+      for (const sid of sessions) {
+        try {
+          await deps.interruptSession(sid);
+          interrupted += 1;
+        } catch {
+          // Best-effort: the ledger halt below is the durable part.
+        }
+      }
+    }
+    leaseFor(state, deps).acquire();
+    store.append('run_stopped', {});
+    run = store.fold();
+    finishIfSettled(deps, state, store, run);
+    store.maybeSnapshot();
+    return `run ${deps.runId} stopped: cancelled ${cancelled.join(', ') || '-'}; interrupted ${interrupted} session(s)`;
   });
 }
 
@@ -559,14 +681,54 @@ export function openStore(deps: GuildToolDeps): LedgerStore {
   });
 }
 
+/** This toolset's lease for one run directory, created lazily and cached. */
+function leaseFor(state: ToolsState, deps: GuildToolDeps): Lease {
+  let lease = state.leases.get(deps.runDir);
+  if (!lease) {
+    lease = new Lease(deps.runDir, state.leaseOwner, deps.now ? { now: deps.now } : {});
+    state.leases.set(deps.runDir, lease);
+  }
+  return lease;
+}
+
+function readOnlyError(deps: GuildToolDeps, state: ToolsState): Error {
+  const holder = leaseFor(state, deps).read()?.sessionID ?? 'another session';
+  return new Error(
+    `run ${deps.runId} is read-only: writer ${holder} holds the lease; ` +
+      'this session can inspect with guild_graph status but cannot advance, brief, or report',
+  );
+}
+
+function stoppedError(deps: GuildToolDeps): Error {
+  return new Error(`run ${deps.runId} is stopped; no further progress is possible`);
+}
+
 /**
- * Open the ledger and seed a fresh run from the plan (run_started plus one
- * node_added per node with its fingerprint), mirroring the simulator.
- * Callers hold the serializer so seeding cannot race.
+ * Open the ledger, take the run lease (issue #9), and seed a fresh run from
+ * the plan (run_started plus one node_added per node with its fingerprint),
+ * mirroring the simulator. When another writer holds a live lease the run
+ * opens read-only: the caller may inspect but must not seed, sweep, or
+ * append. The lease heartbeat refreshes on every writer open. Callers hold
+ * the serializer so seeding cannot race.
  */
-function openRun(deps: GuildToolDeps, plan: Plan, quest = false): { store: LedgerStore; run: RunState } {
+function openRun(
+  deps: GuildToolDeps,
+  plan: Plan,
+  quest = false,
+  state?: ToolsState,
+): { store: LedgerStore; run: RunState; readOnly: boolean } {
   const store = openStore(deps);
   let run = store.fold();
+  let readOnly = false;
+  if (state) {
+    const lease = leaseFor(state, deps);
+    if (lease.heldByOther()) {
+      readOnly = true;
+    } else {
+      lease.acquire();
+    }
+  }
+  if (readOnly) return { store, run, readOnly };
   if (Object.keys(run.nodes).length === 0) {
     store.append('run_started', { planPath: deps.planPath, ...(quest ? { quest: true } : {}) });
     for (const spec of plan.nodes) {
@@ -578,8 +740,44 @@ function openRun(deps: GuildToolDeps, plan: Plan, quest = false): { store: Ledge
     if (!deps.sandboxed) store.append('degradation', { kind: 'no_sandbox' });
     if (!deps.isolated) store.append('degradation', { kind: 'no_workspace_isolation' });
     run = store.fold();
+  } else if (state) {
+    sweepOrphaned(deps, store, run);
   }
-  return { store, run };
+  return { store, run, readOnly: false };
+}
+
+/**
+ * Resume sweep (issue #9): nodes left running/verifying whose worker
+ * session is not live in this process are orphaned once their last ledger
+ * activity is older than the lease-stale window. The freshness guard keeps
+ * a same-process report between its phases (verifying, seconds old) safe.
+ * The attempt was already counted at dispatch, so the normal retry rules
+ * (maxAttempts, tier chains) apply to the orphaned failure.
+ */
+function sweepOrphaned(deps: GuildToolDeps, store: LedgerStore, run: RunState): void {
+  const nowMs = deps.now?.() ?? Date.now();
+  const activity = nodeActivity(store.readAll());
+  for (const id of Object.keys(run.nodes).sort()) {
+    const record = run.nodes[id]!;
+    const name = record.state.state;
+    if (name !== 'running' && name !== 'verifying') continue;
+    const sessionID = record.state.sessionID;
+    const live =
+      sessionID !== undefined &&
+      sessionID !== 'local' &&
+      sessionID !== 'tool-error' &&
+      (deps.liveSession?.(sessionID) ?? false);
+    if (live) continue;
+    const last = activity.get(id);
+    if (last !== undefined && nowMs - last <= LEASE_STALE_MS) continue;
+    record.state.state = 'failed';
+    record.state.reason = 'orphaned';
+    store.append('node_failed', { id, reason: 'orphaned' });
+    store.append('note_added', {
+      nodeId: id,
+      text: `orphaned on resume: worker session ${sessionID ?? '(none)'} is gone`,
+    });
+  }
 }
 
 function readBriefFile(path: string): string | undefined {
@@ -678,13 +876,18 @@ async function applyStalls(
  * in the ledger plus `summary.json` beside it (final states, attempts,
  * tokens, degradations, result branch) for offline readers (spec s3).
  */
-function finishIfSettled(deps: GuildToolDeps, store: LedgerStore, run: RunState): void {
+function finishIfSettled(deps: GuildToolDeps, state: ToolsState, store: LedgerStore, run: RunState): void {
   if (run.finished) return;
   const ids = Object.keys(run.nodes);
   if (ids.length === 0) return;
   if (!ids.every((id) => isTerminal(run.nodes[id]!.state.state))) return;
   store.append('run_finished', {});
   run.finished = true;
+  // The run is settled: give the lease back so a new writer can open it at
+  // once instead of waiting out the stale window (issue #9). Release is
+  // owner-checked, so a failed takeover never deletes another writer's lock.
+  leaseFor(state, deps).release();
+  state.leases.delete(deps.runDir);
   const summary = {
     runId: run.runId,
     finishedAt: new Date(deps.now?.() ?? Date.now()).toISOString(),
@@ -702,8 +905,16 @@ function finishIfSettled(deps: GuildToolDeps, store: LedgerStore, run: RunState)
   writeFileSync(join(deps.runDir, 'summary.json'), `${JSON.stringify(summary, null, 2)}\n`, 'utf8');
 }
 
-function formatStatus(run: RunState): string {
-  const lines: string[] = [`run ${run.runId}${run.finished ? ' (finished)' : ''}`, ''];
+function formatStatus(deps: GuildToolDeps, run: RunState): string {
+  const integ = deps.guildhallConfig?.integrations;
+  const sandbox = deps.sandboxed ? (integ?.sandbox ?? 'sandbox') : 'none';
+  const workspace = deps.isolated ? 'isolated' : 'shared';
+  const degraded = !deps.sandboxed || !deps.isolated;
+  const lines: string[] = [
+    `run ${run.runId}${run.finished ? ' (finished)' : ''}${run.stopped ? ' (stopped)' : ''}`,
+    `execution: sandbox=${sandbox} workspace=${workspace}${degraded ? ' (degraded)' : ''}`,
+    '',
+  ];
   for (const id of Object.keys(run.nodes).sort()) {
     const { state } = run.nodes[id]!;
     const retried = state.reason ? `, ${state.reason}` : '';

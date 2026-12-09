@@ -88,6 +88,11 @@ export class TierDispatchTracker {
   release(sessionID: string): void {
     this.bound.delete(sessionID);
   }
+
+  /** Child session ids currently bound to a dispatch (issue #9: /stop). */
+  boundSessions(): string[] {
+    return [...this.bound.keys()];
+  }
 }
 
 /** Find a child session id in a subagent tool result, whatever its shape. */
