@@ -7,7 +7,20 @@ import { isAbsolute, join } from 'node:path';
 import { Plugin } from '@opencode/plugin';
 import { loadGuildhallConfig } from './config.ts';
 import { installGuildCommands } from './commands.ts';
-import { createGuildTools } from './tools.ts';
+import {
+  extractSessionID,
+  hasTierChains,
+  parseBriefPrompt,
+  resolveChainPick,
+  TierDispatchTracker,
+} from './dispatch.ts';
+import {
+  createGuildTools,
+  createSerializer,
+  markProviderFailure,
+  resolveRunDeps,
+  type GuildToolDeps,
+} from './tools.ts';
 import { QuestSessions, installQuestCommand, installQuestHook } from './quest.ts';
 import { GUILD_AGENTS } from './agents.ts';
 
@@ -76,7 +89,10 @@ export default Plugin.define({
     const planPath = options.planPath ?? join(plansDir, `${runId}.md`);
     const cue = options.cue ?? config.cue;
     const questSessions = new QuestSessions();
-    const tools = createGuildTools({
+    // One serializer guards every ledger append, tool calls and the
+    // tier-dispatch failure marks alike (issue #7).
+    const serialize = createSerializer();
+    const toolDeps: GuildToolDeps = {
       workspaceRoot,
       runId,
       runDir: join(runsDir, runId),
@@ -96,8 +112,10 @@ export default Plugin.define({
       guildhallConfig: config,
       plansDir,
       runsDir,
+      serialize,
       ...(config.shell ? { shell: config.shell } : {}),
-    });
+    };
+    const tools = createGuildTools(toolDeps);
     context.tool.transform((editor) => {
       for (const tool of tools) {
         // Our structural GuildTool mirrors Tool.Info; the host's generic
@@ -132,5 +150,70 @@ export default Plugin.define({
       planPath,
       ...(cue ? { cue } : {}),
     });
+    // Tier-chain fallback (issue #7): with no models configured this installs
+    // nothing and dispatch behaves exactly as before. With chains, briefs
+    // handed to the subagent tool get the chain's next model on their input,
+    // and a child session's provider failure is recorded against its node so
+    // the next dispatch falls back after the chain's backoff.
+    if (hasTierChains(config.tiers)) {
+      const tracker = new TierDispatchTracker();
+      await context.tool.hook('execute.before', async (event) => {
+        if (event.tool !== 'subagent') return;
+        const input = event.input as Record<string, unknown> | null;
+        if (!input || typeof input.prompt !== 'string') return;
+        const parsed = parseBriefPrompt(input.prompt);
+        if (!parsed) return;
+        const step = await resolveChainPick(toolDeps, parsed);
+        if (step.exhausted) {
+          throw new Error(`tier chain exhausted for node ${parsed.nodeId}; refusing to dispatch again`);
+        }
+        if (step.model !== undefined) input.model = step.model;
+        tracker.remember(event.id, {
+          nodeId: parsed.nodeId,
+          tier: parsed.tier,
+          ...(parsed.planName ? { planName: parsed.planName } : {}),
+          ...(step.model !== undefined ? { model: step.model } : {}),
+        });
+      });
+      await context.tool.hook('execute.after', (event) => {
+        if (event.tool !== 'subagent') return;
+        if (event.status === 'completed') {
+          const sessionID = extractSessionID(event.result);
+          if (sessionID) tracker.bind(event.id, sessionID);
+        } else {
+          tracker.forget(event.id);
+        }
+      });
+      const controller = new AbortController();
+      void (async () => {
+        try {
+          for await (const hostEvent of context.event.subscribe({ signal: controller.signal })) {
+            const event = hostEvent as {
+              type?: string;
+              data?: { sessionID?: string; error?: { message?: string } };
+            };
+            if (event.type !== 'session.execution.failed') continue;
+            const sessionID = event.data?.sessionID;
+            if (!sessionID) continue;
+            const binding = tracker.resolve(sessionID);
+            if (!binding) continue;
+            const deps = resolveRunDeps(toolDeps, binding.planName ? { plan: binding.planName } : {});
+            const marked = await markProviderFailure(deps, serialize, {
+              nodeId: binding.nodeId,
+              sessionID,
+              ...(binding.model !== undefined ? { model: binding.model } : {}),
+              message: event.data?.error?.message ?? 'provider error',
+            });
+            if (marked) tracker.release(sessionID);
+          }
+        } catch {
+          // Stream ended or the host is shutting down; failure marks are
+          // re-derivable from the ledger on the next dispatch.
+        }
+      })();
+      return () => {
+        controller.abort();
+      };
+    }
   },
 });

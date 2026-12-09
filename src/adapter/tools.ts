@@ -34,6 +34,7 @@ import { QUEST_CAP } from '../core/quest.ts';
 import { redactText, redactValue } from '../core/redact.ts';
 import { judgeReport, type DoneEvidence, type ReportVerdict } from '../core/report.ts';
 import { MAX_STALL_NUDGES, stallActions } from '../core/stall.ts';
+import { chainExhausted, providerFailureCounts } from '../core/tiers.ts';
 import { isTerminal, type NodeRecord, type NodeSpec, type Plan, type RunState } from '../core/types.ts';
 
 /** Minimal context a tool needs; the host passes a superset. */
@@ -84,6 +85,11 @@ export interface GuildToolDeps {
   changedPaths?: () => Promise<string[]>;
   /** True when the workspace gives each node an isolated tree. */
   isolated?: boolean;
+  /**
+   * Ledger serializer shared with the tier-dispatch hooks (issue #7), so
+   * provider-failure marks cannot race tool appends. Defaults to a fresh one.
+   */
+  serialize?: Serializer;
   env?: Record<string, string | undefined>;
   /** Run caps from guildhall.jsonc: maxNodes bounds plan parsing, maxAttempts is the per-node default. */
   caps?: Caps;
@@ -147,9 +153,12 @@ const OUTPUT_SCHEMA = {
   additionalProperties: true,
 } as const;
 
+/** Runs `fn` exclusively, in call order. Guards every ledger open/append. */
+export type Serializer = <T>(fn: () => Promise<T>) => Promise<T>;
+
 export function createGuildTools(deps: GuildToolDeps): GuildTool[] {
   const state: ToolsState = {
-    serialize: createSerializer(),
+    serialize: deps.serialize ?? createSerializer(),
     baselines: new Map(),
     changedNow: async () => {
       const raw = deps.changedPaths ? await deps.changedPaths() : gitChangedPaths(deps.workspaceRoot);
@@ -159,7 +168,7 @@ export function createGuildTools(deps: GuildToolDeps): GuildTool[] {
   return [graphTool(deps, state), reportTool(deps, state)];
 }
 
-function createSerializer(): ToolsState['serialize'] {
+export function createSerializer(): ToolsState['serialize'] {
   let tail: Promise<unknown> = Promise.resolve();
   return <T>(fn: () => Promise<T>): Promise<T> => {
     const result = tail.then(fn, fn);
@@ -178,7 +187,7 @@ function createSerializer(): ToolsState['serialize'] {
  * the configured run applies unchanged; with one, the call targets
  * `<plansDir>/<name>.md` and `<runsDir>/<name>` (issue #5: /execute <name>).
  */
-function resolveRunDeps(base: GuildToolDeps, input: Record<string, unknown>): GuildToolDeps {
+export function resolveRunDeps(base: GuildToolDeps, input: Record<string, unknown>): GuildToolDeps {
   const plan = input.plan;
   if (plan === undefined) return base;
   if (typeof plan !== 'string' || !isPlanName(plan)) {
@@ -235,7 +244,18 @@ async function advance(deps: GuildToolDeps, plan: Plan, store: LedgerStore, run:
   const readyBefore = new Set(
     Object.keys(records).filter((id) => records[id]!.state.state === 'ready'),
   );
-  const result = next(records);
+  // Tier chains exhausted by provider failures settle their nodes without
+  // consuming the remaining attempts (issue #7, docs/spec.md section 7).
+  const failures = providerFailureCounts(store.readAll());
+  const exhausted = new Set<string>();
+  if (deps.guildhallConfig) {
+    for (const spec of plan.nodes) {
+      if (chainExhausted(deps.guildhallConfig.tiers[spec.tier], failures.get(spec.id) ?? 0)) {
+        exhausted.add(spec.id);
+      }
+    }
+  }
+  const result = next(records, exhausted.size > 0 ? { exhausted } : undefined);
   for (const id of result.ready) store.append('node_ready', { id });
   for (const id of result.retry) store.append('node_ready', { id });
   for (const id of result.skipped) store.append('node_skipped', { id });
@@ -248,6 +268,7 @@ async function advance(deps: GuildToolDeps, plan: Plan, store: LedgerStore, run:
   lines.push(`retry: ${result.retry.join(', ') || '-'}`);
   lines.push(`skipped: ${result.skipped.join(', ') || '-'}`);
   lines.push(...stallLines);
+  if (exhausted.size > 0) lines.push(`exhausted: ${[...exhausted].sort().join(', ')}`);
   const dispatched = Object.keys(records)
     .sort()
     .filter((id) => records[id]!.state.state === 'ready');
@@ -398,6 +419,50 @@ function reportTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
   };
 }
 
+/**
+ * Record a provider failure for a dispatched node (issue #7): the child
+ * session died before it could report, so the attempt is consumed here and
+ * the node fails with reason 'provider'. The next `graph next` retries it on
+ * the next model in its tier chain, unless the chain is exhausted. Serialized
+ * with tool appends; a node that already reported (verifying) or settled is
+ * left alone. Returns true when a failure was recorded.
+ */
+export async function markProviderFailure(
+  deps: GuildToolDeps,
+  serialize: Serializer,
+  ref: { nodeId: string; sessionID: string; model?: string; message: string },
+): Promise<boolean> {
+  return serialize(async () => {
+    const store = openStore(deps);
+    const run = store.fold();
+    const record = run.nodes[ref.nodeId];
+    if (!record) return false;
+    if (record.state.state === 'ready') {
+      dispatch(run.nodes, ref.nodeId, {
+        sessionID: ref.sessionID,
+        ...(ref.model !== undefined ? { model: ref.model } : {}),
+      });
+      store.append('node_dispatched', {
+        id: ref.nodeId,
+        sessionID: ref.sessionID,
+        attempt: record.state.attempts,
+        ...(ref.model !== undefined ? { model: ref.model } : {}),
+      });
+    } else if (record.state.state !== 'running') {
+      return false;
+    }
+    record.state.state = 'failed';
+    record.state.reason = 'provider';
+    store.append('node_failed', { id: ref.nodeId, reason: 'provider' });
+    store.append('note_added', {
+      nodeId: ref.nodeId,
+      text: `provider error: ${redactText(ref.message, deps.env ?? process.env)}`,
+    });
+    store.maybeSnapshot();
+    return true;
+  });
+}
+
 interface DoneRun {
   evidence?: DoneEvidence;
   notRunReason?: string;
@@ -475,7 +540,7 @@ function loadPlan(deps: GuildToolDeps, quest = false): Plan {
   return parsePlanFile(readFileSync(deps.planPath, 'utf8'), limits);
 }
 
-function openStore(deps: GuildToolDeps): LedgerStore {
+export function openStore(deps: GuildToolDeps): LedgerStore {
   return LedgerStore.open({
     dir: deps.runDir,
     runId: deps.runId,
@@ -641,7 +706,7 @@ function formatStatus(run: RunState): string {
   for (const id of Object.keys(run.nodes).sort()) {
     const { state } = run.nodes[id]!;
     const retried = state.reason ? `, ${state.reason}` : '';
-    lines.push(`${id.padEnd(20)} ${state.state.padEnd(10)} attempts=${state.attempts}${retried}`);
+    lines.push(`${id.padEnd(20)} ${state.state.padEnd(10)} attempts=${state.attempts} model=${state.model ?? '-'}${retried}`);
   }
   lines.push('', `tokens: ${run.usage.tokens}`, `degradations: ${run.degradations.join(', ') || '-'}`);
   return lines.join('\n');

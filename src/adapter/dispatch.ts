@@ -1,0 +1,128 @@
+/**
+ * Tier-chain dispatch support (docs/spec.md sections 7 and 9; issue #7).
+ *
+ * The adapter learns a dispatch is a Guildhall node by reading the brief the
+ * Guildmaster hands to the host `subagent` tool: composeBrief's head line
+ * (`# Task <id> (<role>, <tier> tier)`) plus the named-plan line appended for
+ * `/execute <name>` runs. The tracker binds subagent tool calls to the child
+ * session they return, so a later `session.execution.failed` event can be
+ * attributed to the node that session was running. Model fallback itself is
+ * one line in the execute.before hook: set the tool input's `model` from the
+ * node's tier chain at the index its provider-failure count points to.
+ */
+import { existsSync } from 'node:fs';
+import { pickForFailureCount, providerFailureCounts, type ChainStep, type TierChains } from '../core/tiers.ts';
+import type { Tier } from '../core/types.ts';
+import { openStore, resolveRunDeps, type GuildToolDeps } from './tools.ts';
+
+export interface ParsedBrief {
+  nodeId: string;
+  tier: Tier;
+  /** Named plan/run when the brief carries the pass-plan line. */
+  planName?: string;
+}
+
+const BRIEF_HEAD = /^# Task (\S+) \((\w+), (fast|standard|deep) tier\)/m;
+const PLAN_LINE = /pass plan: "([^"]+)"/;
+
+/** Extract node id, tier and plan name from a brief handed to a subagent. */
+export function parseBriefPrompt(prompt: string): ParsedBrief | undefined {
+  const head = BRIEF_HEAD.exec(prompt);
+  if (!head) return undefined;
+  const plan = PLAN_LINE.exec(prompt);
+  return {
+    nodeId: head[1]!,
+    tier: head[3] as Tier,
+    ...(plan ? { planName: plan[1]! } : {}),
+  };
+}
+
+/** True when any tier chain names at least one model. */
+export function hasTierChains(chains: TierChains): boolean {
+  return Object.values(chains).some((chain) => chain.models.length > 0);
+}
+
+export interface DispatchBinding {
+  nodeId: string;
+  tier: Tier;
+  planName?: string;
+  /** Chain model handed to the tool input for this dispatch. */
+  model?: string;
+  /** Child session the dispatch returned, once known. */
+  sessionID?: string;
+}
+
+/**
+ * Correlates subagent tool calls with child sessions. execute.before stashes
+ * the binding under the tool call id; execute.after swaps it to the returned
+ * session id, which is what failure events carry.
+ */
+export class TierDispatchTracker {
+  private readonly pending = new Map<string, DispatchBinding>();
+  private readonly bound = new Map<string, DispatchBinding>();
+
+  remember(callID: string, binding: DispatchBinding): void {
+    this.pending.set(callID, binding);
+  }
+
+  bind(callID: string, sessionID: string): DispatchBinding | undefined {
+    const binding = this.pending.get(callID);
+    this.pending.delete(callID);
+    if (!binding) return undefined;
+    binding.sessionID = sessionID;
+    this.bound.set(sessionID, binding);
+    return binding;
+  }
+
+  forget(callID: string): void {
+    this.pending.delete(callID);
+  }
+
+  resolve(sessionID: string): DispatchBinding | undefined {
+    return this.bound.get(sessionID);
+  }
+
+  release(sessionID: string): void {
+    this.bound.delete(sessionID);
+  }
+}
+
+/** Find a child session id in a subagent tool result, whatever its shape. */
+export function extractSessionID(result: unknown): string | undefined {
+  if (typeof result === 'string') return /ses_[A-Za-z0-9]+/.exec(result)?.[0];
+  if (typeof result !== 'object' || result === null) return undefined;
+  const record = result as { sessionID?: unknown; metadata?: { sessionID?: unknown } };
+  if (typeof record.sessionID === 'string') return record.sessionID;
+  if (typeof record.metadata?.sessionID === 'string') return record.metadata.sessionID;
+  try {
+    return /ses_[A-Za-z0-9]+/.exec(JSON.stringify(result))?.[0];
+  } catch {
+    return undefined;
+  }
+}
+
+export type Sleep = (ms: number) => Promise<void>;
+
+export const defaultSleep: Sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Pick the chain model for the next dispatch of this node: models[N] where N
+ * is the node's provider-failure count in its run ledger, after the chain's
+ * backoff for that step. Chains with no models configured pass through.
+ */
+export async function resolveChainPick(
+  baseDeps: GuildToolDeps,
+  parsed: ParsedBrief,
+  sleep: Sleep = defaultSleep,
+): Promise<ChainStep> {
+  const chain = baseDeps.guildhallConfig?.tiers[parsed.tier];
+  if (!chain || chain.models.length === 0) return { delayMs: 0, exhausted: false };
+  const deps = resolveRunDeps(baseDeps, parsed.planName ? { plan: parsed.planName } : {});
+  let failures = 0;
+  if (existsSync(deps.runDir)) {
+    failures = providerFailureCounts(openStore(deps).readAll()).get(parsed.nodeId) ?? 0;
+  }
+  const step = pickForFailureCount(chain, failures);
+  if (step.delayMs > 0) await sleep(step.delayMs);
+  return step;
+}
