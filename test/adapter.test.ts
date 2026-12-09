@@ -2,7 +2,7 @@
  * Adapter contract tests: the tools registered with the host, a mock plugin
  * context, and one end-to-end run against a temp directory.
  */
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -85,6 +85,7 @@ describe('adapter tools', () => {
       options: { runId: 'wired' },
       location: { directory: root },
       agent: { transform: () => ({ dispose() {} }) },
+      command: { transform: () => ({ dispose() {} }) },
       session: { hook: () => ({ dispose() {} }) },
       tool: {
         transform: (callback: (editor: { add(tool: unknown): void }) => void) => {
@@ -129,6 +130,7 @@ describe('adapter tools', () => {
           return { dispose() {} };
         },
       },
+      command: { transform: () => ({ dispose() {} }) },
       session: { hook: () => ({ dispose() {} }) },
       tool: { transform: () => ({ dispose() {} }) },
     };
@@ -390,6 +392,79 @@ nodes:
     const run = ledger(deps).fold();
     expect(run.nodes.left!.state.state).toBe('done');
     expect(run.nodes.right!.state.state).toBe('done');
+  });
+
+  it('routes calls to a named plan when plan is passed (issue #5)', async () => {
+    const { deps, root, changed } = fixture();
+    deps.plansDir = join(root, '.guild', 'plans');
+    deps.runsDir = join(root, '.guild', 'runs');
+    mkdirSync(deps.plansDir, { recursive: true });
+    writeFileSync(join(deps.plansDir, 'demo.md'), PLAN, 'utf8');
+    const graph = tool(deps, 'guild_graph');
+    const report = tool(deps, 'guild_report');
+
+    const first = await graph.execute({ action: 'next', plan: 'demo' }, {});
+    expect(first.output).toContain('ready: a');
+
+    const brief = await graph.execute({ action: 'brief', nodeId: 'b', plan: 'demo' }, {});
+    expect(brief.output).toContain('pass plan: "demo" to guild_report');
+
+    const scoutReport = await report.execute(
+      { nodeId: 'a', status: 'done', summary: 'found it', plan: 'demo' },
+      {},
+    );
+    expect(scoutReport.output).toContain('node a: done');
+
+    const second = await graph.execute({ action: 'next', plan: 'demo' }, {});
+    expect(second.output).toContain('ready: b');
+    changed.push('src/parser.ts');
+    const constructReport = await report.execute(
+      { nodeId: 'b', status: 'done', summary: 'added parser', plan: 'demo' },
+      {},
+    );
+    expect(constructReport.output).toContain('node b: done');
+
+    const named = LedgerStore.open({ dir: join(deps.runsDir, 'demo'), runId: 'demo', now: () => 0 }).fold();
+    expect(named.nodes.a!.state.state).toBe('done');
+    expect(named.nodes.b!.state.state).toBe('done');
+    // The configured default run was never seeded.
+    expect(existsSync(join(deps.runDir, 'events.jsonl'))).toBe(false);
+  });
+
+  it('rejects an invalid plan name instead of escaping the plans dir', async () => {
+    const { deps } = fixture();
+    deps.plansDir = join(deps.workspaceRoot, '.guild', 'plans');
+    deps.runsDir = join(deps.workspaceRoot, '.guild', 'runs');
+    await expect(
+      tool(deps, 'guild_graph').execute({ action: 'next', plan: '../escape' }, {}),
+    ).rejects.toThrow(/invalid plan name/);
+  });
+
+  it('rejects a cyclic plan with the parser issue list, not a stack trace', async () => {
+    const cyclic = `# Plan
+
+\`\`\`guild-graph
+nodes:
+  - id: a
+    role: scout
+    goal: A.
+    dependsOn: [b]
+  - id: b
+    role: scout
+    goal: B.
+    dependsOn: [a]
+\`\`\`
+`;
+    const { deps } = fixture(cyclic);
+    let message = '';
+    try {
+      await tool(deps, 'guild_graph').execute({ action: 'next' }, {});
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+    }
+    expect(message).toContain('invalid plan:');
+    expect(message).toContain('- dependency cycle: a -> b -> a');
+    expect(message).not.toMatch(/\n\s+at\s/);
   });
 });
 

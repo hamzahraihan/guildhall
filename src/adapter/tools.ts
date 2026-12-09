@@ -21,6 +21,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { composeBrief, type BriefNote } from '../core/brief.ts';
+import { isPlanName, planFilePath } from '../core/commands.ts';
 import type { Caps } from '../core/caps.ts';
 import type { GuildhallConfig } from '../core/config.ts';
 import { decideDone } from '../core/done-policy.ts';
@@ -60,6 +61,10 @@ export interface GuildToolDeps {
   planPath: string;
   /** Run id recorded in ledger events. */
   runId: string;
+  /** Plans directory for named-plan routing (`/execute <name>`); falls back to planPath's dir. */
+  plansDir?: string;
+  /** Runs directory for named-plan routing; falls back to runDir's parent. */
+  runsDir?: string;
   now?: () => number;
   /** Sandbox capability flag from the ports (section 15). */
   sandboxed?: boolean;
@@ -109,6 +114,7 @@ const GRAPH_INPUT = {
   properties: {
     action: { type: 'string', enum: ['next', 'status', 'brief'] },
     nodeId: { type: 'string', description: 'Node id, required for action "brief".' },
+    plan: { type: 'string', description: 'Named plan/run under .guild/plans and .guild/runs; defaults to the configured run.' },
   },
   required: ['action'],
   additionalProperties: false,
@@ -120,6 +126,7 @@ const REPORT_INPUT = {
     nodeId: { type: 'string' },
     status: { type: 'string', enum: ['done', 'failed'] },
     summary: { type: 'string', description: 'What you did and the evidence for it.' },
+    plan: { type: 'string', description: 'Named plan/run this node belongs to, when not the configured run.' },
   },
   required: ['nodeId', 'status', 'summary'],
   additionalProperties: false,
@@ -159,15 +166,37 @@ function createSerializer(): ToolsState['serialize'] {
 
 // ---------------------------------------------------------------------------
 
-function graphTool(deps: GuildToolDeps, state: ToolsState): GuildTool {
+/**
+ * Resolve the effective run deps for one tool call. Without a `plan` input
+ * the configured run applies unchanged; with one, the call targets
+ * `<plansDir>/<name>.md` and `<runsDir>/<name>` (issue #5: /execute <name>).
+ */
+function resolveRunDeps(base: GuildToolDeps, input: Record<string, unknown>): GuildToolDeps {
+  const plan = input.plan;
+  if (plan === undefined) return base;
+  if (typeof plan !== 'string' || !isPlanName(plan)) {
+    throw new Error(`invalid plan name ${JSON.stringify(plan)}: use letters, digits, "-" and "_"`);
+  }
+  const plansDir = base.plansDir ?? dirname(base.planPath);
+  const runsDir = base.runsDir ?? dirname(base.runDir);
+  return {
+    ...base,
+    runId: plan,
+    planPath: planFilePath(plansDir, plan),
+    runDir: join(runsDir, plan),
+  };
+}
+
+function graphTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
   return {
     name: 'guild_graph',
     input: GRAPH_INPUT,
     output: OUTPUT_SCHEMA,
     description:
-      'Inspect or advance the Guildhall run graph. action "next" advances pending nodes and returns ready/retry/skipped ids; "status" prints the run state; "brief" composes the brief for one node.',
+      'Inspect or advance the Guildhall run graph. action "next" advances pending nodes and returns ready/retry/skipped ids; "status" prints the run state; "brief" composes the brief for one node. Pass plan to target a named plan/run.',
     async execute(input, _ctx) {
       return state.serialize(async () => {
+        const deps = resolveRunDeps(baseDeps, input);
         const action = input.action;
         const plan = loadPlan(deps);
         const { store, run } = openRun(deps, plan);
@@ -175,7 +204,8 @@ function graphTool(deps: GuildToolDeps, state: ToolsState): GuildTool {
         if (action === 'brief') {
           const nodeId = input.nodeId;
           if (typeof nodeId !== 'string') throw new Error('action "brief" requires nodeId');
-          return { output: await briefFor(deps, state, plan, nodeId) };
+          const planName = typeof input.plan === 'string' ? input.plan : undefined;
+          return { output: await briefFor(deps, state, plan, nodeId, planName) };
         }
         if (action !== 'next') throw new Error(`unknown action ${String(action)}`);
         return { output: advance(deps, plan, store, run) };
@@ -214,12 +244,19 @@ function applyTransitions(records: Record<string, NodeRecord>, result: ReturnTyp
   for (const id of result.skipped) records[id]!.state.state = 'skipped';
 }
 
-async function briefFor(deps: GuildToolDeps, state: ToolsState, plan: Plan, nodeId: string): Promise<string> {
+async function briefFor(
+  deps: GuildToolDeps,
+  state: ToolsState,
+  plan: Plan,
+  nodeId: string,
+  planName?: string,
+): Promise<string> {
   const spec = plan.nodes.find((node) => node.id === nodeId);
   if (!spec) throw new Error(`node ${nodeId} is not in the plan`);
   // Tamper baseline: snapshot the changed paths as the brief is handed out,
   // i.e. when the worker starts. Re-briefing (a retry) re-baselines.
-  state.baselines.set(nodeId, new Set(await state.changedNow()));
+  const baselineKey = `${deps.runDir}:${nodeId}`;
+  state.baselines.set(baselineKey, new Set(await state.changedNow()));
   const notes: BriefNote[] = [];
   for (const dep of spec.dependsOn) {
     const reportPath = join(deps.runDir, 'nodes', dep, 'report.md');
@@ -231,12 +268,14 @@ async function briefFor(deps: GuildToolDeps, state: ToolsState, plan: Plan, node
   const briefPath = join(deps.runDir, 'nodes', nodeId, 'brief.md');
   mkdirSync(dirname(briefPath), { recursive: true });
   writeFileSync(briefPath, brief, 'utf8');
-  return `${brief}\n\n(saved to ${briefPath})`;
+  // A named-plan run: the worker's report must target the same run.
+  const planLine = planName ? `\nWhen you report, pass plan: "${planName}" to guild_report.` : '';
+  return `${brief}${planLine}\n\n(saved to ${briefPath})`;
 }
 
 // ---------------------------------------------------------------------------
 
-function reportTool(deps: GuildToolDeps, state: ToolsState): GuildTool {
+function reportTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
   return {
     name: 'guild_report',
     input: REPORT_INPUT,
@@ -244,6 +283,7 @@ function reportTool(deps: GuildToolDeps, state: ToolsState): GuildTool {
     description:
       'Report a node result to the Guildhall orchestrator. The orchestrator runs the node done command, checks protected paths and the write set, and records the verdict in the ledger.',
     async execute(input, ctx) {
+      const deps = resolveRunDeps(baseDeps, input);
       const nodeId = requiredString(input, 'nodeId');
       const status = input.status;
       if (status !== 'done' && status !== 'failed') throw new Error('status must be "done" or "failed"');
@@ -280,7 +320,8 @@ function reportTool(deps: GuildToolDeps, state: ToolsState): GuildTool {
       // gates; only ledger writes serialize.
       const doneRun = await executeDone(deps, spec, ctx.sessionID);
       const changedAll = await state.changedNow();
-      const baseline = state.baselines.get(nodeId);
+      const baselineKey = `${deps.runDir}:${nodeId}`;
+      const baseline = state.baselines.get(baselineKey);
       const changed = baseline ? changedAll.filter((path) => !baseline.has(path)) : changedAll;
 
       // Phase B (serialized): fresh fold, gate evidence, verdict.
@@ -322,7 +363,7 @@ function reportTool(deps: GuildToolDeps, state: ToolsState): GuildTool {
         });
         const verdictOutput = recordVerdict(store, run, nodeId, verdict);
         store.maybeSnapshot();
-        state.baselines.delete(nodeId);
+        state.baselines.delete(baselineKey);
         return verdictOutput;
       });
       return { output };
