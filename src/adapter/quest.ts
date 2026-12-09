@@ -39,3 +39,34 @@ export function installQuestHook(context: Pick<Plugin.Context, 'session'>, optio
     });
   });
 }
+
+/**
+ * Register the explicit `/quest` command (docs/spec.md section 8). The
+ * prompt hook covers typed cues; this command covers the slash form. When
+ * the hook already expanded the prompt, the session is marked and no
+ * second prompt is injected.
+ */
+export function installQuestCommand(
+  context: Pick<Plugin.Context, 'command' | 'session'>,
+  options: QuestHookOptions,
+) {
+  return context.command.transform((editor) => {
+    editor.add({
+      name: 'quest',
+      description: 'Run one request end to end as a Guildhall quest (scout, plan, execute, verify).',
+      execute: async (invocation) => {
+        options.sessions.mark(invocation.sessionID);
+        const request = invocation.prompt.text;
+        if (request.startsWith('Quest (cue ')) return;
+        await context.session.prompt({
+          sessionID: invocation.sessionID,
+          text: questPrompt(request, {
+            planPath: options.planPath,
+            ...(options.cue ? { cue: options.cue } : {}),
+          }),
+          delivery: invocation.delivery,
+        });
+      },
+    });
+  });
+}

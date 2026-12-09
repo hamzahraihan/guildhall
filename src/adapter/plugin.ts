@@ -8,7 +8,7 @@ import { Plugin } from '@opencode/plugin';
 import { loadGuildhallConfig } from './config.ts';
 import { installGuildCommands } from './commands.ts';
 import { createGuildTools } from './tools.ts';
-import { QuestSessions, installQuestHook } from './quest.ts';
+import { QuestSessions, installQuestCommand, installQuestHook } from './quest.ts';
 import { GUILD_AGENTS } from './agents.ts';
 
 /** Minimum host version verified in docs/m0-contract.md. */
@@ -83,6 +83,11 @@ export default Plugin.define({
       planPath,
       sandboxed: options.sandboxed ?? false,
       quest: (sessionID) => (options.quest ?? false) || questSessions.isQuest(sessionID),
+      // Stall nudges ride the host session prompt (steer delivery); the
+      // ledger `nudge_sent` event stays the durable record (issue #6).
+      nudgeSession: async (sessionID, text) => {
+        await context.session.prompt({ sessionID, text, delivery: 'steer' });
+      },
       isolated: options.isolated ?? false,
       env: process.env,
       doneAllowlist: config.doneAllowlist,
@@ -118,6 +123,11 @@ export default Plugin.define({
     });
     await installGuildCommands(context, { plansDir, maxNodes: config.caps.maxNodes });
     await installQuestHook(context, {
+      sessions: questSessions,
+      planPath,
+      ...(cue ? { cue } : {}),
+    });
+    await installQuestCommand(context, {
       sessions: questSessions,
       planPath,
       ...(cue ? { cue } : {}),
