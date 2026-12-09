@@ -135,6 +135,15 @@ function apply(state: RunState, event: LedgerEvent): void {
     }
     case 'run_stopped':
       state.stopped = true;
+      // Stopping cancels every node that has not reached a terminal state,
+      // mirroring graph.cancelAll: the fold is the only state a resumed
+      // reader sees, so the cancellation must be derivable from the log.
+      for (const record of Object.values(state.nodes)) {
+        const name = record.state.state;
+        if (name !== 'done' && name !== 'failed' && name !== 'skipped' && name !== 'cancelled') {
+          record.state.state = 'cancelled';
+        }
+      }
       break;
     case 'run_finished': {
       state.finished = true;

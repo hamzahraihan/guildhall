@@ -76,6 +76,34 @@ describe('fold', () => {
     expect(a.finished).toBe(true);
   });
 
+  it('run_stopped cancels non-terminal nodes and keeps terminal ones', () => {
+    seq = 0;
+    const events: LedgerEvent[] = [
+      ev('run_started', {}),
+      ev('node_added', { spec: spec('a'), fingerprint: 'f-a' }),
+      ev('node_added', { spec: spec('b', { dependsOn: ['a'] }), fingerprint: 'f-b' }),
+      ev('node_added', { spec: spec('c', { dependsOn: ['b'] }), fingerprint: 'f-c' }),
+      ev('node_ready', { id: 'a' }),
+      ev('node_done', { id: 'a' }),
+      ev('node_ready', { id: 'b' }),
+      ev('node_dispatched', { id: 'b', sessionID: 'ses_b_1', attempt: 1 }),
+      ev('run_stopped', {}),
+    ];
+    const state = fold(events);
+    expect(state.stopped).toBe(true);
+    expect(state.nodes.a!.state.state).toBe('done');
+    expect(state.nodes.b!.state.state).toBe('cancelled');
+    expect(state.nodes.c!.state.state).toBe('cancelled');
+    // A stop after settle still leaves terminal states untouched.
+    const settled = fold([
+      ...events.slice(0, 8),
+      ev('node_failed', { id: 'b', reason: 'failed' }),
+      ev('run_stopped', {}),
+    ]);
+    expect(settled.nodes.b!.state.state).toBe('failed');
+    expect(settled.nodes.c!.state.state).toBe('cancelled');
+  });
+
   it('resumes from any prefix: fold(prefix) + rest === fold(all)', () => {
     const events = sampleEvents();
     const all = fold(events);
