@@ -8,6 +8,7 @@ import { Plugin } from '@opencode/plugin';
 import { loadGuildhallConfig } from './config.ts';
 import { installGuildCommands } from './commands.ts';
 import {
+  errorMessage,
   extractSessionID,
   hasTierChains,
   parseBriefPrompt,
@@ -175,14 +176,27 @@ export default Plugin.define({
           ...(step.model !== undefined ? { model: step.model } : {}),
         });
       });
-      await context.tool.hook('execute.after', (event) => {
+      await context.tool.hook('execute.after', async (event) => {
         if (event.tool !== 'subagent') return;
         if (event.status === 'completed') {
           const sessionID = extractSessionID(event.result);
           if (sessionID) tracker.bind(event.id, sessionID);
-        } else {
-          tracker.forget(event.id);
+          return;
         }
+        // Synchronous tool error (e.g. the host rejects an unavailable model
+        // before any child session starts): no session.execution.failed
+        // event will ever arrive for this call, so record the provider
+        // failure from the pending binding here or the chain never advances
+        // (issue #7 live demo).
+        const binding = tracker.forget(event.id);
+        if (!binding) return;
+        const deps = resolveRunDeps(toolDeps, binding.planName ? { plan: binding.planName } : {});
+        await markProviderFailure(deps, serialize, {
+          nodeId: binding.nodeId,
+          sessionID: 'tool-error',
+          ...(binding.model !== undefined ? { model: binding.model } : {}),
+          message: errorMessage(event.error),
+        });
       });
       const controller = new AbortController();
       void (async () => {

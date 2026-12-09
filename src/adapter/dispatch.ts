@@ -74,8 +74,11 @@ export class TierDispatchTracker {
     return binding;
   }
 
-  forget(callID: string): void {
+  /** Drop a pending binding, returning it so callers can act on it. */
+  forget(callID: string): DispatchBinding | undefined {
+    const binding = this.pending.get(callID);
     this.pending.delete(callID);
+    return binding;
   }
 
   resolve(sessionID: string): DispatchBinding | undefined {
@@ -99,6 +102,17 @@ export function extractSessionID(result: unknown): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** Best-effort message text from a tool-hook error value. */
+export function errorMessage(error: unknown): string {
+  if (typeof error === 'string' && error) return error;
+  if (error instanceof Error) return error.message;
+  if (typeof error === 'object' && error !== null) {
+    const message = (error as { message?: unknown }).message;
+    if (typeof message === 'string' && message) return message;
+  }
+  return 'provider error';
 }
 
 export type Sleep = (ms: number) => Promise<void>;
