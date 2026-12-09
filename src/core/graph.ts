@@ -15,48 +15,66 @@ export interface NextResult {
   skipped: string[];
 }
 
+export interface NextOptions {
+  /**
+   * Nodes whose tier chain is exhausted by provider failures. A failed node
+   * in this set never retries and counts as settled for its dependents, even
+   * with attempts left (docs/spec.md section 7). Supplied by the adapter,
+   * which owns the chain configuration.
+   */
+  exhausted?: ReadonlySet<string>;
+}
+
 /** Evaluate one node's runWhen over its dependencies' settled states. */
-export function runWhenHolds(records: Record<string, NodeRecord>, id: string): boolean {
+export function runWhenHolds(records: Record<string, NodeRecord>, id: string, options?: NextOptions): boolean {
   const record = records[id];
   if (!record) return false;
   const condition: RunWhen = record.spec.runWhen;
   const deps = record.spec.dependsOn;
-  if (condition === 'all_settled') return deps.every((dep) => settledState(records, dep) !== undefined);
-  if (condition === 'all_ok') return deps.every((dep) => settledState(records, dep) === 'done');
+  if (condition === 'all_settled') return deps.every((dep) => settledState(records, dep, options) !== undefined);
+  if (condition === 'all_ok') return deps.every((dep) => settledState(records, dep, options) === 'done');
   // any_failed: all settled and at least one failed or cancelled. Skipped never triggers.
-  const settled = deps.map((dep) => settledState(records, dep));
+  const settled = deps.map((dep) => settledState(records, dep, options));
   return settled.every((s) => s !== undefined) && settled.some((s) => s === 'failed' || s === 'cancelled');
 }
 
 /** True when some dependency is settled and makes an eventual `all_ok` impossible. */
-function allOkImpossible(records: Record<string, NodeRecord>, id: string): boolean {
+function allOkImpossible(records: Record<string, NodeRecord>, id: string, options?: NextOptions): boolean {
   const deps = records[id]?.spec.dependsOn ?? [];
   return deps.some((dep) => {
-    const settled = settledState(records, dep);
+    const settled = settledState(records, dep, options);
     return settled !== undefined && settled !== 'done';
   });
 }
 
 /**
  * The dependency's state once its outcome is fixed, or undefined while it can
- * still change. A retryable `failed` is not settled.
+ * still change. A retryable `failed` is not settled, unless its tier chain
+ * is exhausted.
  */
-function settledState(records: Record<string, NodeRecord>, id: string): NodeStateName | undefined {
+function settledState(
+  records: Record<string, NodeRecord>,
+  id: string,
+  options?: NextOptions,
+): NodeStateName | undefined {
   const record = records[id];
   if (!record) return undefined;
-  return isSettled(record.spec, record.state) ? record.state.state : undefined;
+  const settled =
+    isSettled(record.spec, record.state) ||
+    (record.state.state === 'failed' && (options?.exhausted?.has(id) ?? false));
+  return settled ? record.state.state : undefined;
 }
 
 /** Compute the transitions the run should take now. Pure. */
-export function next(records: Record<string, NodeRecord>): NextResult {
+export function next(records: Record<string, NodeRecord>, options?: NextOptions): NextResult {
   const result: NextResult = { ready: [], retry: [], skipped: [] };
   for (const id of Object.keys(records).sort()) {
     const { spec, state } = records[id]!;
     if (state.state === 'pending') {
-      const depsSettled = spec.dependsOn.every((dep) => settledState(records, dep) !== undefined);
-      if (depsSettled && runWhenHolds(records, id)) result.ready.push(id);
-      else if (depsSettled || allOkImpossible(records, id)) result.skipped.push(id);
-    } else if (state.state === 'failed' && state.attempts < spec.maxAttempts) {
+      const depsSettled = spec.dependsOn.every((dep) => settledState(records, dep, options) !== undefined);
+      if (depsSettled && runWhenHolds(records, id, options)) result.ready.push(id);
+      else if (depsSettled || allOkImpossible(records, id, options)) result.skipped.push(id);
+    } else if (state.state === 'failed' && state.attempts < spec.maxAttempts && !(options?.exhausted?.has(id) ?? false)) {
       result.retry.push(id);
     }
   }

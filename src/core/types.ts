@@ -33,7 +33,8 @@ export type FailureReason =
   | 'over_budget'
   | 'not_run'
   | 'orphaned'
-  | 'timeout';
+  | 'timeout'
+  | 'provider';
 
 /** A validated node from the plan. */
 export interface NodeSpec {
