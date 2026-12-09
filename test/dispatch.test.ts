@@ -218,6 +218,7 @@ describe('plugin tier-dispatch wiring', () => {
           return { dispose() {} };
         },
       },
+      shell: { hook: () => ({ dispose() {} }) },
       event: { subscribe: () => eventStream() },
     };
     const cleanup = (await plugin.setup(context as never)) as (() => void) | undefined;
@@ -352,6 +353,7 @@ describe('plugin tier-dispatch wiring', () => {
           return { dispose() {} };
         },
       },
+      shell: { hook: () => ({ dispose() {} }) },
       event: { subscribe: () => eventStream() },
     };
     const cleanup = (await plugin.setup(context as never)) as (() => void) | undefined;

@@ -115,7 +115,8 @@ describe('command registration through the plugin', () => {
           prompts.push(input);
         },
       },
-      tool: { transform: () => ({ dispose() {} }) },
+      tool: { transform: () => ({ dispose() {} }), hook: () => ({ dispose() {} }) },
+      shell: { hook: () => ({ dispose() {} }) },
     };
     await plugin.setup(context as never);
     return { root, commands, prompts };

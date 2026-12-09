@@ -52,7 +52,10 @@ export const GUILD_AGENTS: Readonly<Record<string, GuildAgentConfig>> = {
       'Inspect the codebase, tests and documentation; never change files.',
       'Return concise findings: file paths, line references and the evidence behind each claim.',
     ].join(' '),
-    permissions: [{ action: 'edit', resource: '*', effect: 'deny' }],
+    permissions: [
+      { action: 'edit', resource: '*', effect: 'deny' },
+      { action: 'shell', resource: '*', effect: 'deny' },
+    ],
   },
   construct: {
     description: 'Construct: single-node worker that makes the smallest correct diff.',
@@ -62,7 +65,9 @@ export const GUILD_AGENTS: Readonly<Record<string, GuildAgentConfig>> = {
       'Make the smallest diff that satisfies the node goal, within the write set and never',
       'touching protected paths. State your assumptions. Run the done command when one is given,',
       'then call guild_report with a short summary and the evidence for it.',
-      'Never spawn subagents.',
+      'Shell commands you run pass the done policy: only allowlisted commands execute, anything',
+      'else is refused before it runs, so inspect files with read tools instead of probing with',
+      'shell commands. Never spawn subagents.',
     ].join(' '),
     permissions: [
       { action: 'edit', resource: '*', effect: 'allow' },

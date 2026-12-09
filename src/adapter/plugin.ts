@@ -23,6 +23,7 @@ import {
   type GuildToolDeps,
 } from './tools.ts';
 import { QuestSessions, installQuestCommand, installQuestHook } from './quest.ts';
+import { applyCreatePolicy, captureShellToolResult, gateShellToolCall } from './shell.ts';
 import { GUILD_AGENTS } from './agents.ts';
 
 /** Minimum host version verified in docs/m0-contract.md. */
@@ -156,13 +157,19 @@ export default Plugin.define({
       planPath,
       ...(cue ? { cue } : {}),
     });
-    // Tier-chain fallback (issue #7): with no models configured this installs
-    // nothing and dispatch behaves exactly as before. With chains, briefs
-    // handed to the subagent tool get the chain's next model on their input,
-    // and a child session's provider failure is recorded against its node so
-    // the next dispatch falls back after the chain's backoff.
-    if (hasTierChains(config.tiers)) {
+    // Tier-chain fallback (issue #7) and done-command shell enforcement
+    // (issue #8). The tracker hooks install unconditionally: binding a
+    // subagent call to its child session is also what attributes shell
+    // calls to nodes. Chain fallback itself stays inert without configured
+    // models — resolveChainPick passes through and input.model is only set
+    // when a chain names one.
+    const chainsOn = hasTierChains(config.tiers);
+    {
       await context.tool.hook('execute.before', async (event) => {
+        if (event.tool === 'shell') {
+          await gateShellToolCall(toolDeps, tracker, serialize, event.sessionID, event.input);
+          return;
+        }
         if (event.tool !== 'subagent') return;
         const input = event.input as Record<string, unknown> | null;
         if (!input || typeof input.prompt !== 'string') return;
@@ -181,6 +188,10 @@ export default Plugin.define({
         });
       });
       await context.tool.hook('execute.after', async (event) => {
+        if (event.tool === 'shell') {
+          captureShellToolResult(toolDeps, tracker, event.sessionID, event.id, event);
+          return;
+        }
         if (event.tool !== 'subagent') return;
         if (event.status === 'completed') {
           const sessionID = extractSessionID(event.result);
@@ -193,7 +204,7 @@ export default Plugin.define({
         // failure from the pending binding here or the chain never advances
         // (issue #7 live demo).
         const binding = tracker.forget(event.id);
-        if (!binding) return;
+        if (!binding || !chainsOn) return;
         const deps = resolveRunDeps(toolDeps, binding.planName ? { plan: binding.planName } : {});
         await markProviderFailure(deps, serialize, {
           nodeId: binding.nodeId,
@@ -202,6 +213,12 @@ export default Plugin.define({
           message: errorMessage(event.error),
         });
       });
+      // Shell-domain backstop (issue #8): create.before carries no session,
+      // so it can only tighten commands run inside Guildhall's own trees.
+      await context.shell.hook('create.before', (input) => {
+        applyCreatePolicy(toolDeps, input);
+      });
+      if (!chainsOn) return;
       const controller = new AbortController();
       void (async () => {
         try {

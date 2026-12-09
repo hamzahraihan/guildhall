@@ -91,7 +91,9 @@ describe('adapter tools', () => {
         transform: (callback: (editor: { add(tool: unknown): void }) => void) => {
           callback({ add: (entry) => added.push(entry) });
         },
+        hook: () => ({ dispose() {} }),
       },
+      shell: { hook: () => ({ dispose() {} }) },
     };
     await plugin.setup(context as never);
     const names = added.map((entry) => (entry as { name: string }).name);
@@ -132,7 +134,8 @@ describe('adapter tools', () => {
       },
       command: { transform: () => ({ dispose() {} }) },
       session: { hook: () => ({ dispose() {} }) },
-      tool: { transform: () => ({ dispose() {} }) },
+      tool: { transform: () => ({ dispose() {} }), hook: () => ({ dispose() {} }) },
+      shell: { hook: () => ({ dispose() {} }) },
     };
     await plugin.setup(context as never);
     expect(updated.sort()).toEqual(['construct:subagent', 'guildmaster:primary', 'scout:subagent']);

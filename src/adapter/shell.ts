@@ -1,0 +1,181 @@
+/**
+ * Done-command enforcement at the host shell (docs/spec.md section 5;
+ * issue #8).
+ *
+ * The host's `create.before` shell hook carries no session id, so it cannot
+ * tell which node is running a command. Enforcement therefore sits at the
+ * tool boundary, where execute.before/after events carry the calling
+ * session: a shell call from a session bound to a node (via the
+ * tier-dispatch tracker, or a `node_dispatched` record in the ledger) must
+ * pass the same done policy the report gate applies. Refusals are written
+ * to the ledger as notes before the call is rejected, so the audit trail
+ * survives even though the command never ran.
+ *
+ * create.before remains as a backstop for commands executed inside
+ * Guildhall's own trees (run directories here, node worktrees once #12
+ * lands): timeout and environment scrub apply, attribution cannot.
+ */
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve, sep } from 'node:path';
+import { decideDone, DONE_TIMEOUT_MS, scrubEnv } from '../core/done-policy.ts';
+import { redactText } from '../core/redact.ts';
+import type { TierDispatchTracker } from './dispatch.ts';
+import { errorMessage } from './dispatch.ts';
+import { isQuestSession, openStore, resolveRunDeps, type GuildToolDeps } from './tools.ts';
+
+/** Serializes ledger writes with tool execution, same chain as the tools. */
+export type Serialize = <T>(fn: () => Promise<T>) => Promise<T>;
+
+export interface SessionNode {
+  nodeId: string;
+  planName?: string;
+}
+
+/** The mutable fields of the host's create.before input we tighten. */
+export interface ShellCreateInput {
+  cwd?: string;
+  timeout?: number;
+  env?: Record<string, string | undefined>;
+}
+
+/**
+ * Which node a session is working on: the dispatch tracker first (brief
+ * handed out, session bound at the subagent call), then the ledger fold
+ * (node_dispatched binds the reporting session). Read-only: an unseeded
+ * run has no directory and peeking must not create one.
+ */
+export function findSessionNode(
+  baseDeps: GuildToolDeps,
+  tracker: TierDispatchTracker,
+  sessionID: string,
+): SessionNode | undefined {
+  const binding = tracker.resolve(sessionID);
+  if (binding) {
+    return { nodeId: binding.nodeId, ...(binding.planName ? { planName: binding.planName } : {}) };
+  }
+  if (!existsSync(baseDeps.runDir)) return undefined;
+  try {
+    const run = openStore(baseDeps).fold();
+    for (const [id, record] of Object.entries(run.nodes)) {
+      if (record.state.sessionID === sessionID) return { nodeId: id };
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Gate one host `shell` tool call. Unattributed calls (no node bound to the
+ * session) pass through untouched. Attributed calls must pass the done
+ * policy; a refusal is ledgered, then thrown so the command never runs.
+ * Allowed calls get the done timeout, and any env the tool input carries
+ * is scrubbed to the allowlist in place.
+ */
+export async function gateShellToolCall(
+  baseDeps: GuildToolDeps,
+  tracker: TierDispatchTracker,
+  serialize: Serialize,
+  sessionID: string,
+  input: unknown,
+): Promise<SessionNode | undefined> {
+  if (typeof input !== 'object' || input === null) return undefined;
+  const record = input as Record<string, unknown>;
+  const command = typeof record.command === 'string' ? record.command : undefined;
+  if (!command) return undefined;
+  const node = findSessionNode(baseDeps, tracker, sessionID);
+  if (!node) return undefined;
+  const deps = resolveRunDeps(baseDeps, node.planName ? { plan: node.planName } : {});
+  return serialize(async () => {
+    const store = openStore(deps);
+    const run = store.fold();
+    if (!run.nodes[node.nodeId]) return undefined;
+    const decision = decideDone(command, {
+      ...(deps.doneAllowlist ? { allowlist: deps.doneAllowlist } : {}),
+      sandboxed: deps.sandboxed ?? false,
+      quest: isQuestSession(deps, sessionID) || run.quest === true,
+    });
+    if (decision.kind === 'refuse') {
+      store.append('note_added', {
+        nodeId: node.nodeId,
+        text: `shell command refused by done policy (${decision.reason}): ${command}`,
+      });
+      throw new Error(`Guildhall done policy refused this shell command (${decision.reason}): ${command}`);
+    }
+    record.timeout = DONE_TIMEOUT_MS;
+    if ('env' in record && typeof record.env === 'object' && record.env !== null) {
+      scrubEnvInPlace(record.env as Record<string, string | undefined>);
+    }
+    return node;
+  });
+}
+
+/**
+ * Persist a node shell call's output under its artifacts (redacted), so
+ * evidence survives the tool result that the worker saw. Unattributed
+ * calls are not captured.
+ */
+export function captureShellToolResult(
+  baseDeps: GuildToolDeps,
+  tracker: TierDispatchTracker,
+  sessionID: string,
+  callID: string,
+  event: { status?: unknown; result?: unknown; error?: unknown },
+): void {
+  const node = findSessionNode(baseDeps, tracker, sessionID);
+  if (!node) return;
+  const deps = resolveRunDeps(baseDeps, node.planName ? { plan: node.planName } : {});
+  const safe = callID.replace(/[^A-Za-z0-9_-]/g, '-');
+  const dir = join(deps.runDir, 'nodes', node.nodeId, 'artifacts');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, `shell-${safe}.log`), redactText(resultText(event), deps.env ?? process.env), 'utf8');
+}
+
+function resultText(event: { status?: unknown; result?: unknown; error?: unknown }): string {
+  if (event.status !== 'completed') return errorMessage(event.error);
+  const result = event.result;
+  if (typeof result === 'string') return result;
+  if (typeof result !== 'object' || result === null) return '';
+  const record = result as Record<string, unknown>;
+  if (typeof record.output === 'string') return record.output;
+  if (Array.isArray(record.content)) {
+    const parts = record.content
+      .map((part) => {
+        if (typeof part === 'string') return part;
+        if (typeof part === 'object' && part !== null && typeof (part as { text?: unknown }).text === 'string') {
+          return (part as { text: string }).text;
+        }
+        return '';
+      })
+      .filter((part) => part.length > 0);
+    if (parts.length > 0) return parts.join('\n');
+  }
+  try {
+    return JSON.stringify(result, null, 2);
+  } catch {
+    return String(result);
+  }
+}
+
+/**
+ * create.before backstop: tighten only commands whose cwd is inside a
+ * Guildhall run tree. Returns true when the input was modified. The hook
+ * input has no session, so node policy (allowlist/quest) cannot apply
+ * here — only the timeout and the environment scrub.
+ */
+export function applyCreatePolicy(baseDeps: GuildToolDeps, input: ShellCreateInput): boolean {
+  const root = resolve(baseDeps.runsDir ?? dirname(baseDeps.runDir));
+  const cwd = resolve(input.cwd ?? baseDeps.workspaceRoot);
+  if (cwd !== root && !cwd.startsWith(root + sep)) return false;
+  input.timeout = DONE_TIMEOUT_MS;
+  if (input.env && typeof input.env === 'object') scrubEnvInPlace(input.env);
+  return true;
+}
+
+function scrubEnvInPlace(env: Record<string, string | undefined>): void {
+  const scrubbed = scrubEnv(env);
+  for (const key of Object.keys(env)) {
+    if (!(key in scrubbed)) delete env[key];
+  }
+  Object.assign(env, scrubbed);
+}

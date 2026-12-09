@@ -313,7 +313,9 @@ describe('plugin wiring', () => {
         transform: (callback: (editor: { add(tool: unknown): void }) => void) => {
           callback({ add: (entry) => added.push(entry as never) });
         },
+        hook: () => ({ dispose() {} }),
       },
+      shell: { hook: () => ({ dispose() {} }) },
     };
     await plugin.setup(context as never);
 

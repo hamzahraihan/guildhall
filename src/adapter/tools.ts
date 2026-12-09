@@ -24,7 +24,7 @@ import { composeBrief, type BriefNote } from '../core/brief.ts';
 import { isPlanName, planFilePath } from '../core/commands.ts';
 import type { Caps } from '../core/caps.ts';
 import type { GuildhallConfig } from '../core/config.ts';
-import { decideDone } from '../core/done-policy.ts';
+import { decideDone, DONE_TIMEOUT_MS, scrubEnv } from '../core/done-policy.ts';
 import { fingerprintNode } from '../core/fingerprint.ts';
 import { dispatch, next, reportReceived, verify } from '../core/graph.ts';
 import { LedgerStore } from '../core/ledger/store.ts';
@@ -210,7 +210,7 @@ export function resolveRunDeps(base: GuildToolDeps, input: Record<string, unknow
 }
 
 /** True when this session drives a quest (cue-marked) or quest mode is configured on. */
-function isQuestSession(deps: GuildToolDeps, sessionID: string | undefined): boolean {
+export function isQuestSession(deps: GuildToolDeps, sessionID: string | undefined): boolean {
   return typeof deps.quest === 'function' ? deps.quest(sessionID) : (deps.quest ?? false);
 }
 
@@ -505,8 +505,8 @@ async function executeDone(
         await nullSandbox(deps.shell ? { shell: deps.shell } : {}).run(command, {
           cwd: deps.workspaceRoot,
           outputPath,
-          timeoutMs: 30 * 60_000,
-          env: stringEnv(deps.env ?? process.env),
+          timeoutMs: DONE_TIMEOUT_MS,
+          env: scrubEnv(deps.env ?? process.env),
         })
       ).exitCode;
   return { evidence: { command, exitCode, outputPath } };
@@ -604,14 +604,6 @@ function requiredString(input: Record<string, unknown>, key: string): string {
   const value = input[key];
   if (typeof value !== 'string' || value.length === 0) throw new Error(`${key} is required`);
   return value;
-}
-
-function stringEnv(env: Record<string, string | undefined>): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const [key, value] of Object.entries(env)) {
-    if (value !== undefined) out[key] = value;
-  }
-  return out;
 }
 
 /**
