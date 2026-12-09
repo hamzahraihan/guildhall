@@ -15,6 +15,16 @@ describe('quest prompt', () => {
     expect(text.endsWith('speed up the parser')).toBe(true);
   });
 
+  it('covers ambiguity, stalls and the evidence report', () => {
+    const text = questPrompt('speed up the parser', { planPath: '.guild/plans/q.md' });
+    expect(text).toContain('ambiguous');
+    expect(text).toContain('stop and ask before planning');
+    expect(text).toContain('nudged:');
+    expect(text).toContain('(timeout)');
+    expect(text).toContain('evidence report');
+    expect(text).toContain('done commands and their results');
+  });
+
   it('honors a configured cue word', () => {
     const text = questPrompt('do it', { planPath: 'p.md', cue: 'mission' });
     expect(text).toContain('"mission"');

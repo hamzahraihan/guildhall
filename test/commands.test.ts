@@ -121,9 +121,9 @@ describe('command registration through the plugin', () => {
     return { root, commands, prompts };
   }
 
-  it('registers plan and execute commands', async () => {
+  it('registers plan, execute and quest commands', async () => {
     const { commands } = await setup();
-    expect(commands.map((command) => command.name).sort()).toEqual(['execute', 'plan']);
+    expect(commands.map((command) => command.name).sort()).toEqual(['execute', 'plan', 'quest']);
     for (const command of commands) expect(command.description).toBeTruthy();
   });
 
@@ -147,5 +147,21 @@ describe('command registration through the plugin', () => {
 
     await execute.execute({ sessionID: 's-exec', prompt: { text: '' }, delivery: 'steer' });
     expect(prompts[1]!.text).toContain('needs a plan name');
+  });
+
+  it('/quest prompts with the quest template, and not twice when already expanded', async () => {
+    const { root, commands, prompts } = await setup();
+    const quest = commands.find((command) => command.name === 'quest')!;
+    await quest.execute({ sessionID: 's-quest', prompt: { text: 'add alpha.txt' }, delivery: 'steer' });
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]!.sessionID).toBe('s-quest');
+    expect(prompts[0]!.delivery).toBe('steer');
+    expect(prompts[0]!.text).toContain('Quest (cue "quest")');
+    expect(prompts[0]!.text).toContain(join(root, '.guild', 'plans', 'current.md'));
+    expect(prompts[0]!.text.endsWith('add alpha.txt')).toBe(true);
+
+    // The cue hook already rewrote this prompt; the command must not re-inject.
+    await quest.execute({ sessionID: 's-quest', prompt: { text: 'Quest (cue "quest"): ...' }, delivery: 'steer' });
+    expect(prompts).toHaveLength(1);
   });
 });
