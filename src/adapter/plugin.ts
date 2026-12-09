@@ -93,6 +93,10 @@ export default Plugin.define({
     // One serializer guards every ledger append, tool calls and the
     // tier-dispatch failure marks alike (issue #7).
     const serialize = createSerializer();
+    // Created before the tools so guild_report can look up the model the
+    // tier-dispatch hook bound to a worker session (issue #7); with no tier
+    // chains configured the tracker stays empty and lookups return undefined.
+    const tracker = new TierDispatchTracker();
     const toolDeps: GuildToolDeps = {
       workspaceRoot,
       runId,
@@ -114,6 +118,7 @@ export default Plugin.define({
       plansDir,
       runsDir,
       serialize,
+      modelForSession: (sessionID) => tracker.resolve(sessionID)?.model,
       ...(config.shell ? { shell: config.shell } : {}),
     };
     const tools = createGuildTools(toolDeps);
@@ -157,7 +162,6 @@ export default Plugin.define({
     // and a child session's provider failure is recorded against its node so
     // the next dispatch falls back after the chain's backoff.
     if (hasTierChains(config.tiers)) {
-      const tracker = new TierDispatchTracker();
       await context.tool.hook('execute.before', async (event) => {
         if (event.tool !== 'subagent') return;
         const input = event.input as Record<string, unknown> | null;

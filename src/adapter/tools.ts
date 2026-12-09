@@ -81,6 +81,12 @@ export interface GuildToolDeps {
    * host session prompt; when absent, nudges are ledger-only (issue #6).
    */
   nudgeSession?: (sessionID: string, text: string) => Promise<void>;
+  /**
+   * Model the tier-dispatch tracker bound to a worker session (issue #7).
+   * Recorded on this attempt's `node_dispatched` so status shows the model
+   * that actually ran, including after a fallback retry.
+   */
+  modelForSession?: (sessionID: string) => string | undefined;
   /** Changed paths in the workspace. Defaults to `git status --porcelain`. */
   changedPaths?: () => Promise<string[]>;
   /** True when the workspace gives each node an isolated tree. */
@@ -343,11 +349,14 @@ function reportTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
         if (!record) throw new Error(`node ${nodeId} is not in the run`);
         const current = record.state.state;
         if (current === 'ready') {
-          dispatch(run.nodes, nodeId, { sessionID: ctx.sessionID ?? 'local' });
+          const sessionID = ctx.sessionID ?? 'local';
+          const model = deps.modelForSession?.(sessionID);
+          dispatch(run.nodes, nodeId, { sessionID, ...(model ? { model } : {}) });
           store.append('node_dispatched', {
             id: nodeId,
-            sessionID: ctx.sessionID ?? 'local',
+            sessionID,
             attempt: record.state.attempts,
+            ...(model ? { model } : {}),
           });
         } else if (current !== 'running') {
           throw new Error(`node ${nodeId} is ${current}; only ready or running nodes can report`);
