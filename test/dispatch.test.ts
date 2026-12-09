@@ -297,4 +297,107 @@ describe('plugin tier-dispatch wiring', () => {
       pushEvent(null);
     }
   });
+
+  it('records a provider failure when the subagent tool errors before a session starts', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'guildhall-dispatch-toolerr-'));
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    mkdirSync(join(root, '.opencode'), { recursive: true });
+    mkdirSync(join(root, '.guild', 'plans'), { recursive: true });
+    writeFileSync(
+      join(root, '.opencode', 'guildhall.jsonc'),
+      '{ "tiers": { "standard": { "models": ["m1", "m2"], "backoffMs": [1] } } }',
+      'utf8',
+    );
+    writeFileSync(join(root, '.guild', 'plans', 'current.md'), PLAN, 'utf8');
+
+    const hooks = new Map<string, (event: never) => unknown>();
+    const queue: unknown[] = [];
+    let wake: (() => void) | undefined;
+    const pushEvent = (event: unknown) => {
+      queue.push(event);
+      wake?.();
+    };
+    async function* eventStream() {
+      for (;;) {
+        if (queue.length === 0) await new Promise<void>((resolve) => (wake = resolve));
+        const nextEvent = queue.shift();
+        if (nextEvent === null) return;
+        yield nextEvent;
+      }
+    }
+    const added = new Map<string, GuildTool>();
+    const context = {
+      app: { version: '2.4.3' },
+      options: {},
+      location: { directory: root },
+      agent: { transform: () => ({ dispose() {} }) },
+      command: {
+        transform: (callback: (editor: { add(entry: unknown): void }) => void) => {
+          callback({ add: () => undefined });
+          return { dispose() {} };
+        },
+      },
+      session: { hook: () => ({ dispose() {} }), prompt: async () => undefined },
+      tool: {
+        transform: (callback: (editor: { add(entry: GuildTool): void }) => void) => {
+          callback({
+            add: (entry) => {
+              added.set(entry.name, entry);
+            },
+          });
+          return { dispose() {} };
+        },
+        hook: (name: string, callback: (event: never) => unknown) => {
+          hooks.set(name, callback);
+          return { dispose() {} };
+        },
+      },
+      event: { subscribe: () => eventStream() },
+    };
+    const cleanup = (await plugin.setup(context as never)) as (() => void) | undefined;
+    const graph = added.get('guild_graph')!;
+    const before = hooks.get('execute.before')!;
+    const after = hooks.get('execute.after')!;
+    const fold = () =>
+      LedgerStore.open({ dir: join(root, '.guild', 'runs', 'current'), runId: 'current', now: () => 0 }).fold();
+
+    try {
+      const first = await graph.execute({ action: 'next' }, { sessionID: 'gm' });
+      expect(first.output).toContain('ready: a');
+
+      // The host rejects the unavailable model synchronously: the tool call
+      // errors, no child session exists, and no execution.failed event ever
+      // arrives. The chain must still advance (issue #7 live demo).
+      const brief = await graph.execute({ action: 'brief', nodeId: 'a' }, { sessionID: 'gm' });
+      const input: Record<string, unknown> = { prompt: brief.output };
+      await before({ tool: 'subagent', id: 'call1', sessionID: 'gm', agent: 'guildmaster', messageID: 'm1', input } as never);
+      expect(input.model).toBe('m1');
+      await after({
+        tool: 'subagent',
+        id: 'call1',
+        sessionID: 'gm',
+        agent: 'guildmaster',
+        messageID: 'm1',
+        input,
+        status: 'error',
+        error: new Error('Model "m1" is not available.'),
+      } as never);
+
+      await until(() => fold().nodes.a!.state.state === 'failed');
+      expect(fold().nodes.a!.state.reason).toBe('provider');
+      expect(fold().nodes.a!.state.model).toBe('m1');
+      expect(fold().nodes.a!.state.attempts).toBe(1);
+
+      // The retry dispatch picks the next chain model.
+      const retry = await graph.execute({ action: 'next' }, { sessionID: 'gm' });
+      expect(retry.output).toContain('retry: a');
+      const brief2 = await graph.execute({ action: 'brief', nodeId: 'a' }, { sessionID: 'gm' });
+      const input2: Record<string, unknown> = { prompt: brief2.output };
+      await before({ tool: 'subagent', id: 'call2', sessionID: 'gm', agent: 'guildmaster', messageID: 'm2', input: input2 } as never);
+      expect(input2.model).toBe('m2');
+    } finally {
+      cleanup?.();
+      pushEvent(null);
+    }
+  });
 });
