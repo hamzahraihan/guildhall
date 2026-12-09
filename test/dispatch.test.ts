@@ -391,13 +391,37 @@ describe('plugin tier-dispatch wiring', () => {
       // The retry dispatch picks the next chain model.
       const retry = await graph.execute({ action: 'next' }, { sessionID: 'gm' });
       expect(retry.output).toContain('retry: a');
+      // The node's done command (`npm run test`) runs for real at report
+      // time; give the temp root an instant test script BEFORE the retry
+      // brief snapshots its tamper baseline.
+      writeFileSync(join(root, 'package.json'), '{"scripts":{"test":"node --version"}}', 'utf8');
       const brief2 = await graph.execute({ action: 'brief', nodeId: 'a' }, { sessionID: 'gm' });
       const input2: Record<string, unknown> = { prompt: brief2.output };
       await before({ tool: 'subagent', id: 'call2', sessionID: 'gm', agent: 'guildmaster', messageID: 'm2', input: input2 } as never);
       expect(input2.model).toBe('m2');
+
+      // The worker runs on m2 (bound when the tool completes) and reports in:
+      // the report path records m2 on attempt 2's dispatch (issue #7 live
+      // demo gap).
+      await after({
+        tool: 'subagent',
+        id: 'call2',
+        sessionID: 'gm',
+        agent: 'guildmaster',
+        messageID: 'm2',
+        input: input2,
+        status: 'completed',
+        result: { sessionID: 'ses_child2' },
+      } as never);
+      const report = added.get('guild_report')!;
+      await report.execute({ nodeId: 'a', status: 'done', summary: 'built it' }, { sessionID: 'ses_child2' });
+      expect(fold().nodes.a!.state.model).toBe('m2');
+      expect(fold().nodes.a!.state.state).toBe('done');
+      const status = await graph.execute({ action: 'status' }, { sessionID: 'gm' });
+      expect(status.output).toContain('model=m2');
     } finally {
       cleanup?.();
       pushEvent(null);
     }
-  });
+  }, 30_000);
 });
