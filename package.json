@@ -9,6 +9,7 @@
   "description": "OpenCode v2 plugin that plans work as a dependency graph, runs nodes through background subagents, verifies deterministically and keeps an append-only ledger.",
   "scripts": {
     "test": "vitest run",
+    "test:integration": "vitest run test/integration.test.ts",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint",
     "knip": "knip",
