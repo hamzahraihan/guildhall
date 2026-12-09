@@ -5,7 +5,8 @@
  */
 import { spawn } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import { tokenize } from './done-policy.ts';
 
 export interface SandboxRunOptions {
   cwd: string;
@@ -41,18 +42,39 @@ export interface Workspace {
   release(nodeId: string): Promise<void>;
 }
 
-/** Runs commands in place; no confinement, no network guarantee. */
+/**
+ * Runs commands in place; no confinement, no network guarantee.
+ *
+ * Commands are spawned as a tokenized argument vector, never as a
+ * concatenated shell string (docs/spec.md section 5): tokenize() refuses
+ * shell metacharacters, so argv entries are plain words. On Windows the
+ * vector goes to cmd.exe (`/d /s /c ...`); with a declared shell option the
+ * vector goes to that shell with its standard non-interactive prefix. A
+ * non-plain command is refused without spawning anything.
+ */
 export function nullSandbox(options: { shell?: string } = {}): Sandbox {
   return {
     confinesFs: false,
     deniesNetwork: false,
     async run(command, runOptions) {
       mkdirSync(dirname(runOptions.outputPath), { recursive: true });
+      const tokens = tokenize(command);
+      if (!tokens) {
+        // Defense in depth: the done policy refuses non-plain commands
+        // before they reach the sandbox, but a direct caller must never
+        // get shell interpretation of metacharacters.
+        writeFileSync(
+          runOptions.outputPath,
+          `refused: not a plain invocation (shell metacharacters): ${command}\n`,
+        );
+        return { exitCode: 1, outputPath: runOptions.outputPath };
+      }
+      const [file, args] = argvForCommand(tokens, options.shell);
       const chunks: Buffer[] = [];
-      const child = spawn(command, {
+      const child = spawn(file, args, {
         cwd: runOptions.cwd,
         env: runOptions.env,
-        shell: options.shell ?? true,
+        shell: false,
         windowsHide: true,
         signal: runOptions.signal,
       });
@@ -68,6 +90,24 @@ export function nullSandbox(options: { shell?: string } = {}): Sandbox {
       return { exitCode, outputPath: runOptions.outputPath };
     },
   };
+}
+
+function argvForCommand(tokens: readonly string[], shell: string | undefined): [string, string[]] {
+  if (shell) return wrapShell(shell, tokens);
+  if (process.platform === 'win32') return wrapShell(process.env.ComSpec ?? 'cmd.exe', tokens);
+  return [tokens[0]!, tokens.slice(1)];
+}
+
+/** Hand the token vector to a shell binary with its non-interactive prefix. */
+function wrapShell(shell: string, tokens: readonly string[]): [string, string[]] {
+  const base = basename(shell).toLowerCase();
+  if (base.includes('cmd')) return [shell, ['/d', '/s', '/c', ...tokens]];
+  if (base.includes('pwsh') || base.includes('powershell')) {
+    return [shell, ['-NoProfile', '-NonInteractive', '-Command', ...tokens]];
+  }
+  // sh/bash take the command as one -c operand; tokens are metachar-free
+  // (tokenize refused anything else), so the join cannot inject syntax.
+  return [shell, ['-c', tokens.join(' ')]];
 }
 
 /** Every node shares the repo root; no isolation. */
