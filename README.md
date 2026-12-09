@@ -16,7 +16,7 @@ Vocabulary: [`GLOSSARY.md`](GLOSSARY.md).
 | M0 host contract | Verified against OpenCode v2.4.3 (`docs/m0-contract.md`); cold-start delta 1,092/3,000 measured and CI-gated |
 | M1 core, ledger, simulator | Done: graph engine, fingerprints, `runWhen`, caps, crash-safe ledger, CLI simulator |
 | M2 adapter, agents, tools | Done: tools and agents registered; live v2 diamond check passed (issue #1) |
-| M3 plan/execute, quest, skills | `/plan` and `/execute` registered and demoed live (issue #5); quest cue hook written, quest end to end pending (#6) |
+| M3 plan/execute, quest, skills | `/plan`, `/execute` and quest mode (cue or `/quest`) implemented and demoed live (issues #5, #6) |
 | M4-M6 | Not started |
 
 ## Layout
@@ -56,8 +56,8 @@ npm run sim -- path/to/plan.md [--isolated] [--fail ids] [--fail-once ids] \
 ## Configure in OpenCode
 
 The plugin registers two tools, `guild_graph` (next/status/brief) and
-`guild_report`, a prompt hook that expands the quest cue, and the `/plan`
-and `/execute` commands. It also
+`guild_report`, a prompt hook that expands the quest cue, and the `/plan`,
+`/execute` and `/quest` commands. It also
 registers the Guildmaster, Scout and Construct agents itself through the
 agent editor (v2 has no agent markdown directory).
 
@@ -73,6 +73,20 @@ agent editor (v2 has no agent markdown directory).
 
 `/plan` works in any primary session that can edit; `/execute` is meant to
 run as the Guildmaster.
+
+### Quest mode
+
+A prompt starting with the cue word (`quest` by default, configurable via
+`cue` in `guildhall.jsonc`) or an explicit `/quest <request>` runs the whole
+loop in one session: scout, write a plan of at most 12 nodes, dispatch within
+the configured caps, verify, and end with an evidence report. Quest runs
+refuse non-allowlisted `done` commands outright (the refusal is recorded on
+the run itself, so it holds for workers in child sessions too). A node idle
+for 10 minutes is nudged through the ledger (`nudge_sent`, at most 2); a node
+still stalled after that fails with reason `timeout`, and quest stops and
+asks. Ambiguous requests stop and ask before planning. `/stop` handling and
+the remaining launch hooks (tool-output truncation, compaction pointer) are
+issues #9 and #11.
 
 ### `guildhall.jsonc`
 
