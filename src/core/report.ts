@@ -33,6 +33,13 @@ export interface ReportInput {
   readonly siblingWrites?: readonly (readonly string[])[];
   /** True when the node ran in an isolated worktree. */
   readonly isolated: boolean;
+  /**
+   * True when the run executes inside a Sandbox port. Unsandboxed runs
+   * always require independent review of a passing report (docs/spec.md
+   * section 5): the deterministic gate is the only boundary, so a separate
+   * read-only session must judge the result. Omitted means unsandboxed.
+   */
+  readonly sandboxed?: boolean;
 }
 
 export type ReportVerdict =
@@ -83,5 +90,8 @@ export function judgeReport(input: ReportInput): ReportVerdict {
     }
   }
 
-  return { kind: 'done', needsReview: spec.risk === 'high' || spec.done === undefined };
+  return {
+    kind: 'done',
+    needsReview: spec.risk === 'high' || spec.done === undefined || input.sandboxed !== true,
+  };
 }
