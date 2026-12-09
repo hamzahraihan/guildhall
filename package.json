@@ -19,6 +19,7 @@
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
+    "gpt-tokenizer": "^4.1.2",
     "knip": "^6.53.0",
     "oxlint": "^1.97.0",
     "typescript": "^5.7.0",
