@@ -124,7 +124,7 @@ describe('command registration through the plugin', () => {
 
   it('registers plan, execute and quest commands', async () => {
     const { commands } = await setup();
-    expect(commands.map((command) => command.name).sort()).toEqual(['execute', 'plan', 'quest']);
+    expect(commands.map((command) => command.name).sort()).toEqual(['execute', 'plan', 'quest', 'stop']);
     for (const command of commands) expect(command.description).toBeTruthy();
   });
 
