@@ -2,7 +2,7 @@
  * Adapter contract tests: the tools registered with the host, a mock plugin
  * context, and one end-to-end run against a temp directory.
  */
-import { existsSync, mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -513,5 +513,132 @@ describe('quest cue', () => {
   it('treats /quest as the explicit fallback', () => {
     const { fire } = harness();
     expect(fire('ses_c', '/quest do it')).toContain('Quest (cue "quest")');
+  });
+});
+
+describe('quest runs (issue #6)', () => {
+  const questSessions = (sid: string | undefined) => sid === 'gm';
+
+  function manyNodes(count: number): string {
+    const nodes = Array.from(
+      { length: count },
+      (_, i) => `  - id: n${i + 1}\n    role: scout\n    goal: Survey ${i + 1}.`,
+    ).join('\n');
+    return `# Big plan\n\n\`\`\`guild-graph\nnodes:\n${nodes}\n\`\`\`\n`;
+  }
+
+  it('caps quest plans at 12 nodes but leaves other runs alone', async () => {
+    const { deps } = fixture(manyNodes(13));
+    deps.quest = questSessions;
+    const [graph] = createGuildTools(deps);
+    await expect(graph!.execute({ action: 'next' }, { sessionID: 'gm' })).rejects.toThrow(/12-node/);
+    const out = await graph!.execute({ action: 'next' }, { sessionID: 'worker' });
+    expect(out.output).toContain('ready:');
+  });
+
+  it('refuses a non-allowlisted done command via the run quest flag, from a worker session', async () => {
+    const plan = PLAN.replace('done: npm run test', 'done: make deploy');
+    const { deps } = fixture(plan);
+    deps.quest = questSessions;
+    deps.sandboxed = true; // a sandbox alone would only ask; quest refuses outright
+    const tools = createGuildTools(deps);
+    const graph = tools[0]!;
+    const report = tools[1]!;
+    await graph.execute({ action: 'next' }, { sessionID: 'gm' });
+    await graph.execute({ action: 'brief', nodeId: 'a' }, { sessionID: 'gm' });
+    await report.execute({ nodeId: 'a', status: 'done', summary: 'found' }, { sessionID: 'worker-a' });
+    await graph.execute({ action: 'next' }, { sessionID: 'gm' });
+    await graph.execute({ action: 'brief', nodeId: 'b' }, { sessionID: 'gm' });
+    const out = await report.execute({ nodeId: 'b', status: 'done', summary: 'deployed' }, { sessionID: 'worker-b' });
+    expect(out.output).toContain('failed');
+
+    const events = ledger(deps).readAll();
+    expect(events.filter((e) => e.type === 'gate_result')).toHaveLength(0);
+    const notes = events
+      .filter((e) => e.type === 'note_added')
+      .map((e) => (e.payload as { text?: string }).text ?? '');
+    expect(notes.some((text) => text.includes('quest mode runs only allowlisted'))).toBe(true);
+    const run = ledger(deps).fold();
+    expect(run.quest).toBe(true);
+    expect(run.nodes.b!.state.state).toBe('failed');
+  });
+
+  it('runs allowlisted done commands in quest runs and writes summary.json once', async () => {
+    const { deps } = fixture();
+    deps.quest = questSessions;
+    deps.sandboxed = true;
+    const tools = createGuildTools(deps);
+    const graph = tools[0]!;
+    const report = tools[1]!;
+    await graph.execute({ action: 'next' }, { sessionID: 'gm' });
+    await graph.execute({ action: 'brief', nodeId: 'a' }, { sessionID: 'gm' });
+    await report.execute({ nodeId: 'a', status: 'done', summary: 'found' }, { sessionID: 'w1' });
+    await graph.execute({ action: 'next' }, { sessionID: 'gm' });
+    await graph.execute({ action: 'brief', nodeId: 'b' }, { sessionID: 'gm' });
+    const out = await report.execute({ nodeId: 'b', status: 'done', summary: 'built' }, { sessionID: 'w2' });
+    expect(out.output).toContain('done');
+
+    const events = ledger(deps).readAll();
+    expect(events.filter((e) => e.type === 'run_finished')).toHaveLength(1);
+    expect(
+      events.filter((e) => e.type === 'gate_result').map((e) => (e.payload as { exitCode: number }).exitCode),
+    ).toEqual([0]);
+    const summary = JSON.parse(readFileSync(join(deps.runDir, 'summary.json'), 'utf8')) as {
+      quest: boolean;
+      nodes: Record<string, { state: string; attempts: number; reason?: string }>;
+    };
+    expect(summary.quest).toBe(true);
+    expect(summary.nodes).toEqual({
+      a: { state: 'done', attempts: 1 },
+      b: { state: 'done', attempts: 1 },
+    });
+    // A later advance reports the finish without recording it twice.
+    const again = await graph.execute({ action: 'next' }, { sessionID: 'gm' });
+    expect(again.output).toContain('run finished');
+    expect(ledger(deps).readAll().filter((e) => e.type === 'run_finished')).toHaveLength(1);
+  });
+
+  const STALL_PLAN = `# Stall plan
+
+\`\`\`guild-graph
+nodes:
+  - id: c
+    role: construct
+    goal: Build it.
+    writes: [src/**]
+    done: npm run test
+    maxAttempts: 1
+  - id: d
+    role: construct
+    dependsOn: [c]
+    goal: Ship it.
+    writes: [src/**]
+    done: npm run test
+\`\`\`
+`;
+
+  it('nudges a stalled node twice, then fails it with timeout and skips dependents', async () => {
+    const { deps } = fixture(STALL_PLAN);
+    let clock = Date.now();
+    deps.now = () => clock;
+    const tools = createGuildTools(deps);
+    const graph = tools[0]!;
+    await graph.execute({ action: 'next' }, {});
+    await graph.execute({ action: 'brief', nodeId: 'c' }, {});
+    const step = 11 * 60_000;
+    clock += step;
+    expect((await graph.execute({ action: 'next' }, {})).output).toContain('nudged: c (1/2)');
+    clock += step;
+    expect((await graph.execute({ action: 'next' }, {})).output).toContain('nudged: c (2/2)');
+    clock += step;
+    expect((await graph.execute({ action: 'next' }, {})).output).toContain('failed: c (timeout');
+    const after = await graph.execute({ action: 'next' }, {});
+    expect(after.output).toContain('skipped: d');
+    const run = ledger(deps).fold();
+    expect(run.nodes.c!.state.state).toBe('failed');
+    expect(run.nodes.c!.state.reason).toBe('timeout');
+    expect(run.nodes.c!.state.attempts).toBe(1);
+    expect(run.nodes.d!.state.state).toBe('skipped');
+    expect(ledger(deps).readAll().filter((e) => e.type === 'nudge_sent')).toHaveLength(2);
   });
 });
