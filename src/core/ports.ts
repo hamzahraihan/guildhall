@@ -42,30 +42,30 @@ export interface Workspace {
 }
 
 /** Runs commands in place; no confinement, no network guarantee. */
-export function nullSandbox(): Sandbox {
+export function nullSandbox(options: { shell?: string } = {}): Sandbox {
   return {
     confinesFs: false,
     deniesNetwork: false,
-    async run(command, options) {
-      mkdirSync(dirname(options.outputPath), { recursive: true });
+    async run(command, runOptions) {
+      mkdirSync(dirname(runOptions.outputPath), { recursive: true });
       const chunks: Buffer[] = [];
       const child = spawn(command, {
-        cwd: options.cwd,
-        env: options.env,
-        shell: true,
+        cwd: runOptions.cwd,
+        env: runOptions.env,
+        shell: options.shell ?? true,
         windowsHide: true,
-        signal: options.signal,
+        signal: runOptions.signal,
       });
       child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
       child.stderr.on('data', (chunk: Buffer) => chunks.push(chunk));
-      const timer = setTimeout(() => child.kill(), options.timeoutMs);
+      const timer = setTimeout(() => child.kill(), runOptions.timeoutMs);
       const exitCode = await new Promise<number>((resolve, reject) => {
         child.on('error', reject);
         child.on('close', (code) => resolve(code ?? 1));
       });
       clearTimeout(timer);
-      writeFileSync(options.outputPath, Buffer.concat(chunks));
-      return { exitCode, outputPath: options.outputPath };
+      writeFileSync(runOptions.outputPath, Buffer.concat(chunks));
+      return { exitCode, outputPath: runOptions.outputPath };
     },
   };
 }

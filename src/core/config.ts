@@ -1,0 +1,519 @@
+/**
+ * Guildhall configuration: `guildhall.jsonc` parsing, validation, merging
+ * and defaults. See docs/spec.md section 9.
+ *
+ * Pure module: file discovery and reading live in the adapter. Callers pass
+ * the texts of the global and project files (in increasing precedence
+ * order); the closer file wins on scalar values, sections merge deeply,
+ * and arrays replace wholesale.
+ *
+ * Malformed JSONC, wrong types and out-of-range values are ConfigErrors
+ * naming the file and key. Unknown keys are warnings, never failures.
+ */
+import { DEFAULT_CAPS, type Caps } from './caps.ts';
+import { DEFAULT_DONE_ALLOWLIST } from './done-policy.ts';
+import type { TierChain, TierChains } from './tiers.ts';
+import type { Tier } from './types.ts';
+
+/** Default ledger snapshot interval (events); mirrors the store default. */
+const DEFAULT_SNAPSHOT_EVERY = 500;
+
+const TIER_NAMES: readonly Tier[] = ['fast', 'standard', 'deep'];
+
+export interface GuildhallConfig {
+  /** Resolved tier chains; a tier with no models configured is an empty chain. */
+  readonly tiers: TierChains;
+  /** Declared shell for done commands (config `shell`). */
+  readonly shell?: string;
+  /** Cue word that starts a quest. */
+  readonly cue: string;
+  readonly caps: Caps;
+  readonly doneAllowlist: readonly string[];
+  /** Opt-in agent toggles; both default to off (spec section 9). */
+  readonly agents: { readonly cartographer: boolean; readonly arbiter: boolean };
+  /** Plan and run directories, relative to the workspace root unless absolute. */
+  readonly paths: { readonly plansDir: string; readonly runsDir: string };
+  readonly ledger: { readonly snapshotEvery: number };
+  /** `auto`, `off`, or a provider name. Providers land in issues #12/#13. */
+  readonly integrations: { readonly sandbox: string; readonly workspace: string };
+}
+
+export class ConfigError extends Error {
+  readonly source: string;
+  readonly issues: readonly string[];
+
+  constructor(source: string, issues: readonly string[]) {
+    super(`${source}: ${issues.join('; ')}`);
+    this.name = 'ConfigError';
+    this.source = source;
+    this.issues = issues;
+  }
+}
+
+export interface ConfigSource {
+  /** File path (or label) used in errors and warnings. */
+  readonly source: string;
+  /** Raw JSONC text. */
+  readonly text: string;
+}
+
+const TOP_LEVEL_KEYS = new Set([
+  'tiers',
+  'shell',
+  'cue',
+  'caps',
+  'doneAllowlist',
+  'agents',
+  'paths',
+  'ledger',
+  'integrations',
+]);
+
+type Raw = Record<string, unknown>;
+
+function isRecord(value: unknown): value is Raw {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function lineCol(text: string, index: number): string {
+  let line = 1;
+  let column = 1;
+  for (let i = 0; i < index && i < text.length; i++) {
+    if (text[i] === '\n') {
+      line++;
+      column = 1;
+    } else {
+      column++;
+    }
+  }
+  return `line ${line}, column ${column}`;
+}
+
+/** Replace comments with spaces (newlines preserved, so positions survive). */
+function stripComments(text: string, source: string): string {
+  let out = '';
+  let inString = false;
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i]!;
+    const next = text[i + 1];
+    if (inString) {
+      out += ch;
+      if (ch === '\\' && next !== undefined) {
+        out += next;
+        i += 2;
+        continue;
+      }
+      if (ch === '"') inString = false;
+      i++;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      i++;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      while (i < text.length && text[i] !== '\n') {
+        out += ' ';
+        i++;
+      }
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      const start = i;
+      out += '  ';
+      i += 2;
+      let closed = false;
+      while (i < text.length) {
+        if (text[i] === '*' && text[i + 1] === '/') {
+          out += '  ';
+          i += 2;
+          closed = true;
+          break;
+        }
+        out += text[i] === '\n' ? '\n' : ' ';
+        i++;
+      }
+      if (!closed) {
+        throw new ConfigError(source, [`unterminated block comment at ${lineCol(text, start)}`]);
+      }
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+/** Blank trailing commas (outside strings) so JSON.parse accepts them. */
+function stripTrailingCommas(text: string): string {
+  let out = '';
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (inString) {
+      out += ch;
+      if (ch === '\\' && i + 1 < text.length) {
+        out += text[++i]!;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === ',') {
+      let j = i + 1;
+      while (j < text.length && /\s/.test(text[j]!)) j++;
+      if (text[j] === '}' || text[j] === ']') {
+        out += ' ';
+        continue;
+      }
+    }
+    out += ch;
+  }
+  return out;
+}
+
+function errorLocation(text: string, message: string): string {
+  const lineColMatch = /line (\d+) column (\d+)/.exec(message);
+  if (lineColMatch) return `line ${lineColMatch[1]}, column ${lineColMatch[2]}`;
+  const positionMatch = /position (\d+)/.exec(message) ?? /character (\d+)/.exec(message);
+  if (positionMatch) return lineCol(text, Number(positionMatch[1]));
+  return 'line 1, column 1';
+}
+
+/** Parse JSONC text (comments and trailing commas allowed). */
+export function parseJsonc(text: string, source: string): unknown {
+  const withoutBom = text.startsWith('\uFEFF') ? text.slice(1) : text;
+  const stripped = stripTrailingCommas(stripComments(withoutBom, source));
+  try {
+    return JSON.parse(stripped) as unknown;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new ConfigError(source, [`invalid JSONC at ${errorLocation(stripped, message)}: ${message}`]);
+  }
+}
+
+function describe(value: unknown): string {
+  if (value === null) return 'null';
+  if (Array.isArray(value)) return 'an array';
+  return `a ${typeof value}`;
+}
+
+function warnUnknownKeys(raw: Raw, allowed: ReadonlySet<string>, path: string, source: string, warnings: string[]): void {
+  for (const key of Object.keys(raw)) {
+    if (!allowed.has(key)) {
+      warnings.push(`unknown config key "${path ? `${path}.` : ''}${key}" in ${source}`);
+    }
+  }
+}
+
+function positiveInt(raw: Raw, key: string, path: string, issues: string[]): number | undefined {
+  const value = raw[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) {
+    issues.push(`${path}: expected a positive integer, got ${JSON.stringify(value)}`);
+    return undefined;
+  }
+  return value;
+}
+
+function nonNegativeNumber(value: unknown, path: string, issues: string[]): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    issues.push(`${path}: expected a non-negative number, got ${JSON.stringify(value)}`);
+    return undefined;
+  }
+  return value;
+}
+
+function expectString(raw: Raw, key: string, path: string, issues: string[], allowEmpty = false): string | undefined {
+  const value = raw[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || (!allowEmpty && value.trim() === '')) {
+    issues.push(`${path}: expected a non-empty string, got ${describe(value)}`);
+    return undefined;
+  }
+  return value;
+}
+
+function expectBoolean(raw: Raw, key: string, path: string, issues: string[]): boolean | undefined {
+  const value = raw[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== 'boolean') {
+    issues.push(`${path}: expected a boolean, got ${describe(value)}`);
+    return undefined;
+  }
+  return value;
+}
+
+function expectSection(raw: Raw, key: string, path: string, issues: string[]): Raw | undefined {
+  const value = raw[key];
+  if (value === undefined) return undefined;
+  if (!isRecord(value)) {
+    issues.push(`${path}: expected an object, got ${describe(value)}`);
+    return undefined;
+  }
+  return value;
+}
+
+function stringArray(value: unknown, path: string, issues: string[], allowEmpty: boolean): string[] | undefined {
+  if (!Array.isArray(value)) {
+    issues.push(`${path}: expected an array of strings, got ${describe(value)}`);
+    return undefined;
+  }
+  if (!allowEmpty && value.length === 0) {
+    issues.push(`${path}: must not be empty`);
+    return undefined;
+  }
+  const out: string[] = [];
+  value.forEach((entry, index) => {
+    if (typeof entry !== 'string' || entry.trim() === '') {
+      issues.push(`${path}[${index}]: expected a non-empty string, got ${describe(entry)}`);
+    } else {
+      out.push(entry);
+    }
+  });
+  return out.length === value.length ? out : undefined;
+}
+
+type RawTier = string[] | { models: string[]; backoffMs?: number[]; exhaustedBackoffMs?: number };
+
+function validateTier(
+  value: unknown,
+  path: string,
+  source: string,
+  issues: string[],
+  warnings: string[],
+): RawTier | undefined {
+  if (Array.isArray(value)) {
+    return stringArray(value, path, issues, false);
+  }
+  if (!isRecord(value)) {
+    issues.push(`${path}: expected a model array or an object with models, got ${describe(value)}`);
+    return undefined;
+  }
+  warnUnknownKeys(value, new Set(['models', 'backoffMs', 'exhaustedBackoffMs']), path, source, warnings);
+  if (value['models'] === undefined) {
+    issues.push(`${path}.models: required when a tier chain object is used`);
+    return undefined;
+  }
+  const models = stringArray(value['models'], `${path}.models`, issues, false);
+  if (models === undefined) return undefined;
+  const tier: { models: string[]; backoffMs?: number[]; exhaustedBackoffMs?: number } = { models };
+  if (value['backoffMs'] !== undefined) {
+    if (!Array.isArray(value['backoffMs'])) {
+      issues.push(`${path}.backoffMs: expected an array of numbers, got ${describe(value['backoffMs'])}`);
+    } else {
+      const backoff: number[] = [];
+      value['backoffMs'].forEach((entry, index) => {
+        const parsed = nonNegativeNumber(entry, `${path}.backoffMs[${index}]`, issues);
+        if (parsed !== undefined) backoff.push(parsed);
+      });
+      tier.backoffMs = backoff;
+    }
+  }
+  if (value['exhaustedBackoffMs'] !== undefined) {
+    const parsed = nonNegativeNumber(value['exhaustedBackoffMs'], `${path}.exhaustedBackoffMs`, issues);
+    if (parsed !== undefined) tier.exhaustedBackoffMs = parsed;
+  }
+  return tier;
+}
+
+/**
+ * Validate one parsed file's value and return a cleaned raw config holding
+ * only known keys with checked types. Unknown keys become warnings.
+ */
+function validateRaw(value: unknown, source: string): { raw: Raw; warnings: string[] } {
+  const issues: string[] = [];
+  const warnings: string[] = [];
+  if (!isRecord(value)) {
+    throw new ConfigError(source, [`expected a top-level object, got ${describe(value)}`]);
+  }
+  warnUnknownKeys(value, TOP_LEVEL_KEYS, '', source, warnings);
+  const raw: Raw = {};
+
+  const tiers = expectSection(value, 'tiers', 'tiers', issues);
+  if (tiers) {
+    warnUnknownKeys(tiers, new Set<string>(TIER_NAMES), 'tiers', source, warnings);
+    const cleanTiers: Raw = {};
+    for (const name of TIER_NAMES) {
+      if (tiers[name] !== undefined) {
+        const parsedTier = validateTier(tiers[name], `tiers.${name}`, source, issues, warnings);
+        if (parsedTier !== undefined) cleanTiers[name] = parsedTier;
+      }
+    }
+    raw['tiers'] = cleanTiers;
+  }
+
+  const shell = expectString(value, 'shell', 'shell', issues);
+  if (shell !== undefined) raw['shell'] = shell;
+
+  const cue = expectString(value, 'cue', 'cue', issues);
+  if (cue !== undefined) {
+    if (/\s/.test(cue)) {
+      issues.push(`cue: expected a single word without whitespace, got ${JSON.stringify(cue)}`);
+    } else {
+      raw['cue'] = cue;
+    }
+  }
+
+  const caps = expectSection(value, 'caps', 'caps', issues);
+  if (caps) {
+    warnUnknownKeys(caps, new Set(['maxNodes', 'maxAttempts', 'maxTokens']), 'caps', source, warnings);
+    const cleanCaps: Raw = {};
+    for (const key of ['maxNodes', 'maxAttempts', 'maxTokens']) {
+      const parsed = positiveInt(caps, key, `caps.${key}`, issues);
+      if (parsed !== undefined) cleanCaps[key] = parsed;
+    }
+    raw['caps'] = cleanCaps;
+  }
+
+  if (value['doneAllowlist'] !== undefined) {
+    const allowlist = stringArray(value['doneAllowlist'], 'doneAllowlist', issues, false);
+    if (allowlist !== undefined) raw['doneAllowlist'] = allowlist;
+  }
+
+  const agents = expectSection(value, 'agents', 'agents', issues);
+  if (agents) {
+    warnUnknownKeys(agents, new Set(['cartographer', 'arbiter']), 'agents', source, warnings);
+    const cleanAgents: Raw = {};
+    for (const key of ['cartographer', 'arbiter']) {
+      const parsed = expectBoolean(agents, key, `agents.${key}`, issues);
+      if (parsed !== undefined) cleanAgents[key] = parsed;
+    }
+    raw['agents'] = cleanAgents;
+  }
+
+  const paths = expectSection(value, 'paths', 'paths', issues);
+  if (paths) {
+    warnUnknownKeys(paths, new Set(['plansDir', 'runsDir']), 'paths', source, warnings);
+    const cleanPaths: Raw = {};
+    for (const key of ['plansDir', 'runsDir']) {
+      const parsed = expectString(paths, key, `paths.${key}`, issues);
+      if (parsed !== undefined) cleanPaths[key] = parsed;
+    }
+    raw['paths'] = cleanPaths;
+  }
+
+  const ledger = expectSection(value, 'ledger', 'ledger', issues);
+  if (ledger) {
+    warnUnknownKeys(ledger, new Set(['snapshotEvery']), 'ledger', source, warnings);
+    const parsed = positiveInt(ledger, 'snapshotEvery', 'ledger.snapshotEvery', issues);
+    if (parsed !== undefined) raw['ledger'] = { snapshotEvery: parsed };
+  }
+
+  const integrations = expectSection(value, 'integrations', 'integrations', issues);
+  if (integrations) {
+    warnUnknownKeys(integrations, new Set(['sandbox', 'workspace']), 'integrations', source, warnings);
+    const cleanIntegrations: Raw = {};
+    for (const key of ['sandbox', 'workspace']) {
+      const parsed = expectString(integrations, key, `integrations.${key}`, issues);
+      if (parsed !== undefined) cleanIntegrations[key] = parsed;
+    }
+    raw['integrations'] = cleanIntegrations;
+  }
+
+  if (issues.length > 0) throw new ConfigError(source, issues);
+  return { raw, warnings };
+}
+
+/** Deep-merge two cleaned raws; overlay scalars and arrays replace. */
+function mergeRaw(base: Raw, overlay: Raw): Raw {
+  const out: Raw = { ...base };
+  for (const [key, overlayValue] of Object.entries(overlay)) {
+    const baseValue = base[key];
+    out[key] = isRecord(baseValue) && isRecord(overlayValue) ? mergeRaw(baseValue, overlayValue) : overlayValue;
+  }
+  return out;
+}
+
+function resolve(merged: Raw): GuildhallConfig {
+  const tiersRaw = isRecord(merged['tiers']) ? merged['tiers'] : {};
+  const tiers = {} as Record<Tier, TierChain>;
+  for (const name of TIER_NAMES) {
+    const entry = tiersRaw[name];
+    if (Array.isArray(entry)) {
+      tiers[name] = { models: entry as string[] };
+    } else if (isRecord(entry)) {
+      const chain: { models: string[]; backoffMs?: number[]; exhaustedBackoffMs?: number } = {
+        models: entry['models'] as string[],
+      };
+      if (Array.isArray(entry['backoffMs'])) chain.backoffMs = entry['backoffMs'] as number[];
+      if (typeof entry['exhaustedBackoffMs'] === 'number') chain.exhaustedBackoffMs = entry['exhaustedBackoffMs'];
+      tiers[name] = chain;
+    } else {
+      tiers[name] = { models: [] };
+    }
+  }
+
+  const capsRaw = isRecord(merged['caps']) ? merged['caps'] : {};
+  const caps: { maxNodes: number; maxAttempts: number; maxTokens?: number } = {
+    maxNodes: (capsRaw['maxNodes'] as number | undefined) ?? DEFAULT_CAPS.maxNodes,
+    maxAttempts: (capsRaw['maxAttempts'] as number | undefined) ?? DEFAULT_CAPS.maxAttempts,
+  };
+  if (typeof capsRaw['maxTokens'] === 'number') caps.maxTokens = capsRaw['maxTokens'];
+
+  const agentsRaw = isRecord(merged['agents']) ? merged['agents'] : {};
+  const pathsRaw = isRecord(merged['paths']) ? merged['paths'] : {};
+  const ledgerRaw = isRecord(merged['ledger']) ? merged['ledger'] : {};
+  const integrationsRaw = isRecord(merged['integrations']) ? merged['integrations'] : {};
+
+  const config: {
+    tiers: TierChains;
+    shell?: string;
+    cue: string;
+    caps: Caps;
+    doneAllowlist: readonly string[];
+    agents: GuildhallConfig['agents'];
+    paths: GuildhallConfig['paths'];
+    ledger: GuildhallConfig['ledger'];
+    integrations: GuildhallConfig['integrations'];
+  } = {
+    tiers,
+    cue: (merged['cue'] as string | undefined) ?? 'quest',
+    caps,
+    doneAllowlist: (merged['doneAllowlist'] as string[] | undefined) ?? [...DEFAULT_DONE_ALLOWLIST],
+    agents: {
+      cartographer: agentsRaw['cartographer'] === true,
+      arbiter: agentsRaw['arbiter'] === true,
+    },
+    paths: {
+      plansDir: (pathsRaw['plansDir'] as string | undefined) ?? '.guild/plans',
+      runsDir: (pathsRaw['runsDir'] as string | undefined) ?? '.guild/runs',
+    },
+    ledger: {
+      snapshotEvery: (ledgerRaw['snapshotEvery'] as number | undefined) ?? DEFAULT_SNAPSHOT_EVERY,
+    },
+    integrations: {
+      sandbox: (integrationsRaw['sandbox'] as string | undefined) ?? 'auto',
+      workspace: (integrationsRaw['workspace'] as string | undefined) ?? 'auto',
+    },
+  };
+  if (typeof merged['shell'] === 'string') config.shell = merged['shell'];
+  return config;
+}
+
+/**
+ * Resolve the effective config from file texts in increasing precedence
+ * order (global first, project last). Throws ConfigError on the first
+ * malformed or invalid file; unknown keys accumulate as warnings.
+ */
+export function resolveGuildhallConfig(sources: readonly ConfigSource[]): {
+  readonly config: GuildhallConfig;
+  readonly warnings: readonly string[];
+} {
+  let merged: Raw = {};
+  const warnings: string[] = [];
+  for (const { source, text } of sources) {
+    const { raw, warnings: fileWarnings } = validateRaw(parseJsonc(text, source), source);
+    warnings.push(...fileWarnings);
+    merged = mergeRaw(merged, raw);
+  }
+  return { config: resolve(merged), warnings };
+}

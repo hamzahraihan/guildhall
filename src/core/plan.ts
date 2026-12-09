@@ -9,6 +9,8 @@ import type { NodeSpec, Plan, Risk, Role, RunWhen, Tier } from './types.ts';
 export interface PlanLimits {
   /** Max nodes per plan. Default 24; quest mode uses 12. */
   maxNodes?: number;
+  /** Default maxAttempts for nodes that do not set it. Default 2 (from config caps). */
+  maxAttempts?: number;
 }
 
 export class PlanError extends Error {
@@ -61,7 +63,7 @@ export function parsePlanYaml(yamlText: string, limits: PlanLimits = {}): Plan {
   const nodes: NodeSpec[] = [];
   const seen = new Set<string>();
   list.forEach((entry, index) => {
-    const node = normalizeNode(entry, index, issues);
+    const node = normalizeNode(entry, index, issues, limits);
     if (!node) return;
     if (seen.has(node.id)) {
       issues.push(`node ${node.id}: duplicate id`);
@@ -96,7 +98,7 @@ export function parsePlanYaml(yamlText: string, limits: PlanLimits = {}): Plan {
   return { nodes };
 }
 
-function normalizeNode(entry: unknown, index: number, issues: string[]): NodeSpec | undefined {
+function normalizeNode(entry: unknown, index: number, issues: string[], limits: PlanLimits): NodeSpec | undefined {
   const where = `node #${index + 1}`;
   if (!isRecord(entry)) {
     issues.push(`${where}: must be an object`);
@@ -153,7 +155,7 @@ function normalizeNode(entry: unknown, index: number, issues: string[]): NodeSpe
     issues.push(`${at}: done is required unless risk is high (independent review)`);
   }
 
-  const maxAttempts = entry.maxAttempts ?? 2;
+  const maxAttempts = entry.maxAttempts ?? limits.maxAttempts ?? 2;
   if (!Number.isInteger(maxAttempts) || (maxAttempts as number) < 1) {
     issues.push(`${at}: maxAttempts must be an integer >= 1`);
   }
