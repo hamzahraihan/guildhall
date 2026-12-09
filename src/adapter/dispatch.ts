@@ -22,7 +22,7 @@ export interface ParsedBrief {
   planName?: string;
 }
 
-const BRIEF_HEAD = /^# Task (\S+) \((\w+), (fast|standard|deep) tier\)/m;
+const BRIEF_HEAD = /^# (?:Task|Review) (\S+) \((\w+), (fast|standard|deep) tier\)/m;
 const PLAN_LINE = /pass plan: "([^"]+)"/;
 
 /** Extract node id, tier and plan name from a brief handed to a subagent. */

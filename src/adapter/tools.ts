@@ -20,7 +20,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { composeBrief, type BriefNote } from '../core/brief.ts';
+import { composeBrief, DATA_BLOCK_WARNING, type BriefNote } from '../core/brief.ts';
 import { isPlanName, planFilePath } from '../core/commands.ts';
 import type { Caps } from '../core/caps.ts';
 import type { GuildhallConfig } from '../core/config.ts';
@@ -32,6 +32,7 @@ import { parsePlanFile, type PlanLimits } from '../core/plan.ts';
 import { doneOutputPath, nullSandbox } from '../core/ports.ts';
 import { QUEST_CAP } from '../core/quest.ts';
 import { redactText, redactValue } from '../core/redact.ts';
+import { capNote } from '../core/notes.ts';
 import { judgeReport, type DoneEvidence, type ReportVerdict } from '../core/report.ts';
 import { MAX_STALL_NUDGES, nodeActivity, stallActions } from '../core/stall.ts';
 import { chainExhausted, providerFailureCounts } from '../core/tiers.ts';
@@ -40,6 +41,8 @@ import { isTerminal, type NodeRecord, type NodeSpec, type Plan, type RunState } 
 /** Minimal context a tool needs; the host passes a superset. */
 export interface GuildToolContext {
   sessionID?: string;
+  /** Host agent id of the caller (the reviewer agent on review verdicts). */
+  agent?: string;
 }
 
 export interface GuildToolResult {
@@ -152,8 +155,10 @@ export interface ToolsState {
 const GRAPH_INPUT = {
   type: 'object',
   properties: {
-    action: { type: 'string', enum: ['next', 'status', 'brief'] },
-    nodeId: { type: 'string', description: 'Node id, required for action "brief".' },
+    action: { type: 'string', enum: ['next', 'status', 'brief', 'review'] },
+    nodeId: { type: 'string', description: 'Node id, required for actions "brief" and "review".' },
+    verdict: { type: 'string', enum: ['approve', 'reject'], description: 'Reviewer verdict, required for action "review".' },
+    summary: { type: 'string', description: 'Reviewer reasons, for action "review".' },
     plan: { type: 'string', description: 'Named plan/run under .guild/plans and .guild/runs; defaults to the configured run.' },
   },
   required: ['action'],
@@ -258,13 +263,30 @@ export function isQuestSession(deps: GuildToolDeps, sessionID: string | undefine
   return typeof deps.quest === 'function' ? deps.quest(sessionID) : (deps.quest ?? false);
 }
 
+/**
+ * The reviewer agent for this run (issue #10): the opt-in Arbiter when
+ * configured, otherwise the built-in read-only reviewer. Surfaced on
+ * `review:` lines so the Guildmaster dispatches the right agent.
+ */
+export function reviewAgentName(deps: GuildToolDeps): string {
+  return deps.guildhallConfig?.agents.arbiter ? 'arbiter' : 'reviewer';
+}
+
+/** Nodes parked in `verifying` are awaiting an independent review verdict. */
+function reviewLines(deps: GuildToolDeps, run: RunState): string[] {
+  return Object.keys(run.nodes)
+    .sort()
+    .filter((id) => run.nodes[id]!.state.state === 'verifying')
+    .map((id) => `review: ${id} agent=${reviewAgentName(deps)}`);
+}
+
 function graphTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
   return {
     name: 'guild_graph',
     input: GRAPH_INPUT,
     output: OUTPUT_SCHEMA,
     description:
-      'Inspect or advance the Guildhall run graph. action "next" advances pending nodes and returns ready/retry/skipped ids; "status" prints the run state; "brief" composes the brief for one node. Pass plan to target a named plan/run.',
+      'Inspect or advance the Guildhall run graph. action "next" advances pending nodes and returns ready/retry/skipped ids plus review lines for nodes awaiting independent review; "status" prints the run state; "brief" composes the brief for one node (the review brief for a verifying node); "review" records a reviewer verdict (approve/reject). Pass plan to target a named plan/run.',
     async execute(input, ctx) {
       return state.serialize(async () => {
         const deps = resolveRunDeps(baseDeps, input);
@@ -279,10 +301,23 @@ function graphTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
           const nodeId = input.nodeId;
           if (typeof nodeId !== 'string') throw new Error('action "brief" requires nodeId');
           const planName = typeof input.plan === 'string' ? input.plan : undefined;
-          return { output: await briefFor(deps, state, plan, nodeId, planName) };
+          return { output: await briefFor(deps, state, plan, run, nodeId, planName) };
+        }
+        if (action === 'review') {
+          if (run.stopped) throw stoppedError(deps);
+          const nodeId = input.nodeId;
+          if (typeof nodeId !== 'string') throw new Error('action "review" requires nodeId');
+          const verdict = input.verdict;
+          if (verdict !== 'approve' && verdict !== 'reject') {
+            throw new Error('action "review" requires verdict "approve" or "reject"');
+          }
+          const summary = typeof input.summary === 'string' ? input.summary : '';
+          return { output: recordReview(deps, state, store, run, nodeId, verdict, summary, ctx.agent) };
         }
         if (action !== 'next') throw new Error(`unknown action ${String(action)}`);
-        return { output: await advance(deps, state, plan, store, run) };
+        const advanced = await advance(deps, state, plan, store, run);
+        const pending = reviewLines(deps, run);
+        return { output: pending.length > 0 ? `${advanced}\n${pending.join('\n')}` : advanced };
       });
     },
   };
@@ -358,11 +393,18 @@ async function briefFor(
   deps: GuildToolDeps,
   state: ToolsState,
   plan: Plan,
+  run: RunState,
   nodeId: string,
   planName?: string,
 ): Promise<string> {
   const spec = plan.nodes.find((node) => node.id === nodeId);
   if (!spec) throw new Error(`node ${nodeId} is not in the plan`);
+  // A node parked in `verifying` is awaiting independent review (issue #10):
+  // hand out the review brief instead of a fresh task brief, and do not
+  // re-baseline (the worker was already judged against its first baseline).
+  if (run.nodes[nodeId]?.state.state === 'verifying') {
+    return reviewBriefFor(deps, state, spec, planName);
+  }
   // Tamper baseline: snapshot the changed paths as the brief is handed out,
   // i.e. when the worker starts. Re-briefing (a retry) re-baselines.
   const baselineKey = `${deps.runDir}:${nodeId}`;
@@ -381,6 +423,56 @@ async function briefFor(
   // A named-plan run: the worker's report must target the same run.
   const planLine = planName ? `\nWhen you report, pass plan: "${planName}" to guild_report.` : '';
   return `${brief}${planLine}\n\n(saved to ${briefPath})`;
+}
+
+/**
+ * The review brief for a verifying node (issue #10): the original brief and
+ * the worker report as capped data blocks, the changed paths, and the done
+ * evidence pointer. The reviewer inspects the files itself and records its
+ * verdict with guild_graph action "review".
+ */
+async function reviewBriefFor(
+  deps: GuildToolDeps,
+  state: ToolsState,
+  spec: NodeSpec,
+  planName?: string,
+): Promise<string> {
+  const nodeDir = join(deps.runDir, 'nodes', spec.id);
+  const read = (name: string): string => {
+    const path = join(nodeDir, name);
+    return existsSync(path) ? readFileSync(path, 'utf8') : '';
+  };
+  const block = (source: string, text: string): string =>
+    text ? `<data source="${source}" kind="report">\n${DATA_BLOCK_WARNING}\n${capNote(text, 300)}\n</data>` : '(none)';
+  const changed = await state.changedNow();
+  const doneLine = spec.done
+    ? `Done command: \`${spec.done}\` - evidence in ${join(nodeDir, 'done.log')}`
+    : 'Done command: none (this node had no done command)';
+  const planLine = planName ? `\nPass plan: "${planName}" to guild_graph as well.` : '';
+  const text = [
+    `# Review ${spec.id} (reviewer, deep tier)`,
+    '',
+    `Independent review of node ${spec.id} (${spec.role}, ${spec.tier} tier, risk: ${spec.risk}). The worker's report passed the deterministic gates; your verdict decides whether the node is done.`,
+    `Workspace: ${deps.workspaceRoot}`,
+    `Node directory: ${nodeDir}`,
+    '',
+    '## Original brief',
+    block(`${spec.id}/brief.md`, read('brief.md')),
+    '',
+    '## Worker report',
+    block(`${spec.id}/report.md`, read('report.md')),
+    '',
+    '## Changed paths (workspace status now)',
+    changed.length > 0 ? changed.map((path) => `- ${path}`).join('\n') : '(none recorded)',
+    '',
+    doneLine,
+    '',
+    'Inspect the changed files and the evidence yourself. Then record your verdict by calling guild_graph with action "review", this nodeId, verdict "approve" or "reject", and a summary of your reasons.',
+  ].join('\n');
+  const reviewPath = join(nodeDir, 'review.md');
+  mkdirSync(nodeDir, { recursive: true });
+  writeFileSync(reviewPath, text, 'utf8');
+  return `${text}${planLine}\n\n(saved to ${reviewPath})`;
 }
 
 // ---------------------------------------------------------------------------
@@ -487,8 +579,14 @@ function reportTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
             })
             .map((node) => node.writes),
           isolated: deps.isolated ?? false,
+          sandboxed: deps.sandboxed ?? false,
         });
-        const verdictOutput = recordVerdict(store, run, nodeId, verdict);
+        const verdictOutput = recordVerdict(store, run, record.spec, nodeId, verdict, {
+          changed,
+          ...(doneRun.evidence ? { done: doneRun.evidence } : {}),
+          sandboxed: deps.sandboxed ?? false,
+          reviewAgent: reviewAgentName(deps),
+        });
         finishIfSettled(deps, state, store, run);
         store.maybeSnapshot();
         state.baselines.delete(baselineKey);
@@ -634,15 +732,45 @@ async function executeDone(
   return { evidence: { command, exitCode, outputPath } };
 }
 
-/** Apply the verdict to the graph and the ledger. Returns the tool output. */
-function recordVerdict(store: LedgerStore, run: RunState, nodeId: string, verdict: ReportVerdict): string {
+interface VerdictInfo {
+  readonly changed: readonly string[];
+  readonly done?: DoneEvidence;
+  readonly sandboxed: boolean;
+  readonly reviewAgent: string;
+}
+
+/**
+ * Apply the verdict to the graph and the ledger. Returns the tool output.
+ * A done verdict that needs independent review (issue #10) does NOT settle
+ * the node: it stays in `verifying` (set by reportReceived) until a reviewer
+ * records approve/reject via guild_graph action "review".
+ */
+function recordVerdict(
+  store: LedgerStore,
+  run: RunState,
+  spec: NodeSpec,
+  nodeId: string,
+  verdict: ReportVerdict,
+  info: VerdictInfo,
+): string {
   if (verdict.kind === 'done') {
+    if (verdict.needsReview) {
+      const reasons: string[] = [];
+      if (spec.risk === 'high') reasons.push('high risk');
+      if (spec.done === undefined) reasons.push('no done command');
+      if (!info.sandboxed) reasons.push('unsandboxed run');
+      const doneText = info.done
+        ? `done \`${info.done.command}\` exited ${info.done.exitCode} (evidence: ${info.done.outputPath})`
+        : 'no done evidence';
+      const changedText = info.changed.length > 0 ? info.changed.join(', ') : 'none recorded';
+      store.append('note_added', {
+        nodeId,
+        text: `review required [${reasons.join('; ')}] - changed since brief: ${changedText}; ${doneText}`,
+      });
+      return `node ${nodeId}: reported done - flagged for independent review; dispatch agent ${info.reviewAgent} with the review brief (guild_graph action "brief", nodeId "${nodeId}")`;
+    }
     verify(run.nodes, nodeId, { ok: true });
     store.append('node_done', { id: nodeId });
-    if (verdict.needsReview) {
-      store.append('note_added', { nodeId, text: 'independent review required (high risk or no done command)' });
-      return `node ${nodeId}: done - flagged for independent review`;
-    }
     return `node ${nodeId}: done`;
   }
   if (verdict.kind === 'tampered') {
@@ -655,6 +783,44 @@ function recordVerdict(store: LedgerStore, run: RunState, nodeId: string, verdic
   store.append('node_failed', { id: nodeId, reason: verdict.reason });
   if (verdict.note) store.append('note_added', { nodeId, text: verdict.note });
   return `node ${nodeId}: failed (${verdict.reason})${verdict.note ? ` - ${verdict.note}` : ''}`;
+}
+
+/**
+ * Record an independent-review verdict (issue #10) for a node parked in
+ * `verifying`. Approve settles the node done; reject fails it with reason
+ * 'failed' and the attempt rules apply from there. The verdict and its
+ * reasons land in the ledger as a note before the transition.
+ */
+function recordReview(
+  deps: GuildToolDeps,
+  state: ToolsState,
+  store: LedgerStore,
+  run: RunState,
+  nodeId: string,
+  verdict: 'approve' | 'reject',
+  summary: string,
+  agent: string | undefined,
+): string {
+  const record = run.nodes[nodeId];
+  if (!record) throw new Error(`node ${nodeId} is not in the plan`);
+  if (record.state.state !== 'verifying') {
+    throw new Error(`node ${nodeId} is not awaiting review (state ${record.state.state})`);
+  }
+  const who = agent ?? reviewAgentName(deps);
+  const reasonText = summary ? `: ${summary}` : '';
+  if (verdict === 'approve') {
+    store.append('note_added', { nodeId, text: `review approved by ${who}${reasonText}` });
+    verify(run.nodes, nodeId, { ok: true });
+    store.append('node_done', { id: nodeId });
+  } else {
+    store.append('note_added', { nodeId, text: `review rejected by ${who}${reasonText}` });
+    verify(run.nodes, nodeId, { ok: false, reason: 'failed' });
+    store.append('node_failed', { id: nodeId, reason: 'failed' });
+  }
+  finishIfSettled(deps, state, store, run);
+  store.maybeSnapshot();
+  const settled = run.finished ? '\nrun finished' : '';
+  return `node ${nodeId}: review ${verdict === 'approve' ? 'approved' : 'rejected'} by ${who}${settled}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -760,7 +926,10 @@ function sweepOrphaned(deps: GuildToolDeps, store: LedgerStore, run: RunState): 
   for (const id of Object.keys(run.nodes).sort()) {
     const record = run.nodes[id]!;
     const name = record.state.state;
-    if (name !== 'running' && name !== 'verifying') continue;
+    // Only `running` is swept: a `verifying` node awaits a new actor (the
+    // reviewer), not its bound worker session, so the stall path owns it
+    // (issue #10) - orphaning it here would pre-empt the nudge sequence.
+    if (name !== 'running') continue;
     const sessionID = record.state.sessionID;
     const live =
       sessionID !== undefined &&
@@ -918,7 +1087,8 @@ function formatStatus(deps: GuildToolDeps, run: RunState): string {
   for (const id of Object.keys(run.nodes).sort()) {
     const { state } = run.nodes[id]!;
     const retried = state.reason ? `, ${state.reason}` : '';
-    lines.push(`${id.padEnd(20)} ${state.state.padEnd(10)} attempts=${state.attempts} model=${state.model ?? '-'}${retried}`);
+    const reviewing = state.state === 'verifying' ? ' review=pending' : '';
+    lines.push(`${id.padEnd(20)} ${state.state.padEnd(10)} attempts=${state.attempts} model=${state.model ?? '-'}${retried}${reviewing}`);
   }
   lines.push('', `tokens: ${run.usage.tokens}`, `degradations: ${run.degradations.join(', ') || '-'}`);
   return lines.join('\n');

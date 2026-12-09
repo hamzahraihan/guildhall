@@ -141,17 +141,20 @@ export default Plugin.define({
       }
     });
     // The agent editor's update() creates the agent when the id is absent
-    // (docs/build/plugins/server), so the three default agents register
-    // with the plugin instead of needing an opencode.json agents map.
+    // (docs/build/plugins/server), so the default agents register with the
+    // plugin instead of needing an opencode.json agents map. The Arbiter is
+    // opt-in (agents.arbiter): when enabled it replaces the built-in reviewer
+    // as the agent named on review lines (issue #10).
     await context.agent.transform((editor) => {
-      for (const [id, config] of Object.entries(GUILD_AGENTS)) {
+      for (const [id, agentConfig] of Object.entries(GUILD_AGENTS)) {
+        if (id === 'arbiter' && !config.agents.arbiter) continue;
         editor.update(id, (agent) => {
-          agent.description = config.description;
-          agent.mode = config.mode;
-          agent.system = config.system;
+          agent.description = agentConfig.description;
+          agent.mode = agentConfig.mode;
+          agent.system = agentConfig.system;
           agent.hidden = false;
-          if (config.permissions) {
-            agent.permissions = config.permissions.map((permission) => ({ ...permission }));
+          if (agentConfig.permissions) {
+            agent.permissions = agentConfig.permissions.map((permission) => ({ ...permission }));
           }
         });
       }
