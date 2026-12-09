@@ -38,7 +38,35 @@ Registration is `transform(editor, callback)` for each domain and `hook(name, ca
 
 ## Cold-start baseline
 
-Not yet measured. Count the first request's system prompt, tool schemas, agent descriptions and skill descriptions with and without Guildhall loaded, using the same config and a fixed tokenizer, and record both numbers here (spec section 13). Budget: at most 3,000 tokens of overhead. (Tracked by issue #4.)
+Measured 2026-12-09 on OpenCode v2.4.3 with a fixed tokenizer
+(gpt-tokenizer 4.1.2, o200k_base; no chars/4 estimates anywhere).
+
+Method. `opencode debug config` dumps config documents, not the prompt
+surface, so the live numbers come from `opencode debug agents` (the resolved
+agent list as the host serializes it) in two otherwise-identical scratch git
+projects: bare (`{}` config) and with the guildhall plugin entry added.
+Tool schemas have no debug dump; they are counted from the exact shipped
+definitions (name + description + input/output schema JSON). The enforced
+gate (`src/adapter/coldstart.ts`, `test/coldstart.test.ts`) charges each
+agent's description + full system prompt and both tool schemas: **551
+tokens**. The live host-serialized delta is larger because it also carries
+JSON field names and permission rules:
+
+| Surface | Tokens |
+|---|---|
+| Bare `debug agents` dump | 15,487 |
+| With guildhall | 16,316 |
+| Agent delta (list above) | 829 |
+| Tool schemas (guild_graph 131 + guild_report 132) | 263 |
+| **Total live delta** | **1,092** |
+
+Budget (spec section 13): at most 3,000 tokens over bare OpenCode. Both the
+gate count (551) and the live delta (1,092) are within budget; headroom is
+~1,900 tokens for the `/plan`, `/execute` and `/quest` command templates
+(#5, #6), which the gate will catch if they grow. Skills contribute 0 (the
+plugin registers none). Caveat: the shared service kept the plugin's agents
+registered in a project after the plugin entry was removed from its config,
+so the bare dump was taken in a fresh project that never loaded the plugin.
 
 ## Live diamond check (issue #1, 2026-12-09)
 
