@@ -1,0 +1,175 @@
+# Guildhall specification
+
+Status: draft. Items marked **default** are proposals to confirm. Items marked **M0** depend on the host-contract note. Section 15 defines the optional integrations; read it before sections 5, 8 and 10.
+
+## 1. Node
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `id` | string | Short, stable, unique per run (`n1`, `n2`). |
+| `role` | `scout` or `construct` or `integrate` | `integrate` merges parallel branches when the workspace is isolated, otherwise it only verifies (section 15). |
+| `tier` | `fast`, `standard`, `deep` | Config maps a tier to an ordered model chain. Role says what a node does; tier says which chain runs it - they are independent. |
+| `dependsOn` | id[] | No cycles; unknown ids rejected. |
+| `runWhen` | `all_ok` (default), `all_settled`, `any_failed` | Cleanup and report nodes use `all_settled`. |
+| `goal` | string | One line. |
+| `brief` | path | File holding the full brief; expanded at dispatch. |
+| `inputs` | path[] | Artifacts from dependencies, by reference. |
+| `done` | command | Must exit 0. Required unless `risk: high` with review. |
+| `writes` | glob[] | Paths the node may change. Default for `construct` and `integrate` is `**`. Used for scheduling and attribution when the workspace is not isolated (section 15). Scouts never write. In a shared tree, overlapping writes serialize, so the `**` default yields no parallelism unless narrowed. |
+| `protected` | glob[] | Paths that must not change; a change marks the node `tampered`. Must not overlap `writes` (rejected at load). |
+| `risk` | `low` or `high` | `high` adds an independent review. |
+| `maxAttempts` | number | **Default** 2, counting total attempts (2 = one retry; 1 = no retry). |
+| `maxTokens` | number | Optional per-node budget; none by default - the run ceiling applies. |
+
+## 2. States
+
+`pending` becomes `ready` when dependencies satisfy `runWhen`. Then `running` (dispatched), `verifying` (report received, gates running), and `done`. Terminal states are `done`, `failed`, `skipped` and `cancelled`.
+
+`runWhen` is evaluated over terminal dependency states: `all_ok` runs when every dependency is `done`; `all_settled` runs when every dependency is terminal; `any_failed` runs when every dependency is terminal and at least one is `failed` or `cancelled` - a merely `skipped` dependency never triggers it.
+
+- `running` or `verifying` can become `failed` (reasons: `failed`, `tampered`, `over_budget`, `not_run`, `orphaned`, `timeout`).
+- `failed` becomes `ready` while `attempts < maxAttempts` (fresh session, short failure note); otherwise dependents become `skipped` per `runWhen`.
+- `pending` becomes `skipped` when `runWhen` can never be satisfied.
+- Any non-final state becomes `cancelled` on `/stop`.
+
+## 3. Ledger
+
+- Path `.guild/runs/<runId>/events.jsonl`, one JSON object per line: `v` (schema version), `seq`, `ts`, `runId`, `type`, payload. `v` is per event: readers accept events at or below their current version and refuse newer ones with a clear error.
+- Types: `run_started`, `node_added`, `node_amended`, `node_removed`, `node_ready`, `node_dispatched` (child session id, model), `node_reported`, `gate_result` (exit code, tampered, evidence path), `node_done`, `node_failed` (reason), `node_skipped`, `note_added`, `nudge_sent`, `degradation` (kind: `no_sandbox`, `no_workspace_isolation`, plus any later kinds), `usage` (tokens per node), `run_stopped`, `run_finished`.
+- State is the fold of the log. Folding is pure and deterministic; clock and id sources are injected so tests are repeatable.
+- One writer per run: a lock file with a lease. A second session that finds a live lease opens the run read-only. Lease liveness uses a heartbeat timestamp stored in the lock file, not OS advisory locks, because Windows file-locking semantics differ. Stale-lease takeover is tested on every platform.
+- Snapshot every N events (**default** 500) and keep the log after it; at each snapshot, older segments are gzipped into `.guild/runs/<runId>/archive/`, and folding reads the archive first, then the live log.
+- On finish, write `.guild/runs/<runId>/summary.json`: final node states, attempts, token usage, degradation events and the result branch - the file Gauntlet reads offline.
+- `.guild/plans/` is committed to git; `.guild/runs/` is ignored.
+- Redact secrets before writing: environment values and known key patterns never reach the ledger or briefs. Concretely: env values whose names look secret (`*KEY*`, `*TOKEN*`, `*SECRET*`, `*PASSWORD*`) and known credential formats (`sk-`, `ghp_`, `AKIA`, `xoxb-`, `Bearer ...`), replaced in ledger events, briefs and stored output before they hit disk.
+
+### Resume
+
+On start, fold the log. For each node left `running` or `verifying`, ask the host whether its child session is alive. If it is, reattach. If not, mark it `failed(orphaned)` and apply the retry policy. Never redispatch a node without checking the host first, to avoid double runs.
+
+## 4. Plan file
+
+`.guild/plans/<slug>.md`: readable Markdown plus one fenced `guild-graph` block holding the nodes as YAML. The plan is the graph; hand edits are validated on load and re-read on each `graph next` during a run. Adding or amending a node changes its fingerprint, which invalidates that node and its dependents only; a removed node gets `node_removed`, its dependents are re-evaluated, and ids are never reused. The fingerprint covers semantic fields only (`goal`, brief content, `inputs`, `done`, `writes`, `protected`, `runWhen`, `dependsOn`), so changing `tier`, `risk`, `maxAttempts` or `maxTokens` never invalidates work. Limits (**default**): 24 nodes per plan; larger work is split into phases, each its own plan file.
+
+## 5. Verification and the `done` policy
+
+`done` commands are model-written, so running them is a privilege boundary, not a convenience.
+
+- They run server-side in the `report` handler, inside the node's workspace root (a worktree when the `Workspace` port is isolated, otherwise the shared tree), through the `Sandbox` port. Which guarantees apply depends on the port's capability flags; see section 15.
+- The command must match a configured allowlist of patterns (test runners, type checkers, linters, package scripts). Defaults: package scripts (`npm`, `pnpm`, `yarn`, `bun run <script>`), `vitest`, `jest`, `tsc`, `eslint`, `pytest`, `go test`, `cargo test`; extended in config. With a sandbox, a command outside the list needs host approval, and `/plan` shows `done` commands for review. Without a sandbox, and in quest mode, non-allowlisted commands are refused instead of asking.
+- Environment scrubbed to an allowlist, timeout (**default** 300 s), output tail stored as a file and referenced by path. No network is enforced only when `Sandbox.deniesNetwork` is true; otherwise the allowlist and scrubbed environment are the boundary, and the spec makes no network claim.
+- Windows: commands run through a declared shell (config `shell`: `sh` under WSL, `pwsh` when available, otherwise `cmd`), never via string concatenation of untrusted input.
+- A worker's claim of success is never used.
+- High-risk nodes (and nodes without `done`) get an independent review by a separate subagent that does not share the planner's context. This always applies when running unsandboxed.
+
+## 6. Untrusted data
+
+Worker reports, field notes and dependency outputs are data written by a model that may have read hostile content. A dependency contributes its `report.md` plus its `artifacts/` paths to `inputs`; both are expanded into the brief as capped data blocks. When inserted into a brief they go inside a delimited data block preceded by a fixed line saying the block is data, are capped (**default** 300 tokens per note), and are never placed in a system prompt. A worker cannot change another node's `done`, `protected`, `writes` or `runWhen`.
+
+## 7. Failures and fallback
+
+| Trigger | Action |
+| --- | --- |
+| 429, 5xx, timeout, provider error | Next model in the tier chain, with backoff |
+| Worker exits without `report` | `failed(not_run)`, retry in a fresh session |
+| `done` fails | `failed`, retry with the failure note |
+| Protected path changed, or change outside `writes` in a shared tree | `tampered`, no automatic retry; surfaced in the report |
+| Chain exhausted or attempts used | Skip dependents per `runWhen` |
+| Token or node cap hit | Stop dispatching, finish verifying running nodes, report |
+
+## 8. Quest mode
+
+Cue `quest` at the start of a prompt (configurable). A plain word `quest` later in a message does not trigger it; `/quest` is the explicit command. Caps (**default**): 12 nodes, 2 attempts per node, token ceiling from config. A quest writes a plan file in the same format as `/plan`; its 12-node cap is the only difference from `/plan` + `/execute` (24). `/stop` cancels running children through the host, records `run_stopped`, and is idempotent. Worktrees are created by default when the `Workspace` port is isolated; otherwise write-set scheduling applies (section 15).
+
+## 9. Config
+
+- Files: project `.opencode/guildhall.jsonc`, then global `~/.config/opencode/guildhall.jsonc`, then defaults. Closer files override.
+- Contents: tier chains (`tiers: { fast: [...], standard: [...], deep: [...] }`, ordered fallback per tier with backoff), `shell`, agent toggles (`agents: { cartographer: false, arbiter: false }`), cue words, caps, `done` allowlist, paths, ledger snapshot interval, integration toggles (`integrations.sandbox`, `integrations.workspace`: `auto` (default), `off`, or a provider name).
+- Validated at load with a clear error message. Unknown keys are warnings.
+- Agents register at plugin load, so toggling one needs a restart.
+
+## 10. Platform and dependencies
+
+- Use only `node:` builtins that behave the same under Node and Bun; no Bun-only APIs. CI runs on both.
+- Runtime dependencies stay minimal (**default**: a schema validator at most).
+- Paths use `node:path`; the ledger and plan files are LF, UTF-8.
+- Windows is a first-class dev platform. agentbox is Linux-only, so on Windows the `Sandbox` port is null (or routes through WSL), and the degradation is recorded.
+- Minimum host version is set by M0 and checked at startup.
+- Tool names are prefixed (`guild_graph`, `guild_report`) if M0 shows collisions are possible.
+
+## 11. Observability
+
+No UI, so status is text: `graph status` and `/guild status` print a header line with the active execution environment (for example `execution: unsandboxed, shared tree (writes serialized on overlap)`) followed by a compact table (node, state, attempts, model, tokens). Per-node token usage and cost go into the ledger, which M6a and Gauntlet read.
+
+## 12. Testing
+
+- **Core:** unit tests, plus property tests over random DAGs: valid topological order, no node runs before its dependencies, resume is idempotent, ledger folds are deterministic.
+- **Shared-tree scheduling:** property test over random DAGs with random `writes`: when the workspace is not isolated, no two nodes with overlapping `writes` ever run at the same time.
+- **`runWhen` and skipped dependencies:** property test over random DAGs and failure patterns: a node never runs unless its `runWhen` condition holds, and a skipped dependency never triggers `any_failed`.
+- **Crash injection:** kill after each append point and assert the resumed run reaches the same result.
+- **Adapter:** contract tests against a mock `ctx` built from fixtures recorded in M0.
+- **Integration matrix:** the baseline CI run has every optional integration off. Then run each integration on alone. The DAG invariants and the diamond-graph test hold in every configuration. Assert that `degradation` events and the `graph status` mode line match the ports in use.
+- **Live:** end-to-end on OpenCode v2 behind an environment flag.
+- **Token budget:** the CI check in section 13 (needs no Gauntlet).
+- **Quality:** A/B runs through Gauntlet or any ledger-based comparison.
+
+## 13. Measuring tokens
+
+Count the first request's system prompt, tool schemas, agent descriptions and skill descriptions, with and without the plugin, using the same OpenCode config and a fixed tokenizer for the Guildmaster's model. Record both numbers in the M0 note. CI fails if the difference exceeds the budget.
+
+## 14. M0 decision matrix
+
+Each probe ends with a recorded answer and, if the answer is no, the fallback below.
+
+| Question | If no |
+| --- | --- |
+| Can a plugin register agents? | Write agent definition files into `.opencode/agents` at install |
+| Can a before-execute hook edit `subagent` input? | The Construct fetches its brief with a `graph brief` call (one extra call per node) |
+| Can a model be set per call? | One Construct variant per tier, at most three |
+| Is the child session id readable? | Bind from the `report` call, which carries the node id and the session id from tool context |
+| Does the host deliver completions to the parent? | Rely on `graph status` plus the stall nudge |
+| Are idle and error events exposed? | Use timeouts only |
+| Can the prompt hook rewrite a message? | `/quest` command replaces the cue word |
+| Can permissions deny `subagent` to workers? | Reject the call in a before-execute hook |
+| Is the shell hook mutable? | Wrap only `done` and out-of-process workers with the `Sandbox` port |
+| What is the subagent depth default, and the minimum host version? | Record them; pin the version |
+
+## 15. Optional integrations
+
+Guildhall runs with none of agentbox, Antakarsa or Gauntlet installed. Core depends on two ports and never names a tool. The adapter detects what is present at startup and injects either the real implementation or a null one.
+
+| Integration | Port | What you gain | Fallback when absent | Ledger event |
+| --- | --- | --- | --- | --- |
+| agentbox | `Sandbox` | Process, filesystem and network confinement for `done` commands and out-of-process workers | Run in place under the section 5 allowlist, scrubbed env and timeout | `degradation(no_sandbox)` |
+| Antakarsa | `Workspace` | One worktree and branch per node; `integrate` nodes merge real branches | Shared working tree with write-set scheduling (below) | `degradation(no_workspace_isolation)` |
+| Gauntlet | none (offline) | A/B quality scoring over ledgers and run summaries | Compare ledgers with a script or by hand | none |
+
+### Ports
+
+- `Sandbox.run(cmd, opts) → { exitCode, outputPath }`, with capability flags `confinesFs` and `deniesNetwork`.
+- `Workspace.acquire(nodeId) → { root }` and `release(nodeId)`, with capability flag `isolated`.
+- The null `Sandbox` runs the command in place with all flags false. The null `Workspace` returns the shared repo root with `isolated: false`.
+- Core branches on capability flags, never on tool names.
+- Each degradation is recorded once per run, and the active mode is shown in the `graph status` header.
+- **Default:** core ships only the null implementations. The adapter ships a plain `git worktree` provider for `Workspace` (enabled automatically in a git repo when `integrations.workspace` is `auto`), keeping core free of a git dependency.
+
+### Shared-tree scheduling (`Workspace.isolated` is false)
+
+- The scheduler never runs two ready nodes in parallel when their `writes` overlap. Ties run in id order. `scout` nodes are read-only and always run in parallel.
+- `writes` defaults to `**`, so a plan that leaves the default serializes every construct and integrate node; `/plan` warns when that happens.
+- Tamper detection is path-based: a change outside the node's `writes`, or inside any `protected` glob, marks it `tampered`. Concurrent nodes have disjoint `writes`, so a change is attributable to one node.
+- `integrate` nodes become verification-only: they run `done` against the combined tree and merge nothing.
+- With `isolated: true`, `writes` is advisory and the branch diff is authoritative.
+- With `isolated: true`, an `integrate` node merges the branches of its direct dependencies in topological order (`guild/<runId>/<nodeId>`); a conflict marks it failed.
+- The run's combined result is left on `guild/<runId>/result`; merging it into the user's branch is an explicit step, never automatic.
+- `release` removes the worktree; branches are kept until the run finishes and listed in the summary - nothing is deleted automatically.
+
+### Unsandboxed policy (`confinesFs` or `deniesNetwork` is false)
+
+- The section 5 guarantees that depend on a sandbox are not claimed. The remaining boundary is the allowlist, scrubbed env and timeout.
+- Non-allowlisted `done` commands are refused outright; there is no host-approval path.
+- Nodes with `risk: high`, and nodes without `done`, always get independent review.
+
+### Gauntlet boundary
+
+Gauntlet integration is offline and one-way: Gauntlet reads the ledger and the JSON run summary, and no Guildhall code imports from it. Nothing in the runtime or in milestones M1 through M4 requires it.
