@@ -84,3 +84,60 @@ export function decideDone(command: string, policy: DonePolicy): DoneDecision {
   }
   return { kind: 'approve' };
 }
+
+/** Default timeout for done commands and node shell commands (docs/spec.md section 5). */
+export const DONE_TIMEOUT_MS = 300_000;
+
+/**
+ * Environment variables a done or node shell command may inherit. Everything
+ * else — credentials, tokens, loader hooks such as NODE_OPTIONS or
+ * LD_PRELOAD — is dropped: the environment is an allowlist, never inherited
+ * wholesale (docs/spec.md section 5). Matching is case-insensitive (Windows
+ * env keys are); the original key casing is preserved.
+ */
+export const ENV_ALLOWLIST: readonly string[] = [
+  // Executable resolution.
+  'PATH',
+  'PATHEXT',
+  // Home roots toolchains use for config and caches.
+  'HOME',
+  'USERPROFILE',
+  'HOMEDRIVE',
+  'HOMEPATH',
+  'APPDATA',
+  'LOCALAPPDATA',
+  'CARGO_HOME',
+  'RUSTUP_HOME',
+  'GOPATH',
+  // Identity and locale.
+  'USER',
+  'USERNAME',
+  'LOGNAME',
+  'LANG',
+  'LC_ALL',
+  'LC_CTYPE',
+  'LANGUAGE',
+  'TERM',
+  // Temp directories.
+  'TMP',
+  'TEMP',
+  'TMPDIR',
+  // Windows process launch.
+  'SystemRoot',
+  'windir',
+  'ComSpec',
+  // App mode selection (not a code-loading hook like NODE_OPTIONS).
+  'NODE_ENV',
+];
+
+/** Keep only allowlisted variables from `env`; undefined values are dropped. */
+export function scrubEnv(env: Record<string, string | undefined>): Record<string, string> {
+  const allowed = new Set(ENV_ALLOWLIST.map((name) => name.toUpperCase()));
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (value === undefined) continue;
+    if (!allowed.has(key.toUpperCase())) continue;
+    out[key] = value;
+  }
+  return out;
+}
