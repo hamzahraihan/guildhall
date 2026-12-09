@@ -16,7 +16,7 @@ Vocabulary: [`GLOSSARY.md`](GLOSSARY.md).
 | M0 host contract | Verified against OpenCode v2.4.3 (`docs/m0-contract.md`); cold-start delta 1,092/3,000 measured and CI-gated |
 | M1 core, ledger, simulator | Done: graph engine, fingerprints, `runWhen`, caps, crash-safe ledger, CLI simulator |
 | M2 adapter, agents, tools | Done: tools and agents registered; live v2 diamond check passed (issue #1) |
-| M3 plan/execute, quest, skills | `/plan`, `/execute` and quest mode (cue or `/quest`) implemented and demoed live (issues #5, #6); run lifecycle (lease, resume, `/stop`) done (issue #9) |
+| M3 plan/execute, quest, skills | `/plan`, `/execute` and quest mode (cue or `/quest`) implemented and demoed live (issues #5, #6); run lifecycle (lease, resume, `/stop`) done (issue #9); independent review done (issue #10) |
 | M4-M6 | Not started |
 
 ## Layout
@@ -131,3 +131,17 @@ ledger, idempotent), and writes `summary.json`; afterwards `next` reports the
 run stopped and reports are refused. `guild_graph status` opens with an
 `execution:` line naming the sandbox/workspace in use (or `none`/`shared`,
 marked `(degraded)`).
+
+### Independent review
+
+A `done` verdict is not final when the node is flagged: `risk: high`, no
+`done` command, or any run without a sandbox. The node parks in `verifying`
+and `guild_graph next` emits `review: <id> agent=<name>`. The Guildmaster
+dispatches that agent — the built-in read-only `reviewer`, or the opt-in
+`arbiter` when `agents.arbiter` is set — with a review brief (original brief,
+worker report, changed paths, done evidence, all as data). The reviewer
+records its verdict with `guild_graph` action `review`: approve completes
+the node, reject fails it (retry rules apply). A crashed reviewer follows
+the usual stall path and fails the node with `timeout`. Review-required
+reasons, verdicts, and summaries land in the ledger as notes; `status`
+marks verifying nodes `review=pending`.

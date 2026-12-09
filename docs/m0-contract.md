@@ -65,6 +65,16 @@ Registration is `transform(editor, callback)` for each domain and `hook(name, ca
   *same* service share one plugin instance and lease owner, so the lease
   bites across processes; within one service the serializer already
   single-writes. `/stop` against an already-finished run appends nothing.
+- **Independent review (verified live, issue #10, 2026-12-09):** flagged
+  `done` verdicts (risk high, no done command, or an unsandboxed run) park in
+  `verifying`; `guild_graph next` emits `review: <id>
+  agent=<reviewer|arbiter>`. The reviewer is a separate read-only subagent
+  registered through the agent editor exactly like the other Guildhall
+  agents (no further host surface needed); it gets the original brief,
+  report, changed paths, and done evidence as data blocks and records its
+  verdict via a `guild_graph` action. Approve completes the node, reject
+  fails it. The opt-in `arbiter` agent replaces the built-in reviewer when
+  `agents.arbiter` is set in `guildhall.jsonc`.
 - Child sessions inherit the parent's `metadata` and permission rules unless overridden.
 - Session status, messages, diffs, context and inbox are all readable over REST, so a dead orchestrator can be reconstructed from the host as well as from the ledger.
 
@@ -80,8 +90,9 @@ projects: bare (`{}` config) and with the guildhall plugin entry added.
 Tool schemas have no debug dump; they are counted from the exact shipped
 definitions (name + description + input/output schema JSON). The enforced
 gate (`src/adapter/coldstart.ts`, `test/coldstart.test.ts`) charges each
-agent's description + full system prompt and both tool schemas: **551
-tokens**. The live host-serialized delta is larger because it also carries
+agent's description + full system prompt and both tool schemas: **1,130
+tokens** as of issue #10 (five agents since the review flow; the gate test
+enforces ≤ 3,000). The live host-serialized delta is larger because it also carries
 JSON field names and permission rules:
 
 | Surface | Tokens |
