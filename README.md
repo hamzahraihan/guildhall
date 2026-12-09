@@ -108,3 +108,13 @@ and shown by `guild_graph status`. Exhausting the chain (or `maxAttempts`)
 fails the node with reason `provider` and dependents follow `runWhen`. With
 no chains configured, dispatch is unchanged. Token-usage events are not yet
 emitted by the adapter, so the run token ceiling has no live source yet.
+
+Shell commands a node runs through the host `shell` tool pass the same done
+policy as the server-side gate (allowlist, sandbox capability, quest flag)
+once the worker session is attributed via the dispatch tracker or the
+ledger. Refused commands never execute and the refusal is audited with a
+`note_added` ledger event; allowed commands get a 300 s timeout and their
+(redacted) output is stored under the node's `artifacts/`. The server-side
+done runs themselves spawn a tokenized argv vector (never a concatenated
+shell string) with the environment scrubbed to an explicit allowlist.
+Sessions Guildhall cannot attribute to a node pass through untouched.

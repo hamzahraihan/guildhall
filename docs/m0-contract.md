@@ -43,6 +43,19 @@ Registration is `transform(editor, callback)` for each domain and `hook(name, ca
   `execute.after` error, and from `session.execution.failed` for failures
   inside a started child session. The model actually tried per attempt is
   recorded on `node_dispatched` (tracker lookup at report time).
+- **Shell-boundary done-policy enforcement (verified live, issue #8,
+  2026-12-09):** the `shell` domain's `create.before` hook input is
+  `{ command, cwd, timeout, shell, env }` with **no session/agent
+  attribution**, so per-node enforcement cannot live there. The host `shell`
+  *tool* hooks (`execute.before`/`execute.after`) do carry `sessionID`, so
+  Guildhall attributes the call via its dispatch tracker (or the ledger's
+  bound session) and applies the done policy there: refused commands throw
+  before execution and are audited as `note_added`; allowed calls get
+  `timeout` (milliseconds, host-side) set to 300 s and their redacted output
+  stored under the node's `artifacts/`. `create.before` is still used for
+  Guildhall-owned trees (cwd under the runs dir): timeout + env scrub. Host
+  shell env is scrubbed only when the tool input carries `env` or the cwd is
+  under a Guildhall tree.
 - Child sessions inherit the parent's `metadata` and permission rules unless overridden.
 - Session status, messages, diffs, context and inbox are all readable over REST, so a dead orchestrator can be reconstructed from the host as well as from the ledger.
 
