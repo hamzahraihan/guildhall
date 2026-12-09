@@ -1,0 +1,10 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "entry": ["src/adapter/plugin.ts", "src/adapter/agents.ts"],
+  "project": ["src/**/*.ts", "test/**/*.ts"],
+  "ignoreDependencies": ["effect", "lru-cache"],
+  "rules": {
+    "exports": "warn",
+    "types": "warn"
+  }
+}

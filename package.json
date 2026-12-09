@@ -1,0 +1,32 @@
+{
+  "name": "opencode-guildhall",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/adapter/plugin.ts"
+  },
+  "description": "OpenCode v2 plugin that plans work as a dependency graph, runs nodes through background subagents, verifies deterministically and keeps an append-only ledger.",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint",
+    "knip": "knip",
+    "check": "bun run typecheck && bun run lint && bun run knip && bun run test",
+    "build": "tsc -p tsconfig.build.json",
+    "sim": "node src/sim/cli.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "knip": "^6.53.0",
+    "oxlint": "^1.97.0",
+    "typescript": "^5.7.0",
+    "vitest": "^3.0.0"
+  },
+  "dependencies": {
+    "@opencode/plugin": "^2.0.12",
+    "effect": "^4.2.1",
+    "lru-cache": "^11.5.4",
+    "yaml": "^2.7.0"
+  }
+}
