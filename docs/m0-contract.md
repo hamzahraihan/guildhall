@@ -32,7 +32,7 @@ Registration is `transform(editor, callback)` for each domain and `hook(name, ca
 - `session.prompt` and `session.synthetic` both accept `{ id?, text, files?, agents?, skills?, metadata?, delivery?: "steer" | "queue", resume? }`. `resume: false` queues without starting the agent. `synthetic` adds a `description` and is the injection path with a short transcript label; both are idempotent on `id`.
 - `session.shell`, `session.command`, `session.interrupt`, `session.wait`, `session.background`, `session.compact`, `session.move`, `session.switchAgent`, `session.switchModel` exist on the server, so the plugin can drive sessions without the CLI.
 - `WorktreeDomain` lets a plugin register a worktree implementation (`create/remove/list` with an `AbortSignal`); later registrations win. `VcsDomain` likewise for VCS implementations. The host's own worktree API (`/api/worktree`) takes `{ projectID, from?, branch?, directory?, name? }`.
-- `CommandEditor.add` lets a plugin register commands, so `/quest` can be a plugin command instead of only a cue word.
+- `CommandEditor.add` lets a plugin register commands, so `/quest` can be a plugin command instead of only a cue word. **Verified live (issue #5, 2026-12-09):** plugin-registered `/plan` and `/execute` fire under `opencode run`; the command handler's `session.prompt({ sessionID, text, delivery })` delivers the template into the invoking session. `/plan` wrote a parser-valid plan and `/execute <name>` drove it to `done` (gate exit 0) in a scratch project.
 - Child sessions inherit the parent's `metadata` and permission rules unless overridden.
 - Session status, messages, diffs, context and inbox are all readable over REST, so a dead orchestrator can be reconstructed from the host as well as from the ledger.
 

@@ -13,10 +13,10 @@ Vocabulary: [`GLOSSARY.md`](GLOSSARY.md).
 
 | Milestone | State |
 | --- | --- |
-| M0 host contract | Verified against OpenCode v2.4.3 (`docs/m0-contract.md`); cold-start baseline not measured yet |
+| M0 host contract | Verified against OpenCode v2.4.3 (`docs/m0-contract.md`); cold-start delta 1,092/3,000 measured and CI-gated |
 | M1 core, ledger, simulator | Done: graph engine, fingerprints, `runWhen`, caps, crash-safe ledger, CLI simulator |
-| M2 adapter, agents, tools | Adapter and agents written; `guild_graph` and `guild_report` registered; live v2 diamond check still pending |
-| M3 plan/execute, quest, skills | Quest cue hook and the `interview`, `to-graph`, `handoff` skills written; `/plan` and `/execute` still pending |
+| M2 adapter, agents, tools | Done: tools and agents registered; live v2 diamond check passed (issue #1) |
+| M3 plan/execute, quest, skills | `/plan` and `/execute` registered and demoed live (issue #5); quest cue hook written, quest end to end pending (#6) |
 | M4-M6 | Not started |
 
 ## Layout
@@ -56,10 +56,23 @@ npm run sim -- path/to/plan.md [--isolated] [--fail ids] [--fail-once ids] \
 ## Configure in OpenCode
 
 The plugin registers two tools, `guild_graph` (next/status/brief) and
-`guild_report`, plus a prompt hook that expands the quest cue. It also
+`guild_report`, a prompt hook that expands the quest cue, and the `/plan`
+and `/execute` commands. It also
 registers the Guildmaster, Scout and Construct agents itself through the
-agent editor (v2 has no agent markdown directory); commands such as `/plan`
-and `/execute` are command templates under `commands`.
+agent editor (v2 has no agent markdown directory).
+
+### `/plan` and `/execute`
+
+- `/plan <name> <request>` interviews, writes `.guild/plans/<name>.md` with
+  one validated `guild-graph` block, warns on the default `writes: **`, and
+  shows every `done` command for review. It does not execute.
+- `/execute <name>` loads that plan and drives it with
+  `guild_graph`/`guild_report` (passing `plan: "<name>"`) until every node
+  is terminal, then summarizes the outcome. An invalid plan stops with the
+  parser's issue list.
+
+`/plan` works in any primary session that can edit; `/execute` is meant to
+run as the Guildmaster.
 
 ### `guildhall.jsonc`
 
