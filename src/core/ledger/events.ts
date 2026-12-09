@@ -1,0 +1,107 @@
+/**
+ * Ledger event shapes. See docs/spec.md section 3.
+ * One JSON object per line in `.guild/runs/<runId>/events.jsonl`.
+ */
+import type { FailureReason, NodeSpec } from '../types.ts';
+
+export const LEDGER_VERSION = 1;
+
+export type LedgerEventType =
+  | 'run_started'
+  | 'node_added'
+  | 'node_amended'
+  | 'node_removed'
+  | 'node_ready'
+  | 'node_dispatched'
+  | 'node_reported'
+  | 'gate_result'
+  | 'node_done'
+  | 'node_failed'
+  | 'node_skipped'
+  | 'note_added'
+  | 'nudge_sent'
+  | 'degradation'
+  | 'usage'
+  | 'run_stopped'
+  | 'run_finished';
+
+export interface LedgerEvent<T = unknown> {
+  /** Per-event schema version. Readers accept <= their own, refuse newer. */
+  v: number;
+  seq: number;
+  ts: string;
+  runId: string;
+  type: LedgerEventType;
+  payload: T;
+}
+
+export interface NodeAddedPayload {
+  spec: NodeSpec;
+  /** Hash of the semantic fields at load time. */
+  fingerprint: string;
+}
+
+export interface NodeRemovedPayload {
+  id: string;
+}
+
+export interface NodeTransitionPayload {
+  id: string;
+}
+
+export interface NodeDispatchedPayload {
+  id: string;
+  sessionID: string;
+  attempt: number;
+  model?: string;
+}
+
+export interface GateResultPayload {
+  id: string;
+  exitCode: number;
+  tampered: boolean;
+  evidencePath?: string;
+}
+
+export interface NodeFailedPayload {
+  id: string;
+  reason: FailureReason;
+}
+
+export interface NoteAddedPayload {
+  nodeId?: string;
+  text: string;
+}
+
+export interface DegradationPayload {
+  kind: 'no_sandbox' | 'no_workspace_isolation' | (string & {});
+}
+
+export interface UsagePayload {
+  id: string;
+  tokens: number;
+}
+
+export interface RunFinishedPayload {
+  resultBranch?: string;
+}
+
+export type LedgerPayloadByType = {
+  run_started: { planPath?: string };
+  node_added: NodeAddedPayload;
+  node_amended: NodeAddedPayload;
+  node_removed: NodeRemovedPayload;
+  node_ready: NodeTransitionPayload;
+  node_dispatched: NodeDispatchedPayload;
+  node_reported: NodeTransitionPayload;
+  gate_result: GateResultPayload;
+  node_done: NodeTransitionPayload;
+  node_failed: NodeFailedPayload;
+  node_skipped: NodeTransitionPayload;
+  note_added: NoteAddedPayload;
+  nudge_sent: { nodeId?: string };
+  degradation: DegradationPayload;
+  usage: UsagePayload;
+  run_stopped: Record<string, never>;
+  run_finished: RunFinishedPayload;
+};
