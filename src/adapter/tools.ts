@@ -18,7 +18,7 @@
  *   itself runs outside the lock so reports still overlap their gates.
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { composeBrief, type BriefNote } from '../core/brief.ts';
 import { isPlanName, planFilePath } from '../core/commands.ts';
@@ -30,9 +30,11 @@ import { dispatch, next, reportReceived, verify } from '../core/graph.ts';
 import { LedgerStore } from '../core/ledger/store.ts';
 import { parsePlanFile, type PlanLimits } from '../core/plan.ts';
 import { doneOutputPath, nullSandbox } from '../core/ports.ts';
+import { QUEST_CAP } from '../core/quest.ts';
 import { redactText, redactValue } from '../core/redact.ts';
 import { judgeReport, type DoneEvidence, type ReportVerdict } from '../core/report.ts';
-import type { NodeRecord, NodeSpec, Plan, RunState } from '../core/types.ts';
+import { MAX_STALL_NUDGES, stallActions } from '../core/stall.ts';
+import { isTerminal, type NodeRecord, type NodeSpec, type Plan, type RunState } from '../core/types.ts';
 
 /** Minimal context a tool needs; the host passes a superset. */
 export interface GuildToolContext {
@@ -73,6 +75,11 @@ export interface GuildToolDeps {
   doneAllowlist?: readonly string[];
   /** Runs the done command in the current workspace. Defaults to the null sandbox. */
   runCommand?: (command: string, outputPath: string) => Promise<number>;
+  /**
+   * Delivers a stall nudge to a worker session. The plugin wires this to the
+   * host session prompt; when absent, nudges are ledger-only (issue #6).
+   */
+  nudgeSession?: (sessionID: string, text: string) => Promise<void>;
   /** Changed paths in the workspace. Defaults to `git status --porcelain`. */
   changedPaths?: () => Promise<string[]>;
   /** True when the workspace gives each node an isolated tree. */
@@ -187,6 +194,11 @@ function resolveRunDeps(base: GuildToolDeps, input: Record<string, unknown>): Gu
   };
 }
 
+/** True when this session drives a quest (cue-marked) or quest mode is configured on. */
+function isQuestSession(deps: GuildToolDeps, sessionID: string | undefined): boolean {
+  return typeof deps.quest === 'function' ? deps.quest(sessionID) : (deps.quest ?? false);
+}
+
 function graphTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
   return {
     name: 'guild_graph',
@@ -194,12 +206,13 @@ function graphTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
     output: OUTPUT_SCHEMA,
     description:
       'Inspect or advance the Guildhall run graph. action "next" advances pending nodes and returns ready/retry/skipped ids; "status" prints the run state; "brief" composes the brief for one node. Pass plan to target a named plan/run.',
-    async execute(input, _ctx) {
+    async execute(input, ctx) {
       return state.serialize(async () => {
         const deps = resolveRunDeps(baseDeps, input);
         const action = input.action;
-        const plan = loadPlan(deps);
-        const { store, run } = openRun(deps, plan);
+        const sessionQuest = isQuestSession(baseDeps, ctx.sessionID);
+        const plan = loadPlan(deps, sessionQuest || peekQuestRun(deps));
+        const { store, run } = openRun(deps, plan, sessionQuest);
         if (action === 'status') return { output: formatStatus(run) };
         if (action === 'brief') {
           const nodeId = input.nodeId;
@@ -208,29 +221,38 @@ function graphTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
           return { output: await briefFor(deps, state, plan, nodeId, planName) };
         }
         if (action !== 'next') throw new Error(`unknown action ${String(action)}`);
-        return { output: advance(deps, plan, store, run) };
+        return { output: await advance(deps, plan, store, run) };
       });
     },
   };
 }
 
 /** Apply the pending transitions and append their events. */
-function advance(deps: GuildToolDeps, plan: Plan, store: LedgerStore, run: RunState): string {
+async function advance(deps: GuildToolDeps, plan: Plan, store: LedgerStore, run: RunState): Promise<string> {
   const records = run.nodes;
+  // Nodes already ready before this call are stall candidates via their
+  // brief hand-out time; nodes becoming ready now just started.
+  const readyBefore = new Set(
+    Object.keys(records).filter((id) => records[id]!.state.state === 'ready'),
+  );
   const result = next(records);
   for (const id of result.ready) store.append('node_ready', { id });
   for (const id of result.retry) store.append('node_ready', { id });
   for (const id of result.skipped) store.append('node_skipped', { id });
   applyTransitions(records, result);
+  const stallLines = await applyStalls(deps, store, records, readyBefore);
+  finishIfSettled(deps, store, run);
   store.maybeSnapshot();
   const lines: string[] = [];
   lines.push(`ready: ${result.ready.join(', ') || '-'}`);
   lines.push(`retry: ${result.retry.join(', ') || '-'}`);
   lines.push(`skipped: ${result.skipped.join(', ') || '-'}`);
+  lines.push(...stallLines);
   const dispatched = Object.keys(records)
     .sort()
     .filter((id) => records[id]!.state.state === 'ready');
   lines.push(`dispatchable: ${dispatched.join(', ') || '-'}`);
+  if (run.finished) lines.push('run finished');
   return lines.join('\n');
 }
 
@@ -288,11 +310,14 @@ function reportTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
       const status = input.status;
       if (status !== 'done' && status !== 'failed') throw new Error('status must be "done" or "failed"');
       const summary = requiredString(input, 'summary');
-      const plan = loadPlan(deps);
+      // The worker reports from a child session that is never cue-marked,
+      // so the run's own quest flag (recorded at seed) carries the refusal.
+      const questRun = isQuestSession(deps, ctx.sessionID) || peekQuestRun(deps);
+      const plan = loadPlan(deps, questRun);
 
       // Phase A (serialized): dispatch if needed, record the report.
-      const spec = await state.serialize(async () => {
-        const { store, run } = openRun(deps, plan);
+      const phaseA = await state.serialize(async () => {
+        const { store, run } = openRun(deps, plan, questRun);
         const record = run.nodes[nodeId];
         if (!record) throw new Error(`node ${nodeId} is not in the run`);
         const current = record.state.state;
@@ -313,12 +338,13 @@ function reportTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
         const reportPath = join(deps.runDir, 'nodes', nodeId, 'report.md');
         mkdirSync(dirname(reportPath), { recursive: true });
         writeFileSync(reportPath, redactText(summary, deps.env ?? process.env), 'utf8');
-        return record.spec;
+        return { spec: record.spec, quest: run.quest ?? questRun };
       });
+      const { spec, quest: runQuest } = phaseA;
 
       // The done command runs unlocked so parallel reports overlap their
       // gates; only ledger writes serialize.
-      const doneRun = await executeDone(deps, spec, ctx.sessionID);
+      const doneRun = await executeDone(deps, spec, ctx.sessionID, runQuest);
       const changedAll = await state.changedNow();
       const baselineKey = `${deps.runDir}:${nodeId}`;
       const baseline = state.baselines.get(baselineKey);
@@ -362,6 +388,7 @@ function reportTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
           isolated: deps.isolated ?? false,
         });
         const verdictOutput = recordVerdict(store, run, nodeId, verdict);
+        finishIfSettled(deps, store, run);
         store.maybeSnapshot();
         state.baselines.delete(baselineKey);
         return verdictOutput;
@@ -377,13 +404,18 @@ interface DoneRun {
 }
 
 /** Execute the node's done command when policy allows it. No ledger writes. */
-async function executeDone(deps: GuildToolDeps, spec: NodeSpec, sessionID: string | undefined): Promise<DoneRun> {
+async function executeDone(
+  deps: GuildToolDeps,
+  spec: NodeSpec,
+  sessionID: string | undefined,
+  questRun = false,
+): Promise<DoneRun> {
   const command = spec.done;
   if (!command) return {};
   const decision = decideDone(command, {
     ...(deps.doneAllowlist ? { allowlist: deps.doneAllowlist } : {}),
     sandboxed: deps.sandboxed ?? false,
-    quest: typeof deps.quest === 'function' ? deps.quest(sessionID) : (deps.quest ?? false),
+    quest: isQuestSession(deps, sessionID) || questRun,
   });
   if (decision.kind !== 'allow') {
     return {
@@ -431,12 +463,15 @@ function recordVerdict(store: LedgerStore, run: RunState, nodeId: string, verdic
 
 // ---------------------------------------------------------------------------
 
-function loadPlan(deps: GuildToolDeps): Plan {
+function loadPlan(deps: GuildToolDeps, quest = false): Plan {
   const limits: PlanLimits = {};
   if (deps.caps) {
     limits.maxNodes = deps.caps.maxNodes;
     limits.maxAttempts = deps.caps.maxAttempts;
   }
+  // Quest runs cap at 12 nodes even when the configured cap is higher
+  // (docs/spec.md section 8).
+  if (quest) limits.maxNodes = Math.min(limits.maxNodes ?? QUEST_CAP, QUEST_CAP);
   return parsePlanFile(readFileSync(deps.planPath, 'utf8'), limits);
 }
 
@@ -455,11 +490,11 @@ function openStore(deps: GuildToolDeps): LedgerStore {
  * node_added per node with its fingerprint), mirroring the simulator.
  * Callers hold the serializer so seeding cannot race.
  */
-function openRun(deps: GuildToolDeps, plan: Plan): { store: LedgerStore; run: RunState } {
+function openRun(deps: GuildToolDeps, plan: Plan, quest = false): { store: LedgerStore; run: RunState } {
   const store = openStore(deps);
   let run = store.fold();
   if (Object.keys(run.nodes).length === 0) {
-    store.append('run_started', { planPath: deps.planPath });
+    store.append('run_started', { planPath: deps.planPath, ...(quest ? { quest: true } : {}) });
     for (const spec of plan.nodes) {
       store.append('node_added', { spec, fingerprint: fingerprintNode(spec, readBriefFile) });
     }
@@ -503,6 +538,97 @@ function stringEnv(env: Record<string, string | undefined>): Record<string, stri
     if (value !== undefined) out[key] = value;
   }
   return out;
+}
+
+/** Quest flag already recorded on this run, if it was seeded. */
+function peekQuestRun(deps: GuildToolDeps): boolean {
+  return openStore(deps).fold().quest ?? false;
+}
+
+/**
+ * Apply stall actions for this advance: nudge idle nodes (ledger event plus
+ * best-effort delivery to the bound worker session), or fail them with
+ * 'timeout' once the nudge budget is spent (issue #6; core logic in
+ * stall.ts). Workers sit in `ready` while working in the adapter flow, so
+ * their activity time is the brief hand-out mtime.
+ */
+async function applyStalls(
+  deps: GuildToolDeps,
+  store: LedgerStore,
+  records: Record<string, NodeRecord>,
+  readyBefore: ReadonlySet<string>,
+): Promise<string[]> {
+  const nowMs = deps.now?.() ?? Date.now();
+  const briefTimes = new Map<string, number>();
+  for (const id of readyBefore) {
+    const briefPath = join(deps.runDir, 'nodes', id, 'brief.md');
+    if (existsSync(briefPath)) briefTimes.set(id, statSync(briefPath).mtimeMs);
+  }
+  const actions = stallActions(store.readAll(), records, nowMs, briefTimes);
+  const lines: string[] = [];
+  for (const action of actions) {
+    const record = records[action.id]!;
+    if (action.kind === 'nudge') {
+      const sessionID = record.state.sessionID;
+      if (deps.nudgeSession && sessionID && sessionID !== 'local') {
+        try {
+          await deps.nudgeSession(
+            sessionID,
+            `Guildhall stall nudge ${action.nudges}/${MAX_STALL_NUDGES}: node ${action.id} ` +
+              'has been idle. Keep working, then report via guild_report.',
+          );
+        } catch {
+          // Delivery is best-effort; the ledger still records the nudge and
+          // the idle clock restarts from it.
+        }
+      }
+      store.append('nudge_sent', { nodeId: action.id });
+      lines.push(`nudged: ${action.id} (${action.nudges}/${MAX_STALL_NUDGES})`);
+    } else {
+      // The worker did run under its brief, so the timed-out attempt counts:
+      // record the dispatch too, or a resumed fold would retry forever.
+      record.state.attempts += 1;
+      record.state.state = 'failed';
+      record.state.reason = 'timeout';
+      store.append('node_dispatched', {
+        id: action.id,
+        sessionID: record.state.sessionID ?? 'local',
+        attempt: record.state.attempts,
+      });
+      store.append('node_failed', { id: action.id, reason: 'timeout' });
+      lines.push(`failed: ${action.id} (timeout after ${MAX_STALL_NUDGES} nudges)`);
+    }
+  }
+  return lines;
+}
+
+/**
+ * When every node is terminal, close the run exactly once: `run_finished`
+ * in the ledger plus `summary.json` beside it (final states, attempts,
+ * tokens, degradations, result branch) for offline readers (spec s3).
+ */
+function finishIfSettled(deps: GuildToolDeps, store: LedgerStore, run: RunState): void {
+  if (run.finished) return;
+  const ids = Object.keys(run.nodes);
+  if (ids.length === 0) return;
+  if (!ids.every((id) => isTerminal(run.nodes[id]!.state.state))) return;
+  store.append('run_finished', {});
+  run.finished = true;
+  const summary = {
+    runId: run.runId,
+    finishedAt: new Date(deps.now?.() ?? Date.now()).toISOString(),
+    quest: run.quest ?? false,
+    nodes: Object.fromEntries(
+      ids.sort().map((id) => {
+        const { state } = run.nodes[id]!;
+        return [id, { state: state.state, attempts: state.attempts, ...(state.reason ? { reason: state.reason } : {}) }];
+      }),
+    ),
+    tokens: run.usage.tokens,
+    degradations: [...run.degradations],
+    resultBranch: run.resultBranch ?? null,
+  };
+  writeFileSync(join(deps.runDir, 'summary.json'), `${JSON.stringify(summary, null, 2)}\n`, 'utf8');
 }
 
 function formatStatus(run: RunState): string {
