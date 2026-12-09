@@ -540,8 +540,13 @@ function stringEnv(env: Record<string, string | undefined>): Record<string, stri
   return out;
 }
 
-/** Quest flag already recorded on this run, if it was seeded. */
+/**
+ * Quest flag already recorded on this run, if it was seeded. Read-only: an
+ * unseeded run has no directory yet, and peeking must not create one (a
+ * rejected plan load should leave no run behind).
+ */
 function peekQuestRun(deps: GuildToolDeps): boolean {
+  if (!existsSync(deps.runDir)) return false;
   return openStore(deps).fold().quest ?? false;
 }
 
