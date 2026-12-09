@@ -114,6 +114,12 @@ describe('fold', () => {
     const events = [ev('node_added', { spec: spec('a'), fingerprint: 'f' }), ev('node_removed', { id: 'a' })];
     expect(fold(events).nodes).toEqual({});
   });
+
+  it('records quest runs from run_started', () => {
+    expect(fold([ev('run_started', { quest: true })]).quest).toBe(true);
+    expect(fold([ev('run_started', {})]).quest).toBeUndefined();
+    expect(fold([ev('run_started', { quest: false })]).quest).toBeUndefined();
+  });
 });
 
 describe('LedgerStore', () => {

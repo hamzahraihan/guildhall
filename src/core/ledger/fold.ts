@@ -44,6 +44,7 @@ function apply(state: RunState, event: LedgerEvent): void {
   const payload = event.payload as Record<string, unknown> | undefined;
   switch (event.type) {
     case 'run_started':
+      if ((payload as { quest?: unknown } | undefined)?.quest === true) state.quest = true;
       break;
     case 'node_added': {
       const { spec, fingerprint } = payload as { spec: NodeRecord['spec']; fingerprint: string };

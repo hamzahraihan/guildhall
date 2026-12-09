@@ -88,6 +88,8 @@ export interface RunState {
   degradations: string[];
   stopped: boolean;
   finished: boolean;
+  /** True when the run was started by a quest cue (docs/spec.md section 8). */
+  quest?: boolean;
   resultBranch?: string;
 }
 

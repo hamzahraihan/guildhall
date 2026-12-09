@@ -87,7 +87,7 @@ export interface RunFinishedPayload {
 }
 
 export type LedgerPayloadByType = {
-  run_started: { planPath?: string };
+  run_started: { planPath?: string; quest?: boolean };
   node_added: NodeAddedPayload;
   node_amended: NodeAddedPayload;
   node_removed: NodeRemovedPayload;
