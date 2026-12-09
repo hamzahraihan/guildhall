@@ -418,6 +418,13 @@ describe('plugin tier-dispatch wiring', () => {
       const report = added.get('guild_report')!;
       await report.execute({ nodeId: 'a', status: 'done', summary: 'built it' }, { sessionID: 'ses_child2' });
       expect(fold().nodes.a!.state.model).toBe('m2');
+      // Unsandboxed runs always review (issue #10): parked in verifying.
+      expect(fold().nodes.a!.state.state).toBe('verifying');
+      const review = await graph.execute(
+        { action: 'review', nodeId: 'a', verdict: 'approve', summary: 'checked' },
+        { sessionID: 'ses_child2' },
+      );
+      expect(review.output).toContain('review approved');
       expect(fold().nodes.a!.state.state).toBe('done');
       const status = await graph.execute({ action: 'status' }, { sessionID: 'gm' });
       expect(status.output).toContain('model=m2');

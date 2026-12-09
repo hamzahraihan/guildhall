@@ -66,6 +66,18 @@ function ledger(deps: GuildToolDeps) {
   return LedgerStore.open({ dir: deps.runDir, runId: deps.runId, now: () => 0 });
 }
 
+/** Approve a flagged node's independent review (issue #10). */
+async function approveReview(
+  graph: ReturnType<typeof tool>,
+  nodeId: string,
+  extra: Record<string, unknown> = {},
+  ctx: { sessionID?: string } = {},
+) {
+  const out = await graph.execute({ action: 'review', nodeId, verdict: 'approve', summary: 'reviewed', ...extra }, ctx);
+  expect(out.output).toContain(`node ${nodeId}: review approved`);
+  return out;
+}
+
 describe('adapter tools', () => {
   it('registers exactly the two Guildhall tools with JSON Schema inputs', () => {
     const { deps } = fixture();
@@ -113,7 +125,7 @@ describe('adapter tools', () => {
     await expect(plugin.setup(context as never)).rejects.toThrow(/requires OpenCode >= 2\.4\.3/);
   });
 
-  it('registers the three default agents through the agent editor', async () => {
+  it('registers the default agents through the agent editor (arbiter opt-in)', async () => {
     const { root } = fixture();
     const updated: string[] = [];
     const context = {
@@ -138,7 +150,12 @@ describe('adapter tools', () => {
       shell: { hook: () => ({ dispose() {} }) },
     };
     await plugin.setup(context as never);
-    expect(updated.sort()).toEqual(['construct:subagent', 'guildmaster:primary', 'scout:subagent']);
+    expect(updated.sort()).toEqual([
+      'construct:subagent',
+      'guildmaster:primary',
+      'reviewer:subagent',
+      'scout:subagent',
+    ]);
   });
 
   it('runs a diamond-free two-node plan end to end', async () => {
@@ -152,14 +169,17 @@ describe('adapter tools', () => {
 
     changed.length = 0; // a scout writes nothing
     const scoutReport = await report.execute({ nodeId: 'a', status: 'done', summary: 'found it' }, {});
-    expect(scoutReport.output).toContain('node a: done');
+    // Unsandboxed fixture: the passing report is flagged for independent review.
+    expect(scoutReport.output).toContain('node a: reported done - flagged for independent review');
+    await approveReview(graph, 'a');
 
     const second = await graph.execute({ action: 'next' }, {});
     expect(second.output).toContain('ready: b');
 
     changed.push('src/parser.ts');
     const constructReport = await report.execute({ nodeId: 'b', status: 'done', summary: 'added parser' }, {});
-    expect(constructReport.output).toContain('node b: done');
+    expect(constructReport.output).toContain('node b: reported done - flagged for independent review');
+    await approveReview(graph, 'b');
 
     const run = ledger(deps).fold();
     expect(run.nodes.a!.state.state).toBe('done');
@@ -250,7 +270,10 @@ nodes:
       { nodeId: 'left', status: 'done', summary: 'left done' },
       {},
     );
-    expect(output.output).toContain('node left: done');
+    expect(output.output).toContain('node left: reported done');
+    expect(output.output).not.toContain('tampered');
+    await approveReview(tool(deps, 'guild_graph'), 'left');
+    expect(ledger(deps).fold().nodes.left!.state.state).toBe('done');
   });
 
   it('writes report.md so dependent briefs can quote it', async () => {
@@ -321,7 +344,10 @@ nodes:
     changed.push('run-transcript.log');
     await graph!.execute({ action: 'brief', nodeId: 'a' }, {});
     const output = await report!.execute({ nodeId: 'a', status: 'done', summary: 'found it' }, {});
-    expect(output.output).toContain('node a: done');
+    expect(output.output).toContain('node a: reported done');
+    expect(output.output).not.toContain('tampered');
+    await approveReview(graph!, 'a');
+    expect(ledger(deps).fold().nodes.a!.state.state).toBe('done');
   });
 
   it('still flags protected paths changed after the brief', async () => {
@@ -386,8 +412,10 @@ nodes:
       report!.execute({ nodeId: 'left', status: 'done', summary: 'left done' }, { sessionID: 'ses_left' }),
       report!.execute({ nodeId: 'right', status: 'done', summary: 'right done' }, { sessionID: 'ses_right' }),
     ]);
-    expect(left.output).toContain('node left: done');
-    expect(right.output).toContain('node right: done');
+    expect(left.output).toContain('node left: reported done');
+    expect(right.output).toContain('node right: reported done');
+    await approveReview(graph!, 'left');
+    await approveReview(graph!, 'right');
     // Throws on duplicate/out-of-order seqs; both nodes must be done.
     const events = ledger(deps).readAll();
     const seqs = events.map((event) => event.seq);
@@ -416,7 +444,8 @@ nodes:
       { nodeId: 'a', status: 'done', summary: 'found it', plan: 'demo' },
       {},
     );
-    expect(scoutReport.output).toContain('node a: done');
+    expect(scoutReport.output).toContain('node a: reported done');
+    await approveReview(graph, 'a', { plan: 'demo' });
 
     const second = await graph.execute({ action: 'next', plan: 'demo' }, {});
     expect(second.output).toContain('ready: b');
@@ -425,7 +454,8 @@ nodes:
       { nodeId: 'b', status: 'done', summary: 'added parser', plan: 'demo' },
       {},
     );
-    expect(constructReport.output).toContain('node b: done');
+    expect(constructReport.output).toContain('node b: reported done');
+    await approveReview(graph, 'b', { plan: 'demo' });
 
     const named = LedgerStore.open({ dir: join(deps.runsDir, 'demo'), runId: 'demo', now: () => 0 }).fold();
     expect(named.nodes.a!.state.state).toBe('done');
@@ -550,6 +580,7 @@ describe('quest runs (issue #6)', () => {
     await graph.execute({ action: 'next' }, { sessionID: 'gm' });
     await graph.execute({ action: 'brief', nodeId: 'a' }, { sessionID: 'gm' });
     await report.execute({ nodeId: 'a', status: 'done', summary: 'found' }, { sessionID: 'worker-a' });
+    await approveReview(graph, 'a', {}, { sessionID: 'gm' });
     await graph.execute({ action: 'next' }, { sessionID: 'gm' });
     await graph.execute({ action: 'brief', nodeId: 'b' }, { sessionID: 'gm' });
     const out = await report.execute({ nodeId: 'b', status: 'done', summary: 'deployed' }, { sessionID: 'worker-b' });
@@ -576,6 +607,7 @@ describe('quest runs (issue #6)', () => {
     await graph.execute({ action: 'next' }, { sessionID: 'gm' });
     await graph.execute({ action: 'brief', nodeId: 'a' }, { sessionID: 'gm' });
     await report.execute({ nodeId: 'a', status: 'done', summary: 'found' }, { sessionID: 'w1' });
+    await approveReview(graph, 'a', {}, { sessionID: 'gm' });
     await graph.execute({ action: 'next' }, { sessionID: 'gm' });
     await graph.execute({ action: 'brief', nodeId: 'b' }, { sessionID: 'gm' });
     const out = await report.execute({ nodeId: 'b', status: 'done', summary: 'built' }, { sessionID: 'w2' });

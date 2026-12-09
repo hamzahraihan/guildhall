@@ -27,6 +27,7 @@ function input(overrides: Partial<ReportInput> = {}): ReportInput {
     done: { command: 'npm test', exitCode: 0, outputPath: '.guild/runs/r1/nodes/parser/done.log' },
     changedPaths: ['src/core/plan.ts'],
     isolated: false,
+    sandboxed: true,
     ...overrides,
   };
 }
@@ -44,6 +45,12 @@ function specWithoutDone(): NodeSpec {
 describe('judgeReport', () => {
   it('accepts a clean report', () => {
     expect(judgeReport(input())).toEqual({ kind: 'done', needsReview: false });
+  });
+
+  it('always flags review for unsandboxed runs (issue #10)', () => {
+    expect(judgeReport(input({ sandboxed: false }))).toEqual({ kind: 'done', needsReview: true });
+    const { sandboxed: _sandboxed, ...omitted } = input();
+    expect(judgeReport(omitted)).toEqual({ kind: 'done', needsReview: true });
   });
 
   it('flags protected paths even in a worktree', () => {

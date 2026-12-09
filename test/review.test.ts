@@ -1,0 +1,248 @@
+/**
+ * Independent review flow (issue #10): flagged done verdicts park the node in
+ * `verifying`; a separate reviewer subagent approves or rejects through
+ * guild_graph action "review". Unsandboxed runs always review; the arbiter
+ * toggle replaces the built-in reviewer.
+ */
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { parseBriefPrompt } from '../src/adapter/dispatch.ts';
+import { createGuildTools, type GuildToolDeps } from '../src/adapter/tools.ts';
+import { resolveGuildhallConfig } from '../src/core/config.ts';
+import { LedgerStore } from '../src/core/ledger/store.ts';
+
+const PLAN = `# Review plan
+
+\`\`\`guild-graph
+nodes:
+  - id: a
+    role: construct
+    goal: Build the thing.
+    writes: [src/**]
+    done: npm run test
+\`\`\`
+`;
+
+const HIGH_RISK_PLAN = `# Review plan
+
+\`\`\`guild-graph
+nodes:
+  - id: a
+    role: construct
+    goal: Build the risky thing.
+    risk: high
+    writes: [src/**]
+    done: npm run test
+\`\`\`
+`;
+
+interface Fixture {
+  deps: GuildToolDeps;
+  root: string;
+  changed: string[];
+  setClock: (ms: number) => void;
+}
+
+function fixture(plan = PLAN, overrides: Partial<GuildToolDeps> = {}): Fixture {
+  const root = mkdtempSync(join(tmpdir(), 'guildhall-review-'));
+  const planPath = join(root, 'plan.md');
+  writeFileSync(planPath, plan, 'utf8');
+  const changed: string[] = [];
+  let clockMs = 1_700_000_000_000;
+  const deps: GuildToolDeps = {
+    workspaceRoot: root,
+    runId: 'review-run',
+    runDir: join(root, '.guild', 'runs', 'review-run'),
+    planPath,
+    now: () => clockMs,
+    sandboxed: false,
+    runCommand: async () => 0,
+    changedPaths: async () => changed,
+    env: {},
+    ...overrides,
+  };
+  return { deps, root, changed, setClock: (ms) => (clockMs = ms) };
+}
+
+function tools(deps: GuildToolDeps) {
+  const pair = createGuildTools(deps);
+  return {
+    graph: pair.find((t) => t.name === 'guild_graph')!,
+    report: pair.find((t) => t.name === 'guild_report')!,
+  };
+}
+
+function fold(deps: GuildToolDeps) {
+  return LedgerStore.open({ dir: deps.runDir, runId: deps.runId, now: () => 0 }).fold();
+}
+
+/** Drive node a to a flagged verifying verdict. */
+async function flagNode(deps: GuildToolDeps, changed: string[]) {
+  const { graph, report } = tools(deps);
+  await graph.execute({ action: 'next' }, { sessionID: 'gm' });
+  await graph.execute({ action: 'brief', nodeId: 'a' }, { sessionID: 'gm' });
+  changed.push('src/thing.ts');
+  const outcome = await report.execute({ nodeId: 'a', status: 'done', summary: 'built it' }, { sessionID: 'worker-a' });
+  return { graph, report, outcome };
+}
+
+describe('independent review (issue #10)', () => {
+  it('flags unsandboxed done verdicts and surfaces the reviewer on next', async () => {
+    const { deps, changed } = fixture();
+    const { outcome } = await flagNode(deps, changed);
+    expect(outcome.output).toContain('node a: reported done - flagged for independent review');
+    expect(outcome.output).toContain('agent reviewer');
+    expect(fold(deps).nodes.a!.state.state).toBe('verifying');
+
+    const { graph } = tools(deps);
+    const next = await graph.execute({ action: 'next' }, { sessionID: 'gm' });
+    expect(next.output).toContain('review: a agent=reviewer');
+    const status = await graph.execute({ action: 'status' }, { sessionID: 'gm' });
+    expect(status.output).toContain('review=pending');
+  });
+
+  it('composes a review brief with the original brief and report as data', async () => {
+    const { deps, changed } = fixture();
+    const { graph } = await flagNode(deps, changed);
+    const brief = await graph.execute({ action: 'brief', nodeId: 'a' }, { sessionID: 'reviewer-session' });
+    expect(brief.output).toContain('# Review a (reviewer, deep tier)');
+    expect(brief.output).toContain('<data source="a/brief.md" kind="report">');
+    expect(brief.output).toContain('<data source="a/report.md" kind="report">');
+    expect(brief.output).toContain('built it');
+    expect(brief.output).toContain('action "review"');
+    expect(brief.output).toContain('verdict "approve" or "reject"');
+    expect(existsSync(join(deps.runDir, 'nodes', 'a', 'review.md'))).toBe(true);
+  });
+
+  it('approve completes the node and finishes the run', async () => {
+    const { deps, changed } = fixture();
+    const { graph } = await flagNode(deps, changed);
+    const out = await graph.execute(
+      { action: 'review', nodeId: 'a', verdict: 'approve', summary: 'looks correct' },
+      { sessionID: 'reviewer-session' },
+    );
+    expect(out.output).toContain('node a: review approved by reviewer');
+    expect(out.output).toContain('run finished');
+    const run = fold(deps);
+    expect(run.nodes.a!.state.state).toBe('done');
+    expect(run.finished).toBe(true);
+    const summary = JSON.parse(readFileSync(join(deps.runDir, 'summary.json'), 'utf8')) as {
+      nodes: Record<string, { state: string }>;
+    };
+    expect(summary.nodes.a!.state).toBe('done');
+  });
+
+  it('reject fails the node and the attempt rules allow a retry', async () => {
+    const { deps, changed } = fixture();
+    const { graph } = await flagNode(deps, changed);
+    const out = await graph.execute(
+      { action: 'review', nodeId: 'a', verdict: 'reject', summary: 'wrong file touched' },
+      { sessionID: 'reviewer-session' },
+    );
+    expect(out.output).toContain('node a: review rejected by reviewer');
+    const run = fold(deps);
+    expect(run.nodes.a!.state.state).toBe('failed');
+    expect(run.nodes.a!.state.reason).toBe('failed');
+    const next = await graph.execute({ action: 'next' }, { sessionID: 'gm' });
+    expect(next.output).toContain('retry: a');
+  });
+
+  it('sandboxed clean nodes finish without review', async () => {
+    const { deps, changed } = fixture(PLAN, { sandboxed: true });
+    const { graph, report } = tools(deps);
+    await graph.execute({ action: 'next' }, { sessionID: 'gm' });
+    await graph.execute({ action: 'brief', nodeId: 'a' }, { sessionID: 'gm' });
+    changed.push('src/thing.ts');
+    const outcome = await report.execute({ nodeId: 'a', status: 'done', summary: 'built it' }, { sessionID: 'worker-a' });
+    expect(outcome.output).toContain('node a: done');
+    expect(fold(deps).nodes.a!.state.state).toBe('done');
+  });
+
+  it('high-risk nodes are flagged even when sandboxed', async () => {
+    const { deps, changed } = fixture(HIGH_RISK_PLAN, { sandboxed: true });
+    const { outcome } = await flagNode(deps, changed);
+    expect(outcome.output).toContain('flagged for independent review');
+    // The reasons live in the ledger note, not the tool output.
+    const store = LedgerStore.open({ dir: deps.runDir, runId: deps.runId, now: () => 0 });
+    const notes = store
+      .readAll()
+      .filter((event) => event.type === 'note_added')
+      .map((event) => (event.payload as { text?: string }).text ?? '');
+    expect(notes.some((text) => text.includes('review required') && text.includes('high risk'))).toBe(true);
+    expect(fold(deps).nodes.a!.state.state).toBe('verifying');
+  });
+
+  it('the arbiter toggle replaces the built-in reviewer', async () => {
+    const { config } = resolveGuildhallConfig([
+      { source: 'test.jsonc', text: '{ "agents": { "arbiter": true } }' },
+    ]);
+    const { deps, changed } = fixture(PLAN, { guildhallConfig: config });
+    const { graph } = await flagNode(deps, changed);
+    const next = await graph.execute({ action: 'next' }, { sessionID: 'gm' });
+    expect(next.output).toContain('review: a agent=arbiter');
+    const out = await graph.execute(
+      { action: 'review', nodeId: 'a', verdict: 'approve', summary: 'arbiter checked' },
+      { sessionID: 'arbiter-session' },
+    );
+    expect(out.output).toContain('node a: review approved by arbiter');
+  });
+
+  it('reviews are only accepted for nodes awaiting review', async () => {
+    const { deps } = fixture();
+    const { graph } = tools(deps);
+    await graph.execute({ action: 'next' }, { sessionID: 'gm' });
+    await expect(
+      graph.execute({ action: 'review', nodeId: 'a', verdict: 'approve', summary: 'too soon' }, { sessionID: 'r' }),
+    ).rejects.toThrow(/not awaiting review/);
+  });
+
+  it('rejects invalid verdicts', async () => {
+    const { deps, changed } = fixture();
+    const { graph } = await flagNode(deps, changed);
+    await expect(
+      graph.execute({ action: 'review', nodeId: 'a', verdict: 'maybe', summary: 'unsure' }, { sessionID: 'r' }),
+    ).rejects.toThrow(/verdict/);
+  });
+
+  it('a stalled review nudges twice then fails with timeout', async () => {
+    const plan = `# Stall plan
+
+\`\`\`guild-graph
+nodes:
+  - id: a
+    role: construct
+    goal: Build the thing.
+    writes: [src/**]
+    done: npm run test
+    maxAttempts: 1
+\`\`\`
+`;
+    const fx = fixture(plan);
+    const { deps, changed } = fx;
+    const { graph } = await flagNode(deps, changed);
+    const t0 = 1_700_000_000_000;
+
+    fx.setClock(t0 + 11 * 60_000);
+    const first = await graph.execute({ action: 'next' }, { sessionID: 'gm' });
+    expect(first.output).toContain('nudged: a (1/2)');
+
+    fx.setClock(t0 + 22 * 60_000);
+    const second = await graph.execute({ action: 'next' }, { sessionID: 'gm' });
+    expect(second.output).toContain('nudged: a (2/2)');
+
+    fx.setClock(t0 + 33 * 60_000);
+    const third = await graph.execute({ action: 'next' }, { sessionID: 'gm' });
+    expect(third.output).toContain('failed: a (timeout');
+    const run = fold(deps);
+    expect(run.nodes.a!.state.state).toBe('failed');
+    expect(run.nodes.a!.state.reason).toBe('timeout');
+  });
+
+  it('parses a review brief head for tier picking', () => {
+    const parsed = parseBriefPrompt('# Review a (reviewer, deep tier)\n\nbody');
+    expect(parsed?.nodeId).toBe('a');
+    expect(parsed?.tier).toBe('deep');
+  });
+});

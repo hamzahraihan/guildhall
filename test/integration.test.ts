@@ -96,7 +96,16 @@ describe(`integration matrix (leg: ${legName()})`, () => {
       expect(brief.output).toContain(`# Task ${id} `);
       changed.push(...files);
       const outcome = await report.execute({ nodeId: id, status: 'done', summary: `${id} complete` }, {});
-      expect(outcome.output).toContain(`node ${id}: done`);
+      if (outcome.output.includes('flagged for independent review')) {
+        // Unsandboxed legs flag every done verdict for review (issue #10).
+        const review = await graph.execute(
+          { action: 'review', nodeId: id, verdict: 'approve', summary: 'integration review' },
+          {},
+        );
+        expect(review.output).toContain(`node ${id}: review approved`);
+      } else {
+        expect(outcome.output).toContain(`node ${id}: done`);
+      }
     }
 
     const first = await graph.execute({ action: 'next' }, {});

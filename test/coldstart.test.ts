@@ -4,8 +4,16 @@ import { COLDSTART_BUDGET_TOKENS, measureColdstart } from '../src/adapter/coldst
 describe('cold-start token budget', () => {
   const breakdown = measureColdstart();
 
-  it('counts all three agents and both tools', () => {
-    expect(Object.keys(breakdown.agents).sort()).toEqual(['construct', 'guildmaster', 'scout']);
+  it('counts all registered agents and both tools', () => {
+    // Includes the opt-in Arbiter: the counter charges every registered
+    // agent conservatively, whether or not this config enables it.
+    expect(Object.keys(breakdown.agents).sort()).toEqual([
+      'arbiter',
+      'construct',
+      'guildmaster',
+      'reviewer',
+      'scout',
+    ]);
     expect(Object.keys(breakdown.tools).sort()).toEqual(['guild_graph', 'guild_report']);
   });
 
