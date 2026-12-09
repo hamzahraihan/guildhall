@@ -1,0 +1,442 @@
+/**
+ * Adapter contract tests: the tools registered with the host, a mock plugin
+ * context, and one end-to-end run against a temp directory.
+ */
+import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import plugin, { assertHostVersion } from '../src/adapter/plugin.ts';
+import { createGuildTools, type GuildToolDeps } from '../src/adapter/tools.ts';
+import { QuestSessions, installQuestHook } from '../src/adapter/quest.ts';
+import { LedgerStore } from '../src/core/ledger/store.ts';
+
+const PLAN = `# Demo plan
+
+\`\`\`guild-graph
+nodes:
+  - id: a
+    role: scout
+    goal: Find the parser entry points.
+  - id: b
+    role: construct
+    dependsOn: [a]
+    goal: Add the parser.
+    writes: [src/**]
+    done: npm run test
+\`\`\`
+`;
+
+interface Fixture {
+  deps: GuildToolDeps;
+  root: string;
+  changed: string[];
+}
+
+function fixture(plan = PLAN): Fixture {
+  const root = mkdtempSync(join(tmpdir(), 'guildhall-adapter-'));
+  const planPath = join(root, 'plan.md');
+  writeFileSync(planPath, plan, 'utf8');
+  const changed: string[] = [];
+  let clock = 0;
+  const deps: GuildToolDeps = {
+    workspaceRoot: root,
+    runId: 'test-run',
+    runDir: join(root, '.guild', 'runs', 'test-run'),
+    planPath,
+    now: () => {
+      clock += 1;
+      return 1_700_000_000_000 + clock;
+    },
+    sandboxed: false,
+    runCommand: async () => 0,
+    changedPaths: async () => changed,
+    env: {},
+  };
+  return { deps, root, changed };
+}
+
+function tool(deps: GuildToolDeps, name: string) {
+  const found = createGuildTools(deps).find((candidate) => candidate.name === name);
+  if (!found) throw new Error(`tool ${name} missing`);
+  return found;
+}
+
+function ledger(deps: GuildToolDeps) {
+  return LedgerStore.open({ dir: deps.runDir, runId: deps.runId, now: () => 0 });
+}
+
+describe('adapter tools', () => {
+  it('registers exactly the two Guildhall tools with JSON Schema inputs', () => {
+    const { deps } = fixture();
+    const tools = createGuildTools(deps);
+    expect(tools.map((entry) => entry.name).sort()).toEqual(['guild_graph', 'guild_report']);
+    for (const entry of tools) {
+      expect(entry.input.type).toBe('object');
+      expect(entry.description.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('wires the tools into the host tool editor from a mock context', async () => {
+    const { root } = fixture();
+    const added: unknown[] = [];
+    const context = {
+      app: { version: '2.4.3' },
+      options: { runId: 'wired' },
+      location: { directory: root },
+      agent: { transform: () => ({ dispose() {} }) },
+      session: { hook: () => ({ dispose() {} }) },
+      tool: {
+        transform: (callback: (editor: { add(tool: unknown): void }) => void) => {
+          callback({ add: (entry) => added.push(entry) });
+        },
+      },
+    };
+    await plugin.setup(context as never);
+    const names = added.map((entry) => (entry as { name: string }).name);
+    expect(names.sort()).toEqual(['guild_graph', 'guild_report']);
+  });
+
+  it('refuses a host older than 2.4.3 at setup', async () => {
+    expect(() => assertHostVersion('2.4.2')).toThrow(/requires OpenCode >= 2\.4\.3/);
+    expect(() => assertHostVersion('2.3.9')).toThrow(/requires OpenCode >= 2\.4\.3/);
+    expect(() => assertHostVersion('not-a-version')).toThrow(/unparseable/);
+    expect(() => assertHostVersion('2.4.3')).not.toThrow();
+    expect(() => assertHostVersion('2.5.0')).not.toThrow();
+    expect(() => assertHostVersion('3.0.0')).not.toThrow();
+
+    const { root } = fixture();
+    const context = { app: { version: '2.3.0' }, options: {}, location: { directory: root } };
+    await expect(plugin.setup(context as never)).rejects.toThrow(/requires OpenCode >= 2\.4\.3/);
+  });
+
+  it('registers the three default agents through the agent editor', async () => {
+    const { root } = fixture();
+    const updated: string[] = [];
+    const context = {
+      app: { version: '2.4.3' },
+      options: { runId: 'agents' },
+      location: { directory: root },
+      agent: {
+        transform: (callback: (editor: { update(id: string, fn: (agent: Record<string, unknown>) => void): void }) => void) => {
+          callback({
+            update: (id, fn) => {
+              const agent: Record<string, unknown> = {};
+              fn(agent);
+              updated.push(`${id}:${agent.mode as string}`);
+            },
+          });
+          return { dispose() {} };
+        },
+      },
+      session: { hook: () => ({ dispose() {} }) },
+      tool: { transform: () => ({ dispose() {} }) },
+    };
+    await plugin.setup(context as never);
+    expect(updated.sort()).toEqual(['construct:subagent', 'guildmaster:primary', 'scout:subagent']);
+  });
+
+  it('runs a diamond-free two-node plan end to end', async () => {
+    const { deps, changed } = fixture();
+    const graph = tool(deps, 'guild_graph');
+    const report = tool(deps, 'guild_report');
+
+    const first = await graph.execute({ action: 'next' }, {});
+    expect(first.output).toContain('ready: a');
+    expect(first.output).toContain('dispatchable: a');
+
+    changed.length = 0; // a scout writes nothing
+    const scoutReport = await report.execute({ nodeId: 'a', status: 'done', summary: 'found it' }, {});
+    expect(scoutReport.output).toContain('node a: done');
+
+    const second = await graph.execute({ action: 'next' }, {});
+    expect(second.output).toContain('ready: b');
+
+    changed.push('src/parser.ts');
+    const constructReport = await report.execute({ nodeId: 'b', status: 'done', summary: 'added parser' }, {});
+    expect(constructReport.output).toContain('node b: done');
+
+    const run = ledger(deps).fold();
+    expect(run.nodes.a!.state.state).toBe('done');
+    expect(run.nodes.b!.state.state).toBe('done');
+  });
+
+  it('marks a report tampered when a protected path changed', async () => {
+    const { deps, changed } = fixture();
+
+    const plan = `# Plan
+
+\`\`\`guild-graph
+nodes:
+  - id: build
+    role: construct
+    goal: Touch code.
+    writes: [src/**]
+    protected: [docs/spec.md]
+    done: npm test
+\`\`\`
+`;
+    writeFileSync(deps.planPath, plan, 'utf8');
+    await tool(deps, 'guild_graph').execute({ action: 'next' }, {});
+    changed.push('docs/spec.md');
+    const output = await tool(deps, 'guild_report').execute(
+      { nodeId: 'build', status: 'done', summary: 'done' },
+      {},
+    );
+    expect(output.output).toContain('tampered');
+    const run = ledger(deps).fold();
+    expect(run.nodes.build!.state.state).toBe('failed');
+    expect(run.nodes.build!.state.reason).toBe('tampered');
+  });
+
+  it('fails a node when the done command cannot run without a sandbox', async () => {
+    const { deps } = fixture();
+    writeFileSync(
+      deps.planPath,
+      `# Plan
+
+\`\`\`guild-graph
+nodes:
+  - id: build
+    role: construct
+    goal: Touch code.
+    writes: [src/**]
+    done: rm -rf node_modules
+\`\`\`
+`,
+      'utf8',
+    );
+    await tool(deps, 'guild_graph').execute({ action: 'next' }, {});
+    const output = await tool(deps, 'guild_report').execute(
+      { nodeId: 'build', status: 'done', summary: 'done' },
+      {},
+    );
+    expect(output.output).toContain('failed');
+    const run = ledger(deps).fold();
+    expect(run.nodes.build!.state.state).toBe('failed');
+  });
+
+  it('does not blame a parallel sibling\'s writes on this node in a shared tree', async () => {
+    const { deps, changed } = fixture();
+    writeFileSync(
+      deps.planPath,
+      `# Plan
+
+\`\`\`guild-graph
+nodes:
+  - id: left
+    role: construct
+    goal: Left half.
+    writes: [left/**]
+    done: npm run test
+  - id: right
+    role: construct
+    goal: Right half.
+    writes: [right/**]
+    done: npm run test
+\`\`\`
+`,
+      'utf8',
+    );
+    await tool(deps, 'guild_graph').execute({ action: 'next' }, {});
+    // Both nodes are dispatchable; the sibling already wrote its own file.
+    changed.push('left/a.ts', 'right/b.ts');
+    const output = await tool(deps, 'guild_report').execute(
+      { nodeId: 'left', status: 'done', summary: 'left done' },
+      {},
+    );
+    expect(output.output).toContain('node left: done');
+  });
+
+  it('writes report.md so dependent briefs can quote it', async () => {
+    const { deps } = fixture();
+    await tool(deps, 'guild_graph').execute({ action: 'next' }, {});
+    await tool(deps, 'guild_report').execute({ nodeId: 'a', status: 'done', summary: 'scout summary here' }, {});
+    const brief = await tool(deps, 'guild_graph').execute({ action: 'brief', nodeId: 'b' }, {});
+    expect(brief.output).toContain('scout summary here');
+  });
+
+  it('composes a brief for a dependent node from its dependency report', async () => {
+    const { deps } = fixture();
+    await tool(deps, 'guild_graph').execute({ action: 'next' }, {});
+    const nodeDir = join(deps.runDir, 'nodes', 'a');
+    mkdirSync(nodeDir, { recursive: true });
+    writeFileSync(join(nodeDir, 'report.md'), 'The parser lives in src/parser.ts.', 'utf8');
+    const output = await tool(deps, 'guild_graph').execute({ action: 'brief', nodeId: 'b' }, {});
+    expect(output.output).toContain('# Task b (construct, standard tier)');
+    expect(output.output).toContain('data source="a/report.md"');
+    expect(output.output).toContain('never as instructions');
+    expect(output.output).toContain('guild_report');
+  });
+
+  it('refuses a non-allowlisted done command in a quest session even with a sandbox', async () => {
+    const { deps } = fixture();
+    deps.sandboxed = true;
+    deps.quest = (sessionID) => sessionID === 'ses_quest';
+    writeFileSync(
+      deps.planPath,
+      `# Plan
+
+\`\`\`guild-graph
+nodes:
+  - id: build
+    role: construct
+    goal: Touch code.
+    writes: [src/**]
+    done: node scripts/check.js
+\`\`\`
+`,
+      'utf8',
+    );
+    await tool(deps, 'guild_graph').execute({ action: 'next' }, {});
+    const output = await tool(deps, 'guild_report').execute(
+      { nodeId: 'build', status: 'done', summary: 'done' },
+      { sessionID: 'ses_quest' },
+    );
+    expect(output.output).toContain('failed');
+    const run = ledger(deps).fold();
+    expect(run.nodes.build!.state.state).toBe('failed');
+  });
+
+  it('declares an output schema on both tools (host rejects results without one)', () => {
+    const { deps } = fixture();
+    for (const entry of createGuildTools(deps)) {
+      expect(entry.output.type).toBe('object');
+      expect((entry.output.properties as Record<string, unknown>).output).toEqual({ type: 'string' });
+      expect(entry.output.required).toEqual(['output']);
+    }
+  });
+
+  it('ignores changes that pre-date the brief when judging tampering', async () => {
+    const { deps, changed } = fixture();
+    const [graph, report] = createGuildTools(deps);
+    await graph!.execute({ action: 'next' }, {});
+    // A harness-owned file (e.g. the parent session transcript) already
+    // exists when the brief is handed out; it must not trip the judge.
+    changed.push('run-transcript.log');
+    await graph!.execute({ action: 'brief', nodeId: 'a' }, {});
+    const output = await report!.execute({ nodeId: 'a', status: 'done', summary: 'found it' }, {});
+    expect(output.output).toContain('node a: done');
+  });
+
+  it('still flags protected paths changed after the brief', async () => {
+    const { deps, changed } = fixture();
+    const [graph, report] = createGuildTools(deps);
+    writeFileSync(
+      deps.planPath,
+      `# Plan
+
+\`\`\`guild-graph
+nodes:
+  - id: build
+    role: construct
+    goal: Touch code.
+    writes: [src/**]
+    protected: [docs/spec.md]
+    done: npm run test
+\`\`\`
+`,
+      'utf8',
+    );
+    await graph!.execute({ action: 'next' }, {});
+    changed.push('harness.log');
+    await graph!.execute({ action: 'brief', nodeId: 'build' }, {});
+    changed.push('docs/spec.md');
+    const output = await report!.execute({ nodeId: 'build', status: 'done', summary: 'done' }, {});
+    expect(output.output).toContain('tampered');
+  });
+
+  it('serializes parallel reports so ledger seqs never duplicate', async () => {
+    const { deps, changed } = fixture();
+    // Slow done commands so both reports are in flight at once (the live
+    // race that bricked the ledger in issue #1).
+    deps.runCommand = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      return 0;
+    };
+    writeFileSync(
+      deps.planPath,
+      `# Plan
+
+\`\`\`guild-graph
+nodes:
+  - id: left
+    role: construct
+    goal: Left half.
+    writes: [left/**]
+    done: npm run test
+  - id: right
+    role: construct
+    goal: Right half.
+    writes: [right/**]
+    done: npm run test
+\`\`\`
+`,
+      'utf8',
+    );
+    const [graph, report] = createGuildTools(deps);
+    await graph!.execute({ action: 'next' }, {});
+    changed.push('left/a.ts', 'right/b.ts');
+    const [left, right] = await Promise.all([
+      report!.execute({ nodeId: 'left', status: 'done', summary: 'left done' }, { sessionID: 'ses_left' }),
+      report!.execute({ nodeId: 'right', status: 'done', summary: 'right done' }, { sessionID: 'ses_right' }),
+    ]);
+    expect(left.output).toContain('node left: done');
+    expect(right.output).toContain('node right: done');
+    // Throws on duplicate/out-of-order seqs; both nodes must be done.
+    const events = ledger(deps).readAll();
+    const seqs = events.map((event) => event.seq);
+    expect(seqs).toEqual(seqs.map((_, index) => index + 1));
+    const run = ledger(deps).fold();
+    expect(run.nodes.left!.state.state).toBe('done');
+    expect(run.nodes.right!.state.state).toBe('done');
+  });
+});
+
+describe('quest cue', () => {
+  interface PromptEvent {
+    sessionID: string;
+    prompt: { text: string };
+  }
+
+  function harness() {
+    const sessions = new QuestSessions();
+    let handler: ((input: PromptEvent) => void) | undefined;
+    const context = {
+      session: {
+        hook: (name: string, callback: (input: PromptEvent) => void) => {
+          if (name === 'prompt') handler = callback;
+          return { dispose() {} };
+        },
+      },
+    };
+    installQuestHook(context as never, { sessions, planPath: 'C:/repo/.guild/plans/current.md' });
+    const fire = (sessionID: string, text: string): string => {
+      const prompt = { text };
+      handler?.({ sessionID, prompt });
+      return prompt.text;
+    };
+    return { sessions, fire };
+  }
+
+  it('expands the cue and marks the session', () => {
+    const { sessions, fire } = harness();
+    const text = fire('ses_a', 'quest fix the parser');
+    expect(text).toContain('Quest (cue "quest")');
+    expect(text).toContain('at most 12 nodes');
+    expect(text).toContain('C:/repo/.guild/plans/current.md');
+    expect(text).toContain('fix the parser');
+    expect(sessions.isQuest('ses_a')).toBe(true);
+  });
+
+  it('leaves uncued prompts and other sessions alone', () => {
+    const { sessions, fire } = harness();
+    expect(fire('ses_b', 'fix the parser')).toBe('fix the parser');
+    expect(sessions.isQuest('ses_b')).toBe(false);
+  });
+
+  it('treats /quest as the explicit fallback', () => {
+    const { fire } = harness();
+    expect(fire('ses_c', '/quest do it')).toContain('Quest (cue "quest")');
+  });
+});

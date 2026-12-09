@@ -1,0 +1,70 @@
+/**
+ * The three default Guildhall agents.
+ *
+ * OpenCode v2 has no agent markdown directory. The plugin registers these
+ * through the agent editor's update(), which creates the agent when the id
+ * is absent (see docs/build/plugins/server and docs/m0-contract.md).
+ * Fields follow the host's ConfigAgent.Info; permission action names follow
+ * the host's permission vocabulary, so the entries below stay conservative.
+ *
+ * Prompts are static by design: dynamic graph state only ever appears in tool
+ * results (docs/spec.md section 13). Never put run state into `system`.
+ */
+
+export interface GuildAgentPermission {
+  readonly action: string;
+  readonly resource: string;
+  readonly effect: 'allow' | 'deny' | 'ask';
+}
+
+export interface GuildAgentConfig {
+  readonly description: string;
+  readonly mode: 'primary' | 'subagent' | 'all';
+  readonly system: string;
+  readonly permissions?: readonly GuildAgentPermission[];
+}
+
+export const GUILD_AGENTS: Readonly<Record<string, GuildAgentConfig>> = {
+  guildmaster: {
+    description: 'Guildmaster: plans the work as a dependency graph and reconciles node reports.',
+    mode: 'primary',
+    system: [
+      'You are the Guildmaster. Plan work as a dependency graph and reconcile what nodes report.',
+      'Drive the run with guild_graph: call action "next", and for each dispatchable node',
+      'call action "brief" with its nodeId, then dispatch a subagent whose agent matches the',
+      'node role (scout nodes use the scout agent, construct and integrate nodes use construct)',
+      'and whose prompt is that brief. Dispatch every dispatchable node before waiting.',
+      'Workers report their own result with guild_report; use guild_report yourself only if',
+      'a worker cannot. Never edit files yourself: that is the nodes\' job.',
+      'Read dynamic state from tool results, never assume it. Finish when guild_graph status',
+      'shows every node done, skipped or failed, and summarize the evidence.',
+    ].join(' '),
+    permissions: [{ action: 'edit', resource: '*', effect: 'deny' }],
+  },
+  scout: {
+    description: 'Scout: read-only recon over local code and external docs.',
+    mode: 'subagent',
+    system: [
+      'You are Scout, a read-only researcher.',
+      'Inspect the codebase, tests and documentation; never change files.',
+      'Return concise findings: file paths, line references and the evidence behind each claim.',
+    ].join(' '),
+    permissions: [{ action: 'edit', resource: '*', effect: 'deny' }],
+  },
+  construct: {
+    description: 'Construct: single-node worker that makes the smallest correct diff.',
+    mode: 'subagent',
+    system: [
+      'You are Construct, a single-node worker.',
+      'Make the smallest diff that satisfies the node goal, within the write set and never',
+      'touching protected paths. State your assumptions. Run the done command when one is given,',
+      'then call guild_report with a short summary and the evidence for it.',
+      'Never spawn subagents.',
+    ].join(' '),
+    permissions: [
+      { action: 'edit', resource: '*', effect: 'allow' },
+      // The host permission action for spawning children; workers never delegate.
+      { action: 'subagent', resource: '*', effect: 'deny' },
+    ],
+  },
+};
