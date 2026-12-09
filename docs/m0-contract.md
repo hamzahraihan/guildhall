@@ -56,6 +56,15 @@ Registration is `transform(editor, callback)` for each domain and `hook(name, ca
   Guildhall-owned trees (cwd under the runs dir): timeout + env scrub. Host
   shell env is scrubbed only when the tool input carries `env` or the cwd is
   under a Guildhall tree.
+- **Run lifecycle (verified live, issue #9, 2026-12-09):**
+  `session.interrupt({ sessionID })` exists on the SessionDomain; `/stop`
+  uses it on bound child sessions before appending `run_stopped`. The writer
+  lease is a `lock.json` in the run dir (heartbeat 15 s, stale 60 s): a second
+  plugin process (`opencode run --standalone`) on the same run received the
+  read-only refusal verbatim while `status` kept working. Sessions on the
+  *same* service share one plugin instance and lease owner, so the lease
+  bites across processes; within one service the serializer already
+  single-writes. `/stop` against an already-finished run appends nothing.
 - Child sessions inherit the parent's `metadata` and permission rules unless overridden.
 - Session status, messages, diffs, context and inbox are all readable over REST, so a dead orchestrator can be reconstructed from the host as well as from the ledger.
 
