@@ -142,6 +142,12 @@ export interface GuildToolDeps {
   env?: Record<string, string | undefined>;
   /** Run caps from guildhall.jsonc: maxNodes bounds plan parsing, maxAttempts is the per-node default. */
   caps?: Caps;
+  /**
+   * Host token totals per child session (cumulative). Wired by the plugin to
+   * `session.get`; undefined when the host exposes no usage source, in which
+   * case no usage events are emitted and budgets stay unenforced.
+   */
+  tokensForSession?: (sessionID: string) => Promise<number | undefined>;
   /** Ledger snapshot interval in events (config `ledger.snapshotEvery`). */
   snapshotEvery?: number;
   /** Declared shell for done commands (config `shell`). */
@@ -179,6 +185,12 @@ export interface ToolsState {
   nodeRoots: Map<string, string>;
   /** Result branch name by run directory, once an integrate merge ran. */
   resultBranches: Map<string, string>;
+  /**
+   * Last host token total seen per child session. Session totals are
+   * cumulative, so usage events carry the delta against this high-water
+   * mark; a session reused for another node never double-counts.
+   */
+  lastSeenTokens: Map<string, number>;
 }
 
 const GRAPH_INPUT = {
@@ -242,6 +254,7 @@ export function createToolsState(deps: GuildToolDeps): ToolsState {
     workspaces: new Map(),
     nodeRoots: new Map(),
     resultBranches: new Map(),
+    lastSeenTokens: new Map(),
     leaseOwner: deps.leaseOwner ?? defaultLeaseOwner(deps),
     changedNow: async () => {
       const raw = deps.changedPaths ? await deps.changedPaths() : gitChangedPaths(deps.workspaceRoot);
@@ -344,7 +357,7 @@ function graphTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
             throw new Error('action "review" requires verdict "approve" or "reject"');
           }
           const summary = typeof input.summary === 'string' ? input.summary : '';
-          return { output: recordReview(deps, state, store, run, nodeId, verdict, summary, ctx.agent) };
+          return { output: await recordReview(deps, state, store, run, nodeId, verdict, summary, ctx.agent) };
         }
         if (action !== 'next') throw new Error(`unknown action ${String(action)}`);
         const advanced = await advance(deps, state, plan, store, run);
@@ -367,6 +380,84 @@ function exhaustedProviderNodes(deps: GuildToolDeps, specs: readonly NodeSpec[],
     }
   }
   return exhausted;
+}
+
+/**
+ * Append a `usage` event for the part of a session's cumulative token total
+ * not yet attributed (`sessionTotal - basis`), keeping the in-memory run in
+ * step with the fold. The high-water mark guards against session reuse.
+ */
+function appendUsageDelta(
+  state: ToolsState,
+  store: LedgerStore,
+  run: RunState,
+  nodeId: string,
+  sessionID: string,
+  sessionTotal: number,
+  basis: number,
+): void {
+  state.lastSeenTokens.set(sessionID, Math.max(state.lastSeenTokens.get(sessionID) ?? 0, sessionTotal));
+  const delta = sessionTotal - basis;
+  if (delta <= 0) return;
+  store.append('usage', { id: nodeId, tokens: delta });
+  run.usage.tokens += delta;
+  const record = run.nodes[nodeId];
+  if (record) record.state.tokens += delta;
+}
+
+/**
+ * Token-budget enforcement (spec sections 2 and 8), driven by recorded
+ * `usage` events only: a per-node budget already burned by a failed attempt
+ * blocks its retry, and a hit run ceiling fails every open node. Both land
+ * as `node_failed{reason:'over_budget'}` plus a note, and the returned set
+ * joins the provider-exhausted set so `next()` settles them for dependents.
+ * With no budgets configured this is a no-op. Idempotent: nodes already
+ * failed `over_budget` are reported halted but never re-appended.
+ */
+function applyBudgets(
+  deps: GuildToolDeps,
+  store: LedgerStore,
+  run: RunState,
+  plan: Plan,
+): { halted: Set<string>; lines: string[] } {
+  const halted = new Set<string>();
+  const lines: string[] = [];
+  const records = run.nodes;
+  for (const id of Object.keys(records)) {
+    if (records[id]!.state.reason === 'over_budget') halted.add(id);
+  }
+  for (const spec of plan.nodes) {
+    const record = records[spec.id];
+    if (!record || spec.maxTokens === undefined) continue;
+    if (record.state.state !== 'failed' || record.state.reason === 'over_budget') continue;
+    if (record.state.tokens >= spec.maxTokens) {
+      store.append('node_failed', { id: spec.id, reason: 'over_budget' });
+      store.append('note_added', {
+        nodeId: spec.id,
+        text: `node over per-node token budget (${record.state.tokens} >= ${spec.maxTokens} tokens); not retried`,
+      });
+      record.state.reason = 'over_budget';
+      halted.add(spec.id);
+      lines.push(`failed: ${spec.id} (over_budget, per-node budget ${record.state.tokens} >= ${spec.maxTokens})`);
+    }
+  }
+  const ceiling = deps.caps?.maxTokens ?? deps.guildhallConfig?.caps.maxTokens;
+  if (ceiling !== undefined && run.usage.tokens >= ceiling) {
+    for (const id of Object.keys(records).sort()) {
+      const record = records[id]!;
+      if (isTerminal(record.state.state)) continue;
+      store.append('node_failed', { id, reason: 'over_budget' });
+      store.append('note_added', {
+        nodeId: id,
+        text: `run token ceiling reached (${run.usage.tokens} >= ${ceiling} tokens); halting`,
+      });
+      record.state.state = 'failed';
+      record.state.reason = 'over_budget';
+      halted.add(id);
+      lines.push(`failed: ${id} (over_budget, run token ceiling ${run.usage.tokens} >= ${ceiling})`);
+    }
+  }
+  return { halted, lines };
 }
 
 async function advance(
@@ -393,20 +484,24 @@ async function advance(
   );
   // Tier chains exhausted by provider failures settle their nodes without
   // consuming the remaining attempts (issue #7, docs/spec.md section 7).
+  // Token-budget failures settle the same way (issue #6 follow-up).
   const exhausted = exhaustedProviderNodes(deps, plan.nodes, store);
+  const budget = applyBudgets(deps, store, run, plan);
+  for (const id of budget.halted) exhausted.add(id);
   const result = next(records, exhausted.size > 0 ? { exhausted } : undefined);
   for (const id of result.ready) store.append('node_ready', { id });
   for (const id of result.retry) store.append('node_ready', { id });
   for (const id of result.skipped) store.append('node_skipped', { id });
   applyTransitions(records, result);
   const stallLines = await applyStalls(deps, store, records, readyBefore);
-  finishIfSettled(deps, state, store, run);
+  await finishIfSettled(deps, state, store, run);
   store.maybeSnapshot();
   const lines: string[] = [];
   lines.push(`ready: ${result.ready.join(', ') || '-'}`);
   lines.push(`retry: ${result.retry.join(', ') || '-'}`);
   lines.push(`skipped: ${result.skipped.join(', ') || '-'}`);
   lines.push(...stallLines);
+  lines.push(...budget.lines);
   if (exhausted.size > 0) lines.push(`exhausted: ${[...exhausted].sort().join(', ')}`);
   const dispatched = Object.keys(records)
     .sort()
@@ -654,6 +749,12 @@ function reportTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
       const changedAll = await changedInRoot(deps, nodeRoot);
       const baseline = state.baselines.get(baselineKey);
       const changed = baseline ? changedAll.filter((path) => !baseline.has(path)) : changedAll;
+      // Token usage is fetched unlocked like the gate: the host total is
+      // cumulative per session, so phase B appends only the delta.
+      const sessionTotal =
+        deps.tokensForSession && ctx.sessionID
+          ? await deps.tokensForSession(ctx.sessionID).catch(() => undefined)
+          : undefined;
 
       // Phase B (serialized): fresh fold, gate evidence, verdict.
       const output = await state.serialize(async () => {
@@ -686,6 +787,17 @@ function reportTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
             nodeId,
             text: `sandbox denied done command \`${spec.done ?? ''}\`: ${detail}`,
           });
+        }
+        if (sessionTotal !== undefined && ctx.sessionID) {
+          appendUsageDelta(
+            state,
+            store,
+            run,
+            nodeId,
+            ctx.sessionID,
+            sessionTotal,
+            state.lastSeenTokens.get(ctx.sessionID) ?? 0,
+          );
         }
         const verdict = judgeReport({
           spec: record.spec,
@@ -722,7 +834,7 @@ function reportTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
           sandboxed: deps.sandboxed ?? false,
           reviewAgent: reviewAgentName(deps),
         });
-        finishIfSettled(deps, state, store, run);
+        await finishIfSettled(deps, state, store, run);
         store.maybeSnapshot();
         state.baselines.delete(baselineKey);
         return verdictOutput;
@@ -821,7 +933,7 @@ export async function stopRun(
     leaseFor(state, deps).acquire();
     store.append('run_stopped', {});
     run = store.fold();
-    finishIfSettled(deps, state, store, run);
+    await finishIfSettled(deps, state, store, run);
     store.maybeSnapshot();
     return `run ${deps.runId} stopped: cancelled ${cancelled.join(', ') || '-'}; interrupted ${interrupted} session(s)`;
   });
@@ -936,7 +1048,7 @@ function recordVerdict(
  * 'failed' and the attempt rules apply from there. The verdict and its
  * reasons land in the ledger as a note before the transition.
  */
-function recordReview(
+async function recordReview(
   deps: GuildToolDeps,
   state: ToolsState,
   store: LedgerStore,
@@ -945,7 +1057,7 @@ function recordReview(
   verdict: 'approve' | 'reject',
   summary: string,
   agent: string | undefined,
-): string {
+): Promise<string> {
   const record = run.nodes[nodeId];
   if (!record) throw new Error(`node ${nodeId} is not in the plan`);
   if (record.state.state !== 'verifying') {
@@ -965,7 +1077,7 @@ function recordReview(
     verify(run.nodes, nodeId, { ok: false, reason: 'failed' });
     store.append('node_failed', { id: nodeId, reason: 'failed' });
   }
-  finishIfSettled(deps, state, store, run);
+  await finishIfSettled(deps, state, store, run);
   store.maybeSnapshot();
   const settled = run.finished ? '\nrun finished' : '';
   return `node ${nodeId}: review ${verdict === 'approve' ? 'approved' : 'rejected'} by ${who}${settled}`;
@@ -1192,11 +1304,12 @@ async function applyStalls(
  * When every node is settled, close the run exactly once: `run_finished`
  * in the ledger plus `summary.json` beside it (final states, attempts,
  * tokens, degradations, result branch) for offline readers (spec s3).
- * Settled means `isSettled` (terminal and not a retryable failure) or a
- * provider-chain-exhausted failure, which never retries either. Using
- * mere terminality here closed runs early while a retry was pending.
+ * Settled means `isSettled` (terminal and not a retryable failure), a
+ * provider-chain-exhausted failure, or an `over_budget` failure — the
+ * latter two never retry either. Using mere terminality here closed runs
+ * early while a retry was pending.
  */
-function finishIfSettled(deps: GuildToolDeps, state: ToolsState, store: LedgerStore, run: RunState): void {
+async function finishIfSettled(deps: GuildToolDeps, state: ToolsState, store: LedgerStore, run: RunState): Promise<void> {
   if (run.finished) return;
   const ids = Object.keys(run.nodes);
   if (ids.length === 0) return;
@@ -1208,10 +1321,29 @@ function finishIfSettled(deps: GuildToolDeps, state: ToolsState, store: LedgerSt
   if (
     !ids.every((id) => {
       const record = run.nodes[id]!;
-      return isSettled(record.spec, record.state) || exhausted.has(id);
+      return (
+        isSettled(record.spec, record.state) ||
+        exhausted.has(id) ||
+        record.state.reason === 'over_budget'
+      );
     })
   ) {
     return;
+  }
+  // Top up token accounting from the host sessions before closing: the
+  // report-time fetch runs mid-step and misses the reporting step itself,
+  // so without this the ledger permanently undercounts the final step.
+  // A session serves one node per dispatch, so the node's recorded tokens
+  // are the basis; `local`/`tool-error` bindings have no host session.
+  if (deps.tokensForSession) {
+    for (const id of ids) {
+      const record = run.nodes[id]!;
+      const sid = record.state.sessionID;
+      if (!sid || sid === 'local' || sid === 'tool-error') continue;
+      const total = await deps.tokensForSession(sid).catch(() => undefined);
+      if (total === undefined) continue;
+      appendUsageDelta(state, store, run, id, sid, total, record.state.tokens);
+    }
   }
   const resultBranch = state.resultBranches.get(deps.runDir);
   if (resultBranch) run.resultBranch = resultBranch;
@@ -1234,7 +1366,15 @@ function finishIfSettled(deps: GuildToolDeps, state: ToolsState, store: LedgerSt
     nodes: Object.fromEntries(
       ids.sort().map((id) => {
         const { state } = run.nodes[id]!;
-        return [id, { state: state.state, attempts: state.attempts, ...(state.reason ? { reason: state.reason } : {}) }];
+        return [
+          id,
+          {
+            state: state.state,
+            attempts: state.attempts,
+            tokens: state.tokens,
+            ...(state.reason ? { reason: state.reason } : {}),
+          },
+        ];
       }),
     ),
     tokens: run.usage.tokens,

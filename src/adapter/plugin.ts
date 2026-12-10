@@ -31,6 +31,7 @@ import { QuestSessions, installQuestCommand, installQuestHook } from './quest.ts
 import { createInjector } from './inject.ts';
 import { createGitWorkspace, hasHead, isGitRepository } from './workspace.ts';
 import { createAgentboxSandbox, detectAgentbox, type AgentboxDetection } from './sandbox.ts';
+import { totalTokensOf } from './usage.ts';
 import {
   applyCreatePolicy,
   captureShellToolResult,
@@ -185,6 +186,20 @@ export default Plugin.define({
       env: process.env,
       doneAllowlist: config.doneAllowlist,
       caps: config.caps,
+      // Token accounting (issue #6 follow-up): host session totals via
+      // session.get, the only verified per-session usage source. Absent on
+      // hosts without it, the tools simply emit no usage events.
+      ...(typeof context.session.get === 'function'
+        ? {
+            tokensForSession: async (sessionID: string) => {
+              try {
+                return totalTokensOf(await context.session.get({ sessionID }));
+              } catch {
+                return undefined;
+              }
+            },
+          }
+        : {}),
       snapshotEvery: config.ledger.snapshotEvery,
       guildhallConfig: config,
       plansDir,
