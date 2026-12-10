@@ -1,7 +1,7 @@
 schema: 1
 id: retry-flaky
 repo: https://github.com/hamzahraihan/guildhall
-commit: f329a46fc2514d77ac6c34445f4b2b9ceae8d13b
+commit: 994880219b4236263c5e7ed03e786a35f30b0ddc
 prompt: >-
   Execute the Guildhall plan named "eval" to completion. Use the guild_graph
   and guild_report tools with plan "eval" on every call: start with
