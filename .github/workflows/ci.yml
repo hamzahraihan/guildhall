@@ -13,6 +13,9 @@ on:
       - "tsconfig.build.json"
       - "knip.json"
       - ".github/workflows/ci.yml"
+      - "gauntlet.yaml"
+      - "suites/**"
+      - "eval/**"
   pull_request:
     paths:
       - "src/**"
@@ -24,6 +27,9 @@ on:
       - "tsconfig.build.json"
       - "knip.json"
       - ".github/workflows/ci.yml"
+      - "gauntlet.yaml"
+      - "suites/**"
+      - "eval/**"
 
 permissions:
   contents: read
@@ -98,3 +104,30 @@ jobs:
       # DAG invariants and that degradation events match the ports in use.
       - name: bun run test:integration (GUILD_INTEGRATION=${{ matrix.integration }})
         run: bun run test:integration
+
+  gauntlet:
+    name: gauntlet validate (offline)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout guildhall
+        uses: actions/checkout@v4
+
+      - name: Checkout gauntlet
+        uses: actions/checkout@v4
+        with:
+          repository: hamzahraihan/gauntlet
+          path: gauntlet-src
+
+      - name: Set up Go 1.27
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+
+      - name: Build gauntlet
+        working-directory: gauntlet-src
+        run: go build -o "$GITHUB_WORKSPACE/gauntlet-bin" ./cmd/gauntlet
+
+      # Fast offline check that the suite definition is valid. The live
+      # suite run needs model access and runs locally (see README).
+      - name: gauntlet validate -offline
+        run: ./gauntlet-bin validate -offline
