@@ -181,9 +181,8 @@ degradations, result branch), refreshed by a 2 s poll. A malformed config
 renders as an error line in the block instead of breaking the TUI. The entry
 registers no agents or tools, so the cold-start budget is unaffected.
 `solid-js` is pinned to 1.x (2.x dropped `onMount`, which `@opentui/solid`
-needs); both are devDependencies because the host provides them at TUI
-runtime. The `.tsx` entry is excluded from the `tsc` build — local plugin
-loading reads the source directly.
+needs); `@opentui/*` and `solid-js` are runtime dependencies. The `.tsx`
+entry compiles into `dist` (`./tui` export) like the main entry.
 
 ### Run lifecycle
 
