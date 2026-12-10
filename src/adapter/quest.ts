@@ -6,6 +6,7 @@
 import type { Plugin } from '@opencode/plugin';
 import { detectQuestCue } from '../core/cue.ts';
 import { questPrompt } from '../core/quest.ts';
+import type { Injector } from './inject.ts';
 
 /** Sessions that started a quest in this host process. */
 export class QuestSessions {
@@ -26,6 +27,11 @@ export interface QuestHookOptions {
   planPath: string;
   /** Configured cue word. */
   cue?: string;
+  /**
+   * The gated injection path (launch hook 2, issue #11) for the explicit
+   * /quest command's prompt; the cue hook rewrites in place and needs none.
+   */
+  inject?: Injector;
 }
 
 /** Install the prompt hook that expands the quest cue. Returns its registration. */
@@ -58,14 +64,15 @@ export function installQuestCommand(
         options.sessions.mark(invocation.sessionID);
         const request = invocation.prompt.text;
         if (request.startsWith('Quest (cue ')) return;
-        await context.session.prompt({
-          sessionID: invocation.sessionID,
-          text: questPrompt(request, {
-            planPath: options.planPath,
-            ...(options.cue ? { cue: options.cue } : {}),
-          }),
-          delivery: invocation.delivery,
+        const text = questPrompt(request, {
+          planPath: options.planPath,
+          ...(options.cue ? { cue: options.cue } : {}),
         });
+        if (options.inject) {
+          await options.inject(invocation.sessionID, text, invocation.delivery, 'wait');
+        } else {
+          await context.session.prompt({ sessionID: invocation.sessionID, text, delivery: invocation.delivery });
+        }
       },
     });
   });

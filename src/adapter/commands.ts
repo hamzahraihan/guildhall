@@ -12,6 +12,7 @@ import {
   parsePlanArgs,
   planPrompt,
 } from '../core/commands.ts';
+import type { Injector, PromptDelivery } from './inject.ts';
 
 export interface GuildCommandsOptions {
   /** Plans directory the named plans live under. */
@@ -23,6 +24,12 @@ export interface GuildCommandsOptions {
    * and records `run_stopped`. Wired by the plugin to the adapter lifecycle.
    */
   stopRun?: (planName?: string) => Promise<string>;
+  /**
+   * The gated injection path (launch hook 2, issue #11). When present,
+   * command templates are prompted through it in 'wait' mode; otherwise
+   * the host session prompt is called directly.
+   */
+  inject?: Injector;
 }
 
 /** Register the `plan` and `execute` commands with the host. */
@@ -31,6 +38,13 @@ export function installGuildCommands(
   options: GuildCommandsOptions,
 ) {
   const { plansDir } = options;
+  const prompt = async (sessionID: string, text: string, delivery: PromptDelivery): Promise<void> => {
+    if (options.inject) {
+      await options.inject(sessionID, text, delivery, 'wait');
+    } else {
+      await context.session.prompt({ sessionID, text, delivery });
+    }
+  };
   return context.command.transform((editor) => {
     editor.add({
       name: 'plan',
@@ -41,11 +55,7 @@ export function installGuildCommands(
           plansDir,
           ...(options.maxNodes !== undefined ? { maxNodes: options.maxNodes } : {}),
         });
-        await context.session.prompt({
-          sessionID: invocation.sessionID,
-          text,
-          delivery: invocation.delivery,
-        });
+        await prompt(invocation.sessionID, text, invocation.delivery);
       },
     });
     editor.add({
@@ -54,11 +64,7 @@ export function installGuildCommands(
       execute: async (invocation) => {
         const { name } = parseExecuteArgs(invocation.prompt.text);
         const text = name ? executePrompt(name, { plansDir }) : executeUsageText(plansDir);
-        await context.session.prompt({
-          sessionID: invocation.sessionID,
-          text,
-          delivery: invocation.delivery,
-        });
+        await prompt(invocation.sessionID, text, invocation.delivery);
       },
     });
     editor.add({
@@ -69,11 +75,11 @@ export function installGuildCommands(
         const result = options.stopRun
           ? await options.stopRun(name ?? undefined)
           : 'Guildhall /stop is not wired in this host.';
-        await context.session.prompt({
-          sessionID: invocation.sessionID,
-          text: `${result} Tell the user the run is halted and will not advance further.`,
-          delivery: invocation.delivery,
-        });
+        await prompt(
+          invocation.sessionID,
+          `${result} Tell the user the run is halted and will not advance further.`,
+          invocation.delivery,
+        );
       },
     });
   });
