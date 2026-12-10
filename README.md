@@ -16,7 +16,7 @@ Vocabulary: [`GLOSSARY.md`](GLOSSARY.md).
 | M0 host contract | Verified against OpenCode v2.4.3 (`docs/m0-contract.md`); cold-start delta 1,092/3,000 measured and CI-gated |
 | M1 core, ledger, simulator | Done: graph engine, fingerprints, `runWhen`, caps, crash-safe ledger, CLI simulator |
 | M2 adapter, agents, tools | Done: tools and agents registered; live v2 diamond check passed (issue #1) |
-| M3 plan/execute, quest, skills | `/plan`, `/execute` and quest mode (cue or `/quest`) implemented and demoed live (issues #5, #6); run lifecycle (lease, resume, `/stop`) done (issue #9); independent review done (issue #10) |
+| M3 plan/execute, quest, skills | `/plan`, `/execute` and quest mode (cue or `/quest`) implemented and demoed live (issues #5, #6); run lifecycle (lease, resume, `/stop`) done (issue #9); independent review done (issue #10); launch hooks complete (issue #11) |
 | M4-M6 | Not started |
 
 ## Layout
@@ -84,8 +84,21 @@ refuse non-allowlisted `done` commands outright (the refusal is recorded on
 the run itself, so it holds for workers in child sessions too). A node idle
 for 10 minutes is nudged through the ledger (`nudge_sent`, at most 2); a node
 still stalled after that fails with reason `timeout`, and quest stops and
-asks. Ambiguous requests stop and ask before planning. The remaining launch
-hooks (tool-output truncation, compaction pointer) are issue #11.
+asks. Ambiguous requests stop and ask before planning.
+
+### Launch hooks
+
+All five launch hooks from the spec are wired (issue #11): `node:<id>`
+expansion (a Guildmaster dispatch becomes a child session bound to its
+node), the injection gate (every internal prompt into a live session -
+command templates and stall nudges - reserves the session's slot first;
+nudges drop when busy, explicit user commands wait briefly then deliver),
+the bounded stall nudge above, oversized tool-output truncation (results
+over 32 KB shown to a node session are cut to the limit with a pointer;
+the full text is saved under the node's `artifacts/`), and a one-line
+post-compaction pointer (after the host compacts a session mid-run, its
+next prompt gains one line pointing at `guild_graph status` - never graph
+state, never the system prompt).
 
 ### `guildhall.jsonc`
 

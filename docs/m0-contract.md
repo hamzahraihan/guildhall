@@ -75,6 +75,17 @@ Registration is `transform(editor, callback)` for each domain and `hook(name, ca
   verdict via a `guild_graph` action. Approve completes the node, reject
   fails it. The opt-in `arbiter` agent replaces the built-in reviewer when
   `agents.arbiter` is set in `guildhall.jsonc`.
+- **Launch hooks (verified live, issue #11, 2026-12-10):** the
+  `execute.after` tool hook's result is mutable in place - replacing a
+  node-attributed call's oversized (>32 KB) output with a truncated head
+  plus a pointer line reaches the worker session (proven live: the worker
+  echoed "32 KB truncated" and found the full text under its artifacts).
+  Compaction is observable via the `model.request` session hook
+  (`kind: "compaction"`); the `compaction` hook itself is a
+  context-builder, not a completion event, so the one-line pointer is
+  appended by the next `prompt` hook for that session. Internal prompts
+  (command templates, stall nudges) go through the plugin's own
+  `InjectionGate` before `session.prompt`.
 - Child sessions inherit the parent's `metadata` and permission rules unless overridden.
 - Session status, messages, diffs, context and inbox are all readable over REST, so a dead orchestrator can be reconstructed from the host as well as from the ledger.
 
@@ -90,8 +101,8 @@ projects: bare (`{}` config) and with the guildhall plugin entry added.
 Tool schemas have no debug dump; they are counted from the exact shipped
 definitions (name + description + input/output schema JSON). The enforced
 gate (`src/adapter/coldstart.ts`, `test/coldstart.test.ts`) charges each
-agent's description + full system prompt and both tool schemas: **1,130
-tokens** as of issue #10 (five agents since the review flow; the gate test
+agent's description + full system prompt and both tool schemas: **1,163
+tokens** as of issue #11 (five agents since the review flow; the gate test
 enforces ≤ 3,000). The live host-serialized delta is larger because it also carries
 JSON field names and permission rules:
 
