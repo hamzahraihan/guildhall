@@ -61,6 +61,30 @@ The plugin registers two tools, `guild_graph` (next/status/brief) and
 registers the Guildmaster, Scout and Construct agents itself through the
 agent editor (v2 has no agent markdown directory).
 
+### Install
+
+From npm, add the package to your OpenCode config (`opencode.jsonc` at
+your project root, or the global config):
+
+```jsonc
+{
+  "plugins": [{ "package": "opencode-guildhall", "options": {} }]
+}
+```
+
+For local development, point the package at a checkout instead (build
+first with `bun install && bun run build`):
+
+```jsonc
+{
+  "plugins": [{ "package": "C:/path/to/guildhall", "options": {} }]
+}
+```
+
+Requires OpenCode >= 2.4.3; the plugin refuses to load on older hosts.
+Optional integrations (agentbox, Antakarsa) are detected at startup and
+are never required.
+
 ### `/plan` and `/execute`
 
 - `/plan <name> <request>` interviews, writes `.guild/plans/<name>.md` with
