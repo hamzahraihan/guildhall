@@ -5,7 +5,9 @@
   "type": "module",
   "exports": {
     ".": "./src/adapter/plugin.ts",
-    "./tui": "./src/adapter/tui.tsx"
+    "./tui": {
+      "import": "./src/adapter/tui.tsx"
+    }
   },
   "description": "OpenCode v2 plugin that plans work as a dependency graph, runs nodes through background subagents, verifies deterministically and keeps an append-only ledger.",
   "scripts": {
