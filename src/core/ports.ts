@@ -20,6 +20,13 @@ export interface SandboxRunOptions {
 export interface SandboxResult {
   exitCode: number;
   outputPath: string;
+  /**
+   * First confinement denial observed while the command ran (issue #13):
+   * a line naming the denied path or operation, when the sandbox reports
+   * one. Absent when nothing was denied — and always absent from the null
+   * sandbox, which cannot observe denials.
+   */
+  denied?: string;
 }
 
 export interface Sandbox {
