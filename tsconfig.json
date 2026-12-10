@@ -15,9 +15,11 @@
     "rewriteRelativeImportExtensions": true,
     "declaration": true,
     "sourceMap": true,
+    "jsx": "react-jsx",
+    "jsxImportSource": "@opentui/solid",
     "noEmit": true,
     "outDir": "dist",
     "types": ["node"]
   },
-  "include": ["src/**/*.ts", "test/**/*.ts"]
+  "include": ["src/**/*.ts", "src/**/*.tsx", "test/**/*.ts"]
 }

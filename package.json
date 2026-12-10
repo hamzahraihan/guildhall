@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/adapter/plugin.ts"
+    ".": "./src/adapter/plugin.ts",
+    "./tui": "./src/adapter/tui.tsx"
   },
   "description": "OpenCode v2 plugin that plans work as a dependency graph, runs nodes through background subagents, verifies deterministically and keeps an append-only ledger.",
   "scripts": {
@@ -18,10 +19,13 @@
     "sim": "node src/sim/cli.ts"
   },
   "devDependencies": {
+    "@opentui/core": "^0.9.17",
+    "@opentui/solid": "^0.9.17",
     "@types/node": "^24.0.0",
     "gpt-tokenizer": "^4.1.2",
     "knip": "^6.53.0",
     "oxlint": "^1.97.0",
+    "solid-js": "1",
     "typescript": "^5.7.0",
     "vitest": "^3.0.0"
   },
