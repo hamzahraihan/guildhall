@@ -29,7 +29,7 @@ import { fingerprintNode } from '../core/fingerprint.ts';
 import { dispatch, next, reportReceived, verify } from '../core/graph.ts';
 import { Lease, LedgerStore, LEASE_STALE_MS } from '../core/ledger/store.ts';
 import { parsePlanFile, type PlanLimits } from '../core/plan.ts';
-import { doneOutputPath, nullSandbox } from '../core/ports.ts';
+import { doneOutputPath, nullSandbox, type Sandbox } from '../core/ports.ts';
 import { QUEST_CAP } from '../core/quest.ts';
 import { redactText, redactValue } from '../core/redact.ts';
 import { capNote } from '../core/notes.ts';
@@ -75,6 +75,17 @@ export interface GuildToolDeps {
   now?: () => number;
   /** Sandbox capability flag from the ports (section 15). */
   sandboxed?: boolean;
+  /**
+   * Confined done-command runner (issue #13). When set, done commands go
+   * through this Sandbox instead of the null sandbox; `sandboxed` should
+   * reflect its capability flags. Absent means the null sandbox.
+   */
+  sandbox?: Sandbox;
+  /**
+   * Display name for the active sandbox in the execution header
+   * (`sandbox=<name>`); the injected provider's name (e.g. `agentbox`).
+   */
+  sandboxName?: string;
   /** Quest runs refuse non-allowlisted done commands outright; a function checks per session. */
   quest?: boolean | ((sessionID: string | undefined) => boolean);
   doneAllowlist?: readonly string[];
@@ -662,6 +673,15 @@ function reportTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
             evidencePath: doneRun.evidence.outputPath,
           });
         }
+        if (doneRun.denied) {
+          // Denials are logged like every other gate fact: the command and
+          // the sandbox's own line naming what was refused (issue #13).
+          const detail = redactText(doneRun.denied.slice(0, 300), deps.env ?? process.env);
+          store.append('note_added', {
+            nodeId,
+            text: `sandbox denied done command \`${spec.done ?? ''}\`: ${detail}`,
+          });
+        }
         const verdict = judgeReport({
           spec: record.spec,
           claim: { status, summary },
@@ -805,6 +825,8 @@ export async function stopRun(
 interface DoneRun {
   evidence?: DoneEvidence;
   notRunReason?: string;
+  /** Confinement denial reported by the sandbox, if any (issue #13). */
+  denied?: string;
 }
 
 /** Execute the node's done command when policy allows it. No ledger writes. */
@@ -830,17 +852,24 @@ async function executeDone(
   }
   const outputPath = doneOutputPath(deps.runDir, spec.id);
   mkdirSync(dirname(outputPath), { recursive: true });
-  const exitCode = deps.runCommand
-    ? await deps.runCommand(command, outputPath)
-    : (
-        await nullSandbox(deps.shell ? { shell: deps.shell } : {}).run(command, {
-          cwd,
-          outputPath,
-          timeoutMs: DONE_TIMEOUT_MS,
-          env: scrubEnv(deps.env ?? process.env),
-        })
-      ).exitCode;
-  return { evidence: { command, exitCode, outputPath } };
+  const runOptions = {
+    cwd,
+    outputPath,
+    timeoutMs: DONE_TIMEOUT_MS,
+    env: scrubEnv(deps.env ?? process.env),
+  };
+  if (deps.runCommand) {
+    const exitCode = await deps.runCommand(command, outputPath);
+    return { evidence: { command, exitCode, outputPath } };
+  }
+  // The injected Sandbox port confines the done command when a provider
+  // was detected (issue #13); otherwise the null sandbox runs it in place.
+  const sandbox = deps.sandbox ?? nullSandbox(deps.shell ? { shell: deps.shell } : {});
+  const result = await sandbox.run(command, runOptions);
+  return {
+    evidence: { command, exitCode: result.exitCode, outputPath },
+    ...(result.denied ? { denied: result.denied } : {}),
+  };
 }
 
 interface VerdictInfo {
@@ -1198,7 +1227,9 @@ function finishIfSettled(deps: GuildToolDeps, state: ToolsState, store: LedgerSt
 
 function formatStatus(deps: GuildToolDeps, run: RunState): string {
   const integ = deps.guildhallConfig?.integrations;
-  const sandbox = deps.sandboxed ? (integ?.sandbox ?? 'sandbox') : 'none';
+  const sandbox = deps.sandboxed
+    ? (deps.sandboxName ?? (integ?.sandbox !== 'auto' ? integ?.sandbox : undefined) ?? 'sandbox')
+    : 'none';
   const workspace = deps.isolated ? 'isolated' : 'shared';
   const degraded = !deps.sandboxed || !deps.isolated;
   const lines: string[] = [

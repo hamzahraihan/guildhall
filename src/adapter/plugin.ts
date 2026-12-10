@@ -30,6 +30,7 @@ import {
 import { QuestSessions, installQuestCommand, installQuestHook } from './quest.ts';
 import { createInjector } from './inject.ts';
 import { createGitWorkspace, hasHead, isGitRepository } from './workspace.ts';
+import { createAgentboxSandbox, detectAgentbox, type AgentboxDetection } from './sandbox.ts';
 import {
   applyCreatePolicy,
   captureShellToolResult,
@@ -112,10 +113,10 @@ export default Plugin.define({
     const options = context.options as GuildhallOptions;
     const workspaceRoot = context.location.directory;
     // guildhall.jsonc (project > global > defaults); plugin options below
-    // override the same-named values. Integration toggles are resolved into
-    // the config now; the providers that read them land in issues #12/#13,
-    // so until then the capability flags stay option-driven and the null
-    // ports record their degradations.
+    // override the same-named values. The integration toggles resolve the
+    // optional providers: the git-worktree workspace (issue #12) and the
+    // agentbox sandbox (issue #13) below. When a provider is absent the
+    // null ports run and record their degradations, exactly as in M4.
     const { config, warnings } = loadGuildhallConfig({ workspaceRoot });
     for (const warning of warnings) console.warn(`[guildhall] ${warning}`);
     const runId = options.runId ?? 'current';
@@ -147,13 +148,32 @@ export default Plugin.define({
       options.isolated !== false &&
       isGitRepository(workspaceRoot) &&
       hasHead(workspaceRoot);
+    // Agentbox sandbox (issue #13): detected at startup like the worktree
+    // provider; the capability flags come from the detection, never from
+    // the option alone. An explicit `sandboxed: false` (config 'off' or
+    // plugin option) skips detection entirely — the null sandbox then runs
+    // and the run records `degradation(no_sandbox)` as before.
+    let agentbox: AgentboxDetection | undefined;
+    if (config.integrations.sandbox === 'off' || options.sandboxed === false) {
+      agentbox = undefined;
+    } else if (config.integrations.sandbox !== 'auto' && config.integrations.sandbox !== 'agentbox') {
+      console.warn(
+        `[guildhall] unknown sandbox provider "${config.integrations.sandbox}"; using the null sandbox`,
+      );
+    } else {
+      agentbox = await detectAgentbox();
+    }
+    const agentboxSandbox =
+      agentbox?.confinesFs ? createAgentboxSandbox({ detection: agentbox }) : undefined;
+    const sandboxedFlag = options.sandboxed ?? (agentboxSandbox?.confinesFs ?? false);
     let toolsStateRef: ReturnType<typeof createToolsState> | undefined;
     const toolDeps: GuildToolDeps = {
       workspaceRoot,
       runId,
       runDir: join(runsDir, runId),
       planPath,
-      sandboxed: options.sandboxed ?? false,
+      sandboxed: sandboxedFlag,
+      ...(agentboxSandbox ? { sandbox: agentboxSandbox, sandboxName: 'agentbox' } : {}),
       quest: (sessionID) => (options.quest ?? false) || questSessions.isQuest(sessionID),
       // Stall nudges ride the host session prompt (steer delivery) through
       // the injection gate in skip mode; the ledger `nudge_sent` event
