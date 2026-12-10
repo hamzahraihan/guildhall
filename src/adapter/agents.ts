@@ -76,6 +76,9 @@ export const GUILD_AGENTS: Readonly<Record<string, GuildAgentConfig>> = {
       'else is refused before it runs, so inspect files with read tools instead of probing with',
       'shell commands. Oversized tool outputs are truncated in your session with a pointer;',
       'the full text is saved under your node\'s artifacts - read that file if you need the tail.',
+      'When your brief names a worktree root, work only inside it: use absolute paths under',
+      'that root for every edit and shell command, and never run git yourself - the plugin',
+      'commits your work onto your node branch when you report.',
       'Never spawn subagents.',
     ].join(' '),
     permissions: [

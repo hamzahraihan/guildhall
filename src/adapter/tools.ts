@@ -37,6 +37,7 @@ import { judgeReport, type DoneEvidence, type ReportVerdict } from '../core/repo
 import { MAX_STALL_NUDGES, nodeActivity, stallActions } from '../core/stall.ts';
 import { chainExhausted, providerFailureCounts } from '../core/tiers.ts';
 import { isTerminal, type NodeRecord, type NodeSpec, type Plan, type RunState } from '../core/types.ts';
+import { mergeBranchOrder, type GitWorkspace } from './workspace.ts';
 
 /** Minimal context a tool needs; the host passes a superset. */
 export interface GuildToolContext {
@@ -95,6 +96,17 @@ export interface GuildToolDeps {
   /** True when the workspace gives each node an isolated tree. */
   isolated?: boolean;
   /**
+   * Builds the git-worktree provider for one run (issue #12). The plugin
+   * supplies this when the config resolves the workspace to `auto` inside a
+   * git repo; absent means the shared tree (write-set scheduling).
+   */
+  workspaceFor?: (runId: string) => GitWorkspace | undefined;
+  /**
+   * Worktree root bound to a worker session (issue #12), so the shell
+   * policy gate can steer attributed shell calls into the node's tree.
+   */
+  nodeRootForSession?: (sessionID: string) => string | undefined;
+  /**
    * Owner id written to the run lease (`lock.json`, issue #9). Defaults to a
    * per-toolset `writer-<pid>-<rand>`; tests pin it to simulate two writers.
    */
@@ -150,6 +162,12 @@ export interface ToolsState {
   leases: Map<string, Lease>;
   /** This toolset's lease owner id. */
   leaseOwner: string;
+  /** Git-worktree providers by run directory (issue #12). */
+  workspaces: Map<string, GitWorkspace>;
+  /** Acquired node roots by `<runDir>:<nodeId>` (issue #12). */
+  nodeRoots: Map<string, string>;
+  /** Result branch name by run directory, once an integrate merge ran. */
+  resultBranches: Map<string, string>;
 }
 
 const GRAPH_INPUT = {
@@ -210,6 +228,9 @@ export function createToolsState(deps: GuildToolDeps): ToolsState {
     serialize: deps.serialize ?? createSerializer(),
     baselines: new Map(),
     leases: new Map(),
+    workspaces: new Map(),
+    nodeRoots: new Map(),
+    resultBranches: new Map(),
     leaseOwner: deps.leaseOwner ?? defaultLeaseOwner(deps),
     changedNow: async () => {
       const raw = deps.changedPaths ? await deps.changedPaths() : gitChangedPaths(deps.workspaceRoot);
@@ -301,7 +322,7 @@ function graphTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
           const nodeId = input.nodeId;
           if (typeof nodeId !== 'string') throw new Error('action "brief" requires nodeId');
           const planName = typeof input.plan === 'string' ? input.plan : undefined;
-          return { output: await briefFor(deps, state, plan, run, nodeId, planName) };
+          return { output: await briefFor(deps, state, plan, run, store, nodeId, planName) };
         }
         if (action === 'review') {
           if (run.stopped) throw stoppedError(deps);
@@ -389,11 +410,60 @@ function applyTransitions(records: Record<string, NodeRecord>, result: ReturnTyp
   for (const id of result.skipped) records[id]!.state.state = 'skipped';
 }
 
+/** The git-worktree provider for this run (issue #12), created lazily and cached. */
+function workspaceForRun(deps: GuildToolDeps, state: ToolsState): GitWorkspace | undefined {
+  const cached = state.workspaces.get(deps.runDir);
+  if (cached) return cached;
+  const provider = deps.workspaceFor?.(deps.runId);
+  if (provider) state.workspaces.set(deps.runDir, provider);
+  return provider;
+}
+
+/** Changed paths inside one root (a worktree when isolated, else the shared tree). */
+async function changedInRoot(deps: GuildToolDeps, root: string): Promise<string[]> {
+  const raw = deps.changedPaths ? await deps.changedPaths() : gitChangedPaths(root);
+  return raw.filter((path) => !path.startsWith('.guild/'));
+}
+
+/**
+ * The root a node works in (issue #12): its own worktree when the workspace
+ * is isolated (constructs and integrates), the shared tree otherwise.
+ * Scouts are read-only and always read the shared tree.
+ */
+async function nodeRootFor(
+  deps: GuildToolDeps,
+  state: ToolsState,
+  spec: NodeSpec,
+): Promise<{ root: string; provider?: GitWorkspace }> {
+  const provider = workspaceForRun(deps, state);
+  if (!provider || spec.role === 'scout') return { root: deps.workspaceRoot };
+  const key = `${deps.runDir}:${spec.id}`;
+  const cached = state.nodeRoots.get(key);
+  if (cached) return { root: cached, provider };
+  const handle =
+    spec.role === 'integrate' ? await provider.acquireResult() : await provider.acquire(spec.id);
+  state.nodeRoots.set(key, handle.root);
+  if (spec.role === 'integrate') state.resultBranches.set(deps.runDir, provider.resultBranch());
+  return { root: handle.root, provider };
+}
+
+/** Remove this run's worktrees (branches stay) and forget their roots. */
+function releaseRunWorktrees(deps: GuildToolDeps, state: ToolsState): void {
+  const provider = state.workspaces.get(deps.runDir);
+  if (provider) {
+    provider.releaseAll().catch(() => undefined);
+  }
+  for (const key of [...state.nodeRoots.keys()]) {
+    if (key.startsWith(`${deps.runDir}:`)) state.nodeRoots.delete(key);
+  }
+}
+
 async function briefFor(
   deps: GuildToolDeps,
   state: ToolsState,
   plan: Plan,
   run: RunState,
+  store: LedgerStore,
   nodeId: string,
   planName?: string,
 ): Promise<string> {
@@ -405,10 +475,35 @@ async function briefFor(
   if (run.nodes[nodeId]?.state.state === 'verifying') {
     return reviewBriefFor(deps, state, spec, planName);
   }
+  const provider = workspaceForRun(deps, state);
+  // Integrate (issue #12): merge the dependencies' branches plugin-side, in
+  // topological order, before the worker is briefed. A conflict fails the
+  // node with the conflicting paths; normal attempt rules then apply.
+  if (provider && spec.role === 'integrate') {
+    await provider.acquireResult();
+    state.resultBranches.set(deps.runDir, provider.resultBranch());
+    const byId = new Map(plan.nodes.map((node) => [node.id, node]));
+    const branches = mergeBranchOrder(plan, nodeId).map((id) =>
+      byId.get(id)?.role === 'integrate' ? provider.resultBranch() : provider.branchFor(id),
+    );
+    const { conflicts } = provider.mergeIntoResult(branches);
+    if (conflicts.length > 0) {
+      const text = `integrate conflict merging ${branches.join(', ')}: ${conflicts.join(', ')}`;
+      store.append('note_added', { nodeId, text });
+      store.append('node_failed', { id: nodeId, reason: 'failed' });
+      const record = run.nodes[nodeId];
+      if (record) {
+        record.state.state = 'failed';
+        record.state.reason = 'failed';
+      }
+      return `node ${nodeId}: ${text} - node marked failed; nothing was merged into ${provider.resultBranch()}`;
+    }
+  }
+  const { root } = await nodeRootFor(deps, state, spec);
   // Tamper baseline: snapshot the changed paths as the brief is handed out,
   // i.e. when the worker starts. Re-briefing (a retry) re-baselines.
   const baselineKey = `${deps.runDir}:${nodeId}`;
-  state.baselines.set(baselineKey, new Set(await state.changedNow()));
+  state.baselines.set(baselineKey, new Set(await changedInRoot(deps, root)));
   const notes: BriefNote[] = [];
   for (const dep of spec.dependsOn) {
     const reportPath = join(deps.runDir, 'nodes', dep, 'report.md');
@@ -416,13 +511,19 @@ async function briefFor(
       notes.push({ source: `${dep}/report.md`, kind: 'report', text: readFileSync(reportPath, 'utf8') });
     }
   }
-  const brief = composeBrief({ node: spec, workspaceRoot: deps.workspaceRoot, runDir: deps.runDir, notes });
+  const brief = composeBrief({ node: spec, workspaceRoot: root, runDir: deps.runDir, notes });
   const briefPath = join(deps.runDir, 'nodes', nodeId, 'brief.md');
   mkdirSync(dirname(briefPath), { recursive: true });
   writeFileSync(briefPath, brief, 'utf8');
   // A named-plan run: the worker's report must target the same run.
   const planLine = planName ? `\nWhen you report, pass plan: "${planName}" to guild_report.` : '';
-  return `${brief}${planLine}\n\n(saved to ${briefPath})`;
+  const worktreeLine =
+    provider && spec.role === 'integrate'
+      ? `\n\n## Integrated result\nYour dependencies' branches were merged into ${root} on branch ${provider.resultBranch()} (topological order). Verify the combined result there; edit only under that root.`
+      : provider && spec.role === 'construct'
+        ? `\n\n## Worktree\nYou work in ${root} on branch ${provider.branchFor(spec.id)}. Edit only files under that root (absolute paths). Your changes are committed to the branch for you when you report; do not run git commands.`
+        : '';
+  return `${brief}${worktreeLine}${planLine}\n\n(saved to ${briefPath})`;
 }
 
 /**
@@ -444,7 +545,8 @@ async function reviewBriefFor(
   };
   const block = (source: string, text: string): string =>
     text ? `<data source="${source}" kind="report">\n${DATA_BLOCK_WARNING}\n${capNote(text, 300)}\n</data>` : '(none)';
-  const changed = await state.changedNow();
+  const root = state.nodeRoots.get(`${deps.runDir}:${spec.id}`) ?? deps.workspaceRoot;
+  const changed = await changedInRoot(deps, root);
   const doneLine = spec.done
     ? `Done command: \`${spec.done}\` - evidence in ${join(nodeDir, 'done.log')}`
     : 'Done command: none (this node had no done command)';
@@ -453,7 +555,7 @@ async function reviewBriefFor(
     `# Review ${spec.id} (reviewer, deep tier)`,
     '',
     `Independent review of node ${spec.id} (${spec.role}, ${spec.tier} tier, risk: ${spec.risk}). The worker's report passed the deterministic gates; your verdict decides whether the node is done.`,
-    `Workspace: ${deps.workspaceRoot}`,
+    `Workspace: ${root}`,
     `Node directory: ${nodeDir}`,
     '',
     '## Original brief',
@@ -528,10 +630,12 @@ function reportTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
       const { spec, quest: runQuest } = phaseA;
 
       // The done command runs unlocked so parallel reports overlap their
-      // gates; only ledger writes serialize.
-      const doneRun = await executeDone(deps, spec, ctx.sessionID, runQuest);
-      const changedAll = await state.changedNow();
+      // gates; only ledger writes serialize. It runs in the node's own
+      // worktree when isolated (issue #12), else the shared tree.
       const baselineKey = `${deps.runDir}:${nodeId}`;
+      const nodeRoot = state.nodeRoots.get(baselineKey) ?? deps.workspaceRoot;
+      const doneRun = await executeDone(deps, spec, ctx.sessionID, runQuest, nodeRoot);
+      const changedAll = await changedInRoot(deps, nodeRoot);
       const baseline = state.baselines.get(baselineKey);
       const changed = baseline ? changedAll.filter((path) => !baseline.has(path)) : changedAll;
 
@@ -581,6 +685,12 @@ function reportTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
           isolated: deps.isolated ?? false,
           sandboxed: deps.sandboxed ?? false,
         });
+        // A directly-done verdict lands the worker's changes on its branch
+        // now, so a later integrate merge can see them (issue #12). Review-
+        // flagged nodes commit at approval instead (recordReview).
+        if (verdict.kind === 'done' && !verdict.needsReview) {
+          workspaceForRun(deps, state)?.commitNodeWorktree(nodeId);
+        }
         const verdictOutput = recordVerdict(store, run, record.spec, nodeId, verdict, {
           changed,
           ...(doneRun.evidence ? { done: doneRun.evidence } : {}),
@@ -703,6 +813,7 @@ async function executeDone(
   spec: NodeSpec,
   sessionID: string | undefined,
   questRun = false,
+  cwd: string = deps.workspaceRoot,
 ): Promise<DoneRun> {
   const command = spec.done;
   if (!command) return {};
@@ -723,7 +834,7 @@ async function executeDone(
     ? await deps.runCommand(command, outputPath)
     : (
         await nullSandbox(deps.shell ? { shell: deps.shell } : {}).run(command, {
-          cwd: deps.workspaceRoot,
+          cwd,
           outputPath,
           timeoutMs: DONE_TIMEOUT_MS,
           env: scrubEnv(deps.env ?? process.env),
@@ -809,6 +920,9 @@ function recordReview(
   const who = agent ?? reviewAgentName(deps);
   const reasonText = summary ? `: ${summary}` : '';
   if (verdict === 'approve') {
+    // Approved work lands on the node branch before node_done flips
+    // (issue #12): uncommitted worktree edits would be lost on release.
+    workspaceForRun(deps, state)?.commitNodeWorktree(nodeId);
     store.append('note_added', { nodeId, text: `review approved by ${who}${reasonText}` });
     verify(run.nodes, nodeId, { ok: true });
     store.append('node_done', { id: nodeId });
@@ -1050,13 +1164,20 @@ function finishIfSettled(deps: GuildToolDeps, state: ToolsState, store: LedgerSt
   const ids = Object.keys(run.nodes);
   if (ids.length === 0) return;
   if (!ids.every((id) => isTerminal(run.nodes[id]!.state.state))) return;
-  store.append('run_finished', {});
+  const resultBranch = state.resultBranches.get(deps.runDir);
+  if (resultBranch) run.resultBranch = resultBranch;
+  store.append('run_finished', resultBranch ? { resultBranch } : {});
   run.finished = true;
   // The run is settled: give the lease back so a new writer can open it at
   // once instead of waiting out the stale window (issue #9). Release is
   // owner-checked, so a failed takeover never deletes another writer's lock.
   leaseFor(state, deps).release();
   state.leases.delete(deps.runDir);
+  // Worktrees are released once the run settles; branches stay until the
+  // user merges or deletes them (issue #12). Branch names are read before
+  // release for the summary below.
+  const providerBranches = workspaceForRun(deps, state)?.branchNames() ?? [];
+  releaseRunWorktrees(deps, state);
   const summary = {
     runId: run.runId,
     finishedAt: new Date(deps.now?.() ?? Date.now()).toISOString(),
@@ -1070,6 +1191,7 @@ function finishIfSettled(deps: GuildToolDeps, state: ToolsState, store: LedgerSt
     tokens: run.usage.tokens,
     degradations: [...run.degradations],
     resultBranch: run.resultBranch ?? null,
+    branches: providerBranches,
   };
   writeFileSync(join(deps.runDir, 'summary.json'), `${JSON.stringify(summary, null, 2)}\n`, 'utf8');
 }
@@ -1082,6 +1204,7 @@ function formatStatus(deps: GuildToolDeps, run: RunState): string {
   const lines: string[] = [
     `run ${run.runId}${run.finished ? ' (finished)' : ''}${run.stopped ? ' (stopped)' : ''}`,
     `execution: sandbox=${sandbox} workspace=${workspace}${degraded ? ' (degraded)' : ''}`,
+    ...(run.resultBranch ? [`result: ${run.resultBranch}`] : []),
     '',
   ];
   for (const id of Object.keys(run.nodes).sort()) {

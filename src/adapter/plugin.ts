@@ -29,6 +29,7 @@ import {
 } from './tools.ts';
 import { QuestSessions, installQuestCommand, installQuestHook } from './quest.ts';
 import { createInjector } from './inject.ts';
+import { createGitWorkspace, hasHead, isGitRepository } from './workspace.ts';
 import {
   applyCreatePolicy,
   captureShellToolResult,
@@ -138,6 +139,15 @@ export default Plugin.define({
     // (command templates, stall nudges) goes through this one gate.
     const gate = new InjectionGate();
     const injector = createInjector(gate, (input) => context.session.prompt(input));
+    // Worktree workspace (issue #12): inside a git repo each write node
+    // gets its own worktree unless the config or plugin options say
+    // otherwise; non-git workspaces keep shared-tree scheduling.
+    const gitWorkspace =
+      config.integrations.workspace !== 'off' &&
+      options.isolated !== false &&
+      isGitRepository(workspaceRoot) &&
+      hasHead(workspaceRoot);
+    let toolsStateRef: ReturnType<typeof createToolsState> | undefined;
     const toolDeps: GuildToolDeps = {
       workspaceRoot,
       runId,
@@ -151,7 +161,7 @@ export default Plugin.define({
       nudgeSession: async (sessionID, text) => {
         await injector(sessionID, text, 'steer', 'skip');
       },
-      isolated: options.isolated ?? false,
+      isolated: options.isolated ?? gitWorkspace,
       env: process.env,
       doneAllowlist: config.doneAllowlist,
       caps: config.caps,
@@ -168,9 +178,22 @@ export default Plugin.define({
       },
       liveSession: (sessionID) => tracker.resolve(sessionID) !== undefined,
       childSessions: () => tracker.boundSessions(),
+      ...(gitWorkspace
+        ? { workspaceFor: (id: string) => createGitWorkspace({ root: workspaceRoot, runId: id }) }
+        : {}),
+      // Shell calls from a node worker run in its worktree (issue #12);
+      // resolved lazily through the tracker/ledger like other bindings.
+      nodeRootForSession: (sessionID) => {
+        if (!toolsStateRef) return undefined;
+        const found = findSessionNode(toolDeps, tracker, sessionID);
+        if (!found) return undefined;
+        const runDeps = resolveRunDeps(toolDeps, found.planName ? { plan: found.planName } : {});
+        return toolsStateRef.nodeRoots.get(`${runDeps.runDir}:${found.nodeId}`);
+      },
       ...(config.shell ? { shell: config.shell } : {}),
     };
     const toolsState = createToolsState(toolDeps);
+    toolsStateRef = toolsState;
     const tools = createGuildTools(toolDeps, toolsState);
     context.tool.transform((editor) => {
       for (const tool of tools) {

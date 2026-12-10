@@ -104,6 +104,10 @@ export async function gateShellToolCall(
       throw new Error(`Guildhall done policy refused this shell command (${decision.reason}): ${command}`);
     }
     record.timeout = DONE_TIMEOUT_MS;
+    // Isolated workspaces (issue #12): run the node's shell calls in its
+    // worktree so edits land on the node branch, not the shared tree.
+    const nodeRoot = baseDeps.nodeRootForSession?.(sessionID);
+    if (nodeRoot) record.workdir = nodeRoot;
     if ('env' in record && typeof record.env === 'object' && record.env !== null) {
       scrubEnvInPlace(record.env as Record<string, string | undefined>);
     }
