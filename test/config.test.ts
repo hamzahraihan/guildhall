@@ -272,7 +272,7 @@ describe('plugin wiring', () => {
     mkdirSync(join(root, '.opencode'), { recursive: true });
     writeFileSync(
       join(root, '.opencode', 'guildhall.jsonc'),
-      '{ "cue": "gq", "caps": { "maxNodes": 1 }, "paths": { "plansDir": "plans" } }',
+      '{ "cue": "gq", "caps": { "maxNodes": 1 }, "paths": { "plansDir": "plans" }, "integrations": { "sandbox": "off" } }',
       'utf8',
     );
     mkdirSync(join(root, 'plans'), { recursive: true });

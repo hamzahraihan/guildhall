@@ -2,7 +2,7 @@
  * Command template tests (issue #5): /plan and /execute prompt building,
  * argument parsing, and registration through a mock plugin context.
  */
-import { mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -96,6 +96,8 @@ interface CapturedCommand {
 describe('command registration through the plugin', () => {
   async function setup() {
     const root = mkdtempSync(join(tmpdir(), 'guildhall-commands-'));
+    mkdirSync(join(root, '.opencode'), { recursive: true });
+    writeFileSync(join(root, '.opencode', 'guildhall.jsonc'), '{ "integrations": { "sandbox": "off" } }', 'utf8');
     const commands: CapturedCommand[] = [];
     const prompts: Array<{ sessionID: string; text: string; delivery?: string }> = [];
     const context = {
