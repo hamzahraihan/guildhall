@@ -296,7 +296,7 @@ describe('plugin wiring', () => {
     );
 
     const added: Array<{ name: string; execute: (input: Record<string, unknown>, ctx: never) => Promise<unknown> }> = [];
-    let promptHook: ((input: { sessionID: string; prompt: { text: string } }) => void) | undefined;
+    const promptHooks: Array<(input: { sessionID: string; prompt: { text: string } }) => void> = [];
     const context = {
       app: { version: '2.4.3' },
       options: {},
@@ -305,7 +305,7 @@ describe('plugin wiring', () => {
       command: { transform: () => ({ dispose() {} }) },
       session: {
         hook: (_name: string, callback: (input: { sessionID: string; prompt: { text: string } }) => void) => {
-          promptHook = callback;
+          promptHooks.push(callback);
           return { dispose() {} };
         },
       },
@@ -320,13 +320,15 @@ describe('plugin wiring', () => {
     await plugin.setup(context as never);
 
     // Cue: only the configured word triggers the quest rewrite.
-    expect(promptHook).toBeDefined();
-    const hook = promptHook!;
+    expect(promptHooks.length).toBeGreaterThan(0);
+    const runPromptHooks = (input: { sessionID: string; prompt: { text: string } }) => {
+      for (const hook of promptHooks) hook(input);
+    };
     const questInput = { sessionID: 's1', prompt: { text: 'gq fix the parser' } };
-    hook(questInput);
+    runPromptHooks(questInput);
     expect(questInput.prompt.text).toContain('Quest (cue "gq")');
     const plainInput = { sessionID: 's2', prompt: { text: 'quest fix the parser' } };
-    hook(plainInput);
+    runPromptHooks(plainInput);
     expect(plainInput.prompt.text).toBe('quest fix the parser');
 
     // Caps + paths: the two-node plan under plans/ exceeds the configured cap.

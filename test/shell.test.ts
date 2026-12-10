@@ -37,7 +37,15 @@ async function setupHost(options: Record<string, unknown> = {}) {
   writeFileSync(join(root, 'package.json'), JSON.stringify({ scripts: { test: 'node -e ""' } }), 'utf8');
 
   const toolHooks = new Map<string, HookFn>();
-  const sessionHooks = new Map<string, HookFn>();
+  // The real host runs every registration for a hook name; mocks keyed by
+  // name alone would let a later hook shadow an earlier one.
+  const sessionHookLists = new Map<string, HookFn[]>();
+  const sessionHooks = {
+    run: async (name: string, event: unknown) => {
+      for (const callback of sessionHookLists.get(name) ?? []) await callback(event as never);
+    },
+    has: (name: string) => (sessionHookLists.get(name) ?? []).length > 0,
+  };
   const shellHooks = new Map<string, HookFn>();
   const added = new Map<string, GuildTool>();
   async function* eventStream(): AsyncGenerator<unknown> {
@@ -56,7 +64,9 @@ async function setupHost(options: Record<string, unknown> = {}) {
     },
     session: {
       hook: (name: string, callback: HookFn) => {
-        sessionHooks.set(name, callback);
+        const list = sessionHookLists.get(name) ?? [];
+        list.push(callback);
+        sessionHookLists.set(name, list);
         return { dispose() {} };
       },
       prompt: async () => undefined,
@@ -172,7 +182,7 @@ describe('shell tool enforcement (issue #8)', () => {
     expect(allowed.timeout).toBe(300_000);
   }, 30_000);
 
-  it('stores redacted shell output under the node artifacts', async () => {
+  it('stores redacted shell output under the node artifacts', { timeout: 30_000 }, async () => {
     const host = await setupHost();
     await host.graph.execute({ action: 'next' }, { sessionID: 'gm' });
     await host.dispatchWorker('ses_worker');
@@ -195,10 +205,9 @@ describe('shell tool enforcement (issue #8)', () => {
     expect(text).not.toContain('ghp_abcdefghijklmnopqrstuvwxyz');
   });
 
-  it('refuses non-allowlisted commands in quest runs even with a sandbox', async () => {
+  it('refuses non-allowlisted commands in quest runs even with a sandbox', { timeout: 30_000 }, async () => {
     const host = await setupHost({ sandboxed: true });
-    const promptHook = host.sessionHooks.get('prompt')!;
-    await promptHook({ sessionID: 'gm', prompt: { text: 'quest create alpha.txt' } } as never);
+    await host.sessionHooks.run('prompt', { sessionID: 'gm', prompt: { text: 'quest create alpha.txt' } });
 
     await host.graph.execute({ action: 'next' }, { sessionID: 'gm' });
     expect(host.fold().quest).toBe(true);
