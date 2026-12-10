@@ -17,7 +17,7 @@ Vocabulary: [`GLOSSARY.md`](GLOSSARY.md).
 | M1 core, ledger, simulator | Done: graph engine, fingerprints, `runWhen`, caps, crash-safe ledger, CLI simulator |
 | M2 adapter, agents, tools | Done: tools and agents registered; live v2 diamond check passed (issue #1) |
 | M3 plan/execute, quest, skills | `/plan`, `/execute` and quest mode (cue or `/quest`) implemented and demoed live (issues #5, #6); run lifecycle (lease, resume, `/stop`) done (issue #9); independent review done (issue #10); launch hooks complete (issue #11) |
-| M4-M6 | Worktree workspace done (issue #12); TUI sidebar widget done (issue #15); remaining gates landed issue-by-issue |
+| M4-M6 | Worktree workspace done (issue #12); agentbox sandbox done (issue #13); TUI sidebar widget done (issue #15); remaining gates landed issue-by-issue |
 
 ## Layout
 
@@ -130,6 +130,13 @@ ledger. Refused commands never execute and the refusal is audited with a
 done runs themselves spawn a tokenized argv vector (never a concatenated
 shell string) with the environment scrubbed to an explicit allowlist.
 Sessions Guildhall cannot attribute to a node pass through untouched.
+
+When agentbox is detected at startup (native binary, or via WSL on Windows),
+done commands run inside it (`--net off`): denials detected from its stderr
+are logged to the ledger with the command. The WSL route stages a native copy
+of the worktree first because bubblewrap cannot chdir into drvfs paths, so
+gate writes in staged runs are discarded. Without agentbox, runs use the null
+sandbox and record `degradation(no_sandbox)` as before.
 
 ### Sidebar widget
 

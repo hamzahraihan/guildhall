@@ -98,6 +98,21 @@ Registration is `transform(editor, callback)` for each domain and `hook(name, ca
   Repos with no commits keep shared-tree scheduling (unborn HEAD cannot
   branch). Live diamond: parallel constructs isolated, main tree untouched,
   result branch carried both files, summary listed all branches.
+- **Agentbox sandbox (verified live, issue #13, 2026-12-10):** startup
+  detection is async (native `agentbox --version` + `doctor`, else the WSL
+  route via `wsl.exe`); capability flags come from the real binary
+  (bubblewrap/landlock ok, `--net` exposed). The binary's process exit does
+  not reliably propagate command failure — the `--json` NDJSON stream's
+  final `exited` event is the truth (missing event fails closed). Denials
+  are detected from stderr patterns (read-only file system, permission
+  denied) and logged to the ledger with the command; writes that are
+  silently contained (e.g. to a throwaway `$HOME`) leave no trace, and the
+  violations log stayed empty on 0.1.0. Bubblewrap cannot chdir into drvfs
+  (`/mnt/<drive>`) paths, so the WSL route stages a native copy under
+  `$HOME/.guildhall-stage/` and discards gate writes; only shell-safe env
+  values (no whitespace/`;`/`\`/drive-colons) are forwarded, because
+  `wsl.exe` argv re-joining otherwise corrupts the inner command (a bare
+  `/usr/bin/env` false pass, root-caused in the issue #13 demo).
 - **TUI sidebar slots (verified by import + plugin list, issue #15,
   2026-12-10):** the SDK's `SlotMap` publishes `sidebar.content` and
   `sidebar.footer` (each receiving the active `sessionID`); a plugin claims
