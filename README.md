@@ -17,7 +17,7 @@ Vocabulary: [`GLOSSARY.md`](GLOSSARY.md).
 | M1 core, ledger, simulator | Done: graph engine, fingerprints, `runWhen`, caps, crash-safe ledger, CLI simulator |
 | M2 adapter, agents, tools | Done: tools and agents registered; live v2 diamond check passed (issue #1) |
 | M3 plan/execute, quest, skills | `/plan`, `/execute` and quest mode (cue or `/quest`) implemented and demoed live (issues #5, #6); run lifecycle (lease, resume, `/stop`) done (issue #9); independent review done (issue #10); launch hooks complete (issue #11) |
-| M4-M6 | Not started |
+| M4-M6 | Worktree workspace done (issue #12); remaining gates landed issue-by-issue |
 
 ## Layout
 
@@ -158,3 +158,21 @@ the node, reject fails it (retry rules apply). A crashed reviewer follows
 the usual stall path and fails the node with `timeout`. Review-required
 reasons, verdicts, and summaries land in the ledger as notes; `status`
 marks verifying nodes `review=pending`.
+
+### Worktree workspace
+
+Inside a git repo (config `integrations.workspace` is `auto` unless set to
+`off`), each write node works in its own worktree on branch
+`guild/<runId>/<nodeId>` — parallel constructs never touch the shared tree.
+Scouts read the main tree. When a construct reports `done` (or a review
+approves), the plugin commits its worktree changes onto the node branch.
+An `integrate` node's brief triggers a deterministic plugin-side merge of
+its dependencies' branches (topological order) into `guild/<runId>/result`;
+a conflict aborts atomically, fails the node, and records the conflicting
+paths. The result is never merged into your branch automatically — merge
+`guild/<runId>/result` explicitly when ready. Worktrees are released when
+the run finishes; branches stay and are listed in the run summary and in
+`status` (`result: <branch>` line). Repos without commits, non-git
+workspaces, and `integrations.workspace: "off"` keep the shared-tree
+write-set scheduling. Node shell calls run with the worktree as their
+working directory.

@@ -86,6 +86,18 @@ Registration is `transform(editor, callback)` for each domain and `hook(name, ca
   appended by the next `prompt` hook for that session. Internal prompts
   (command templates, stall nudges) go through the plugin's own
   `InjectionGate` before `session.prompt`.
+- **Worktree workspace (verified live, issue #12, 2026-12-10):** with the
+  plugin loaded in a git repo, the host's `shell` tool accepts a `workdir`
+  the plugin sets per node from its execute.before hook, so attributed
+  worker shell calls run inside the node's own `git worktree` (branch
+  `guild/<runId>/<nodeId>`; `git worktree add` invoked plugin-side via
+  spawnSync — no host worktree API needed). Node work is committed to the
+  branch by the plugin at report/approve time; merges into
+  `guild/<runId>/result` are plugin-side `git merge` calls (the shell
+  policy refuses worker-side merges anyway), atomic per integrate brief.
+  Repos with no commits keep shared-tree scheduling (unborn HEAD cannot
+  branch). Live diamond: parallel constructs isolated, main tree untouched,
+  result branch carried both files, summary listed all branches.
 - Child sessions inherit the parent's `metadata` and permission rules unless overridden.
 - Session status, messages, diffs, context and inbox are all readable over REST, so a dead orchestrator can be reconstructed from the host as well as from the ledger.
 
