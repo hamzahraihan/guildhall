@@ -44,7 +44,8 @@ describe('formatConfigSidebarLines', () => {
     expect(lines.join('\n')).toContain('fast - · standard - · deep -');
     expect(lines.join('\n')).toContain('caps: 24 nodes · 2 attempts');
     expect(lines.join('\n')).toContain('sandbox auto · workspace auto');
-    expect(lines.join('\n')).toContain('arbiter off · cartographer off · cue quest');
+    expect(lines).toContain('arbiter off · cartographer off');
+    expect(lines).toContain('cue: quest');
   });
 
   it('renders configured tiers, caps, integrations and toggles', () => {
@@ -65,7 +66,8 @@ describe('formatConfigSidebarLines', () => {
     expect(text).toContain('deep d1');
     expect(text).toContain('caps: 8 nodes · 3 attempts · 5000 tok');
     expect(text).toContain('sandbox off · workspace auto');
-    expect(text).toContain('arbiter on · cartographer off · cue gq');
+    expect(text).toContain('arbiter on · cartographer off');
+    expect(text).toContain('cue: gq');
   });
 });
 
@@ -80,7 +82,8 @@ describe('formatRunSidebarLines', () => {
         },
       }),
     );
-    expect(lines[0]).toBe('run current active · 1/3 done · 1 working');
+    expect(lines[0]).toBe('run current active');
+    expect(lines[1]).toBe('1/3 done · 1 working');
   });
 
   it('renders finished with degradations and result branch', () => {
@@ -95,7 +98,8 @@ describe('formatRunSidebarLines', () => {
       }),
     );
     expect(lines).toEqual([
-      'run current finished · 1/1 done',
+      'run current finished',
+      '1/1 done',
       'degraded: no_sandbox',
       'result: guild/current/result',
     ]);
@@ -103,7 +107,8 @@ describe('formatRunSidebarLines', () => {
 
   it('renders a stopped run', () => {
     const lines = formatRunSidebarLines(runState({ stopped: true }));
-    expect(lines[0]).toBe('run current stopped · 0/0 done');
+    expect(lines[0]).toBe('run current stopped');
+    expect(lines[1]).toBe('0/0 done');
   });
 });
 
@@ -118,7 +123,7 @@ describe('collectSidebarLines', () => {
     const root = tempWorkspace();
     const lines = collectSidebarLines({ workspaceRoot: root, homeDir: join(root, 'home') });
     expect(lines[0]).toBe('Guildhall');
-    expect(lines.join('\n')).toContain('cue quest');
+    expect(lines.join('\n')).toContain('cue: quest');
     expect(lines).toContain('no active run');
   });
 
@@ -130,7 +135,7 @@ describe('collectSidebarLines', () => {
       JSON.stringify({ cue: 'gq', caps: { maxNodes: 8 } }),
     );
     const lines = collectSidebarLines({ workspaceRoot: root, homeDir: join(root, 'home') });
-    expect(lines.join('\n')).toContain('cue gq');
+    expect(lines.join('\n')).toContain('cue: gq');
     expect(lines.join('\n')).toContain('8 nodes');
   });
 
@@ -152,7 +157,8 @@ describe('collectSidebarLines', () => {
     store.append('node_ready', { id: 'a' });
     store.append('node_dispatched', { id: 'a', sessionID: 'ses_1', attempt: 1 });
     const lines = collectSidebarLines({ workspaceRoot: root, homeDir: join(root, 'home') });
-    expect(lines.join('\n')).toContain('run current active · 0/1 done · 1 working');
+    expect(lines).toContain('run current active');
+    expect(lines).toContain('0/1 done · 1 working');
   });
 });
 

@@ -33,7 +33,8 @@ export function formatConfigSidebarLines(config: GuildhallConfig): string[] {
     `tiers: ${TIER_ORDER.map((tier) => tierBit(config, tier)).join(' · ')}`,
     capsLine,
     `sandbox ${config.integrations.sandbox} · workspace ${config.integrations.workspace}`,
-    `arbiter ${onOff(config.agents.arbiter)} · cartographer ${onOff(config.agents.cartographer)} · cue ${config.cue}`,
+    `arbiter ${onOff(config.agents.arbiter)} · cartographer ${onOff(config.agents.cartographer)}`,
+    `cue: ${config.cue}`,
   ];
 }
 
@@ -51,7 +52,7 @@ export function formatRunSidebarLines(run: RunState): string[] {
       ? `run ${run.runId} stopped`
       : `run ${run.runId} active`;
   const progress = `${done}/${total} done` + (running > 0 ? ` · ${running} working` : '');
-  const lines = [`${head} · ${progress}`];
+  const lines = [head, progress];
   if (run.degradations.length > 0) {
     lines.push(`degraded: ${run.degradations.join(', ')}`);
   }
