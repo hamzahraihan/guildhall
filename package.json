@@ -1,14 +1,25 @@
 {
   "name": "opencode-guildhall",
-  "version": "0.0.0",
-  "private": true,
+  "version": "1.0.0",
   "type": "module",
+  "main": "./dist/adapter/plugin.js",
+  "types": "./dist/adapter/plugin.d.ts",
   "exports": {
-    ".": "./src/adapter/plugin.ts",
+    ".": {
+      "types": "./dist/adapter/plugin.d.ts",
+      "import": "./dist/adapter/plugin.js"
+    },
     "./tui": {
-      "import": "./src/adapter/tui.tsx"
+      "types": "./dist/adapter/tui.d.ts",
+      "import": "./dist/adapter/tui.js"
     }
   },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "license": "MIT",
   "description": "OpenCode v2 plugin that plans work as a dependency graph, runs nodes through background subagents, verifies deterministically and keeps an append-only ledger.",
   "scripts": {
     "test": "vitest run --maxWorkers=2",
@@ -18,24 +29,25 @@
     "knip": "knip",
     "check": "bun run typecheck && bun run lint && bun run knip && bun run test",
     "build": "tsc -p tsconfig.build.json",
+    "prepack": "bun run build",
     "sim": "node src/sim/cli.ts",
     "eval-check": "node eval/flaky-check.mjs"
   },
   "devDependencies": {
-    "@opentui/core": "^0.9.17",
-    "@opentui/solid": "^0.9.17",
     "@types/node": "^24.0.0",
     "gpt-tokenizer": "^4.1.2",
     "knip": "^6.53.0",
     "oxlint": "^1.97.0",
-    "solid-js": "1",
     "typescript": "^5.7.0",
     "vitest": "^3.0.0"
   },
   "dependencies": {
     "@opencode/plugin": "^2.0.12",
+    "@opentui/core": "^0.9.17",
+    "@opentui/solid": "^0.9.17",
     "effect": "^4.2.1",
     "lru-cache": "^11.5.4",
+    "solid-js": "1",
     "yaml": "^2.7.0"
   }
 }
