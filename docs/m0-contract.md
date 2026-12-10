@@ -98,6 +98,17 @@ Registration is `transform(editor, callback)` for each domain and `hook(name, ca
   Repos with no commits keep shared-tree scheduling (unborn HEAD cannot
   branch). Live diamond: parallel constructs isolated, main tree untouched,
   result branch carried both files, summary listed all branches.
+- **TUI sidebar slots (verified by import + plugin list, issue #15,
+  2026-12-10):** the SDK's `SlotMap` publishes `sidebar.content` and
+  `sidebar.footer` (each receiving the active `sessionID`); a plugin claims
+  one via `ctx.ui.slot({ append: 'sidebar.content', render })` from a
+  separate TUI entry (`Plugin.define` from `@opencode/plugin/tui`, exposed
+  as the package's `./tui` export; oh-my-opencode-slim's preset row uses the
+  same mechanism). Guildhall's entry (`guildhall:tui`) imports cleanly under
+  Bun and the host lists the package local; the rendered block itself was
+  not captured headlessly (no interactive TUI in the demo environment), so
+  visual verification is unit/mock evidence. `@opentui/solid` needs
+  solid-js 1.x (`onMount`); solid-js 2.x breaks the import.
 - Child sessions inherit the parent's `metadata` and permission rules unless overridden.
 - Session status, messages, diffs, context and inbox are all readable over REST, so a dead orchestrator can be reconstructed from the host as well as from the ledger.
 

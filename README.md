@@ -17,7 +17,7 @@ Vocabulary: [`GLOSSARY.md`](GLOSSARY.md).
 | M1 core, ledger, simulator | Done: graph engine, fingerprints, `runWhen`, caps, crash-safe ledger, CLI simulator |
 | M2 adapter, agents, tools | Done: tools and agents registered; live v2 diamond check passed (issue #1) |
 | M3 plan/execute, quest, skills | `/plan`, `/execute` and quest mode (cue or `/quest`) implemented and demoed live (issues #5, #6); run lifecycle (lease, resume, `/stop`) done (issue #9); independent review done (issue #10); launch hooks complete (issue #11) |
-| M4-M6 | Worktree workspace done (issue #12); remaining gates landed issue-by-issue |
+| M4-M6 | Worktree workspace done (issue #12); TUI sidebar widget done (issue #15); remaining gates landed issue-by-issue |
 
 ## Layout
 
@@ -130,6 +130,22 @@ ledger. Refused commands never execute and the refusal is audited with a
 done runs themselves spawn a tokenized argv vector (never a concatenated
 shell string) with the environment scrubbed to an explicit allowlist.
 Sessions Guildhall cannot attribute to a node pass through untouched.
+
+### Sidebar widget
+
+The plugin ships a second, TUI-only entry (`./tui` export, id
+`guildhall:tui`) that appends a compact block to the host sidebar's
+`sidebar.content` slot — the same mechanism oh-my-opencode-slim uses for its
+preset row. It shows the resolved `guildhall.jsonc` (tier chains, caps,
+sandbox/workspace modes, arbiter/cartographer toggles, cue word) and the
+newest run's folded state (active/finished/stopped, done progress,
+degradations, result branch), refreshed by a 2 s poll. A malformed config
+renders as an error line in the block instead of breaking the TUI. The entry
+registers no agents or tools, so the cold-start budget is unaffected.
+`solid-js` is pinned to 1.x (2.x dropped `onMount`, which `@opentui/solid`
+needs); both are devDependencies because the host provides them at TUI
+runtime. The `.tsx` entry is excluded from the `tsc` build — local plugin
+loading reads the source directly.
 
 ### Run lifecycle
 
