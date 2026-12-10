@@ -174,10 +174,12 @@ sandbox and record `degradation(no_sandbox)` as before.
 The plugin ships a second, TUI-only entry (`./tui` export, id
 `guildhall:tui`) that appends a compact block to the host sidebar's
 `sidebar.content` slot — the same mechanism oh-my-opencode-slim uses for its
-preset row. It shows the resolved `guildhall.jsonc` (tier chains, caps,
-sandbox/workspace modes, arbiter/cartographer toggles, cue word) and the
-newest run's folded state (active/finished/stopped, done progress,
-degradations, result branch), refreshed by a 2 s poll. A malformed config
+preset row. It shows the newest run's folded state (active/finished/stopped,
+done progress, degradations, result branch), an AGENTS section with live
+per-agent session counts — click an agent to expand its sessions, then click
+a session to open that subagent's view — and the resolved `guildhall.jsonc`
+(tier chains, caps, sandbox/workspace modes, arbiter/cartographer toggles,
+cue word), refreshed by a 2 s poll. A malformed config
 renders as an error line in the block instead of breaking the TUI. The entry
 registers no agents or tools, so the cold-start budget is unaffected.
 `solid-js` is pinned to 1.x (2.x dropped `onMount`, which `@opentui/solid`
