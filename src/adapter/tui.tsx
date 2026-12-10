@@ -2,9 +2,15 @@
  * TUI sidebar widget (issue #15), modeled on oh-my-opencode-slim's sidebar:
  * a separate TUI entry (`./tui` export) that claims the host's
  * `sidebar.content` slot and renders a bordered Guildhall panel - a RUN
- * section (status dot, progress bar, degradations, result branch) above a
- * CONFIG section of muted label/value rows, under a collapsible header with
- * an accent title chip and the plugin version.
+ * section (status dot, progress bar, degradations, result branch), an
+ * AGENTS section (one clickable row per Guildhall agent; expanding a row
+ * lists that agent's sessions in the current session family, and clicking a
+ * session opens its subagent view), and a CONFIG section, under a
+ * collapsible header with an accent title chip and the plugin version.
+ *
+ * Narrow-width rule: label/value rows stack (label above a wrapping value)
+ * and nothing truncates - at sidebar width a value wraps at word boundaries
+ * onto as many lines as it needs rather than ellipsizing mid-word.
  *
  * Data is gathered from disk on a 2 s poll; the host re-renders the slot
  * reactively off the signal. A malformed config degrades to an error row
@@ -25,10 +31,15 @@ import { Show, createSignal } from 'solid-js';
 import { ConfigError, type GuildhallConfig } from '../core/config.ts';
 import { LedgerStore } from '../core/ledger/store.ts';
 import {
+  GUILDHALL_AGENT_IDS,
   formatConfigSidebarRows,
   formatRunSidebar,
+  groupSessionsByAgent,
+  relativeTimeLabel,
+  toggleExpandedAgent,
   type RunSidebar,
   type SidebarRow,
+  type SidebarSessionLike,
   type SidebarTone,
 } from '../core/sidebar.ts';
 import { loadGuildhallConfig } from './config.ts';
@@ -269,20 +280,180 @@ export function resolveSidebarPalette(rawTheme: unknown): SidebarPalette {
   return palette;
 }
 
-/** Minimal structural view of the TUI context the widget needs. */
+/**
+ * Minimal structural view of the TUI context the widget needs. The `data`
+ * and `ui.router`/`ui.tabs` members are optional: on a host without them the
+ * AGENTS section degrades to plain rows (no counts, no clicks) instead of
+ * throwing. Verified against the installed host types
+ * (`@opencode/plugin` tui context: `data.session.list/family/status`,
+ * `ui.router.navigate({ type: 'session', sessionID })`).
+ */
 export interface SidebarContextLike {
   readonly location?: { readonly directory?: string } | undefined;
   /** Host ResolvedTheme (or any shape); colors are probed defensively. */
   readonly theme?: unknown;
+  readonly data?: {
+    readonly session?: {
+      readonly list?: () => readonly unknown[] | unknown;
+      readonly family?: (sessionID: string) => readonly string[] | string[];
+      readonly status?: (sessionID: string) => string;
+    };
+  };
   readonly ui: {
     readonly slot: (claim: {
       readonly append: 'sidebar.content';
       readonly render: (input: { readonly sessionID: string }) => unknown;
     }) => () => void;
+    readonly router?: {
+      readonly navigate?: (destination: {
+        readonly type: 'session';
+        readonly sessionID: string;
+      }) => void;
+    };
+    readonly tabs?: {
+      readonly focus?: (sessionID: string) => boolean;
+    };
   };
 }
 
-const LABEL_WIDTH = 9;
+/** Agent sessions grouped for the AGENTS section, plus the running set. */
+export interface AgentSessionsData {
+  /** False when the host exposes no session data; rows render without counts/clicks. */
+  readonly available: boolean;
+  readonly groups: ReadonlyMap<string, readonly SidebarSessionLike[]>;
+  readonly runningIDs: ReadonlySet<string>;
+}
+
+const UNAVAILABLE_AGENT_SESSIONS: AgentSessionsData = {
+  available: false,
+  groups: groupSessionsByAgent([]),
+  runningIDs: new Set<string>(),
+};
+
+function asString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+/** Narrow an unknown host session record to the sidebar's structural shape. */
+function toSidebarSession(raw: unknown): SidebarSessionLike | undefined {
+  if (!isRecord(raw)) return undefined;
+  const id = asString(raw['id']);
+  if (id === undefined) return undefined;
+  const agent = asString(raw['agent']);
+  const parentID = asString(raw['parentID']);
+  const title = asString(raw['title']);
+  const timeRaw = raw['time'];
+  const created =
+    isRecord(timeRaw) && typeof timeRaw['created'] === 'number' ? timeRaw['created'] : undefined;
+  const updated =
+    isRecord(timeRaw) && typeof timeRaw['updated'] === 'number' ? timeRaw['updated'] : undefined;
+  return {
+    id,
+    ...(agent !== undefined ? { agent } : {}),
+    ...(parentID !== undefined ? { parentID } : {}),
+    ...(title !== undefined ? { title } : {}),
+    ...(created !== undefined || updated !== undefined
+      ? {
+          time: {
+            ...(created !== undefined ? { created } : {}),
+            ...(updated !== undefined ? { updated } : {}),
+          },
+        }
+      : {}),
+  };
+}
+
+function familySessionIDs(
+  sessionApi: NonNullable<SidebarContextLike['data']>['session'],
+  currentSessionID: string | undefined,
+): ReadonlySet<string> | undefined {
+  if (currentSessionID === undefined || typeof sessionApi?.family !== 'function') return undefined;
+  try {
+    const family = sessionApi.family(currentSessionID);
+    if (!Array.isArray(family)) return undefined;
+    const ids = new Set<string>();
+    for (const entry of family) {
+      const id = asString(entry);
+      if (id !== undefined) ids.add(id);
+    }
+    return ids.size > 0 ? ids : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Collect this family's Guildhall-agent sessions for the AGENTS section.
+ * Scoping: the current session's family when the host can name it, otherwise
+ * every listed subagent session (those with a parent). Never throws; a host
+ * without session data yields `available: false`.
+ */
+export function collectAgentSessions(
+  ctx: SidebarContextLike,
+  currentSessionID?: string,
+): AgentSessionsData {
+  try {
+    const sessionApi = ctx.data?.session;
+    if (sessionApi === undefined || typeof sessionApi.list !== 'function') {
+      return UNAVAILABLE_AGENT_SESSIONS;
+    }
+    const rawList = sessionApi.list();
+    if (!Array.isArray(rawList)) return UNAVAILABLE_AGENT_SESSIONS;
+    const sessions: SidebarSessionLike[] = [];
+    for (const raw of rawList) {
+      const session = toSidebarSession(raw);
+      if (session !== undefined) sessions.push(session);
+    }
+    const familyIDs = familySessionIDs(sessionApi, currentSessionID);
+    const scoped =
+      familyIDs !== undefined
+        ? sessions.filter((session) => familyIDs.has(session.id))
+        : sessions.filter((session) => session.parentID !== undefined);
+    const groups = groupSessionsByAgent(scoped);
+    const runningIDs = new Set<string>();
+    if (typeof sessionApi.status === 'function') {
+      for (const group of groups.values()) {
+        for (const session of group) {
+          try {
+            if (sessionApi.status(session.id) === 'running') runningIDs.add(session.id);
+          } catch {
+            // One session's status failing must not blank the whole section.
+          }
+        }
+      }
+    }
+    return { available: true, groups, runningIDs };
+  } catch {
+    return UNAVAILABLE_AGENT_SESSIONS;
+  }
+}
+
+/**
+ * Open a session's subagent view from a session-row click: router navigation
+ * first, tab focus as the fallback. Returns false when neither is available
+ * (or navigation threw); never throws.
+ */
+export function openSession(ctx: SidebarContextLike, sessionID: string): boolean {
+  if (sessionID.length === 0) return false;
+  try {
+    const navigate = ctx.ui?.router?.navigate;
+    if (typeof navigate === 'function') {
+      navigate({ type: 'session', sessionID });
+      return true;
+    }
+  } catch {
+    // Fall through to tab focus.
+  }
+  try {
+    const focus = ctx.ui?.tabs?.focus;
+    if (typeof focus === 'function') return focus(sessionID);
+  } catch {
+    // Degrade silently: the row simply does not navigate.
+  }
+  return false;
+}
+
+const MAX_SESSION_ROWS = 8;
 
 export function setupSidebar(ctx: SidebarContextLike): () => void {
   const workspaceRoot = ctx.location?.directory ?? process.cwd();
@@ -290,12 +461,26 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
   const version = readPackageVersion();
   const [data, setData] = createSignal<SidebarData>(collectSidebarData({ workspaceRoot }));
   const [open, setOpen] = createSignal(true);
+  const [agentSessions, setAgentSessions] = createSignal<AgentSessionsData>(
+    collectAgentSessions(ctx),
+  );
+  const [expandedAgent, setExpandedAgent] = createSignal<string | undefined>(undefined);
+  // Latest session the slot rendered for; the poll scopes sessions to its family.
+  let currentSessionID: string | undefined;
+  const refreshSessions = (): void => {
+    try {
+      setAgentSessions(collectAgentSessions(ctx, currentSessionID));
+    } catch {
+      // collectAgentSessions never throws by contract; stay silent regardless.
+    }
+  };
   const refresh = (): void => {
     try {
       setData(collectSidebarData({ workspaceRoot }));
     } catch {
       // collectSidebarData never throws by contract; stay silent regardless.
     }
+    refreshSessions();
   };
   const timer = setInterval(refresh, 2000);
 
@@ -325,12 +510,14 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
     color !== undefined ? { fg: color } : {};
   const sectionFg: { fg: string } | Record<string, never> = fgProp('info');
 
+  // Stacked so the value gets the full sidebar width and wraps at word
+  // boundaries - never ellipsized mid-word at narrow width.
   const LabelValueRow = (row: SidebarRow) => (
-    <box flexDirection="row">
-      <text {...fgProp('muted')} width={LABEL_WIDTH} flexShrink={0} wrapMode="none" truncate={true}>
+    <box flexDirection="column">
+      <text {...fgProp('muted')} wrapMode="word">
         {row.label}
       </text>
-      <text {...fgProp(row.tone)} flexShrink={1} wrapMode="none" truncate={true}>
+      <text {...fgProp(row.tone)} flexShrink={1} wrapMode="word">
         {row.value}
       </text>
     </box>
@@ -358,26 +545,21 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
           <text {...fgColor(dot)} width={2} flexShrink={0}>
             {'●'}
           </text>
-          <text {...fgProp('default')} flexShrink={1} wrapMode="none" truncate={true}>
+          <text {...fgProp('default')} flexShrink={1} wrapMode="word">
             {`run ${run.runId}`}
           </text>
-          <text {...fgProp('muted')} marginLeft={1}>
+          <text {...fgProp('muted')} marginLeft={1} flexShrink={0}>
             {run.state}
           </text>
         </box>
+        <text {...fgProp('muted')} wrapMode="word">
+          {'progress'}
+        </text>
         <box flexDirection="row">
-          <text {...fgProp('muted')} width={LABEL_WIDTH} flexShrink={0} wrapMode="none" truncate={true}>
-            {'progress'}
-          </text>
-          <text {...fgProp(barTone)} flexShrink={1} wrapMode="none" truncate={true}>
+          <text {...fgProp(barTone)} flexShrink={0}>
             {run.bar}
           </text>
-        </box>
-        <box flexDirection="row">
-          <text {...fgProp('muted')} width={LABEL_WIDTH} flexShrink={0} wrapMode="none" truncate={true}>
-            {'done'}
-          </text>
-          <text {...fgProp('muted')} flexShrink={1} wrapMode="none" truncate={true}>
+          <text {...fgProp('muted')} marginLeft={1} flexShrink={1} wrapMode="word">
             {counts}
           </text>
         </box>
@@ -401,13 +583,93 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
     );
   };
 
+  const AgentsSection = () => {
+    const sessionsData = agentSessions();
+    const expanded = expandedAgent();
+    return (
+      <box flexDirection="column" marginTop={1}>
+        <text {...sectionFg}>{'AGENTS'}</text>
+        {GUILDHALL_AGENT_IDS.map((agentId) => {
+          const group = sessionsData.groups.get(agentId) ?? [];
+          const isOpen = expanded === agentId;
+          const running = group.some((session) => sessionsData.runningIDs.has(session.id));
+          const dot = running
+            ? palette.success
+            : group.length > 0
+              ? palette.accent
+              : palette.muted;
+          return (
+            <box flexDirection="column">
+              <box
+                flexDirection="row"
+                onMouseDown={() => {
+                  if (sessionsData.available) {
+                    setExpandedAgent((current) => toggleExpandedAgent(current, agentId));
+                  }
+                }}
+              >
+                <text {...fgColor(dot)} width={2} flexShrink={0}>
+                  {'●'}
+                </text>
+                <text {...fgProp('default')} flexShrink={1} wrapMode="word">
+                  {`${isOpen ? '▾' : '▸'} ${agentId}`}
+                </text>
+                {sessionsData.available && group.length > 0 ? (
+                  <text {...fgProp('muted')} marginLeft={1} flexShrink={0}>
+                    {`▸${group.length}`}
+                  </text>
+                ) : null}
+              </box>
+              {isOpen ? (
+                <box flexDirection="column" marginLeft={2}>
+                  {group.length === 0 ? (
+                    <text {...fgProp('muted')} wrapMode="word">
+                      {'no sessions'}
+                    </text>
+                  ) : null}
+                  {group.slice(0, MAX_SESSION_ROWS).map((session) => {
+                    const age = relativeTimeLabel(
+                      session.time?.updated ?? session.time?.created ?? 0,
+                      Date.now(),
+                    );
+                    const title = session.title?.trim() ? session.title : session.id;
+                    return (
+                      <box
+                        flexDirection="row"
+                        onMouseDown={() => openSession(ctx, session.id)}
+                      >
+                        <text {...fgProp('default')} flexShrink={1} wrapMode="word">
+                          {title}
+                        </text>
+                        {age.length > 0 ? (
+                          <text {...fgProp('muted')} marginLeft={1} flexShrink={0}>
+                            {age}
+                          </text>
+                        ) : null}
+                      </box>
+                    );
+                  })}
+                  {group.length > MAX_SESSION_ROWS ? (
+                    <text {...fgProp('muted')} wrapMode="word">
+                      {`+${group.length - MAX_SESSION_ROWS} more`}
+                    </text>
+                  ) : null}
+                </box>
+              ) : null}
+            </box>
+          );
+        })}
+      </box>
+    );
+  };
+
   const ConfigSection = () => {
     const config = data().config;
     return (
       <box flexDirection="column" marginTop={1}>
         <text {...sectionFg}>{'CONFIG'}</text>
         {config.kind === 'error' ? (
-          <text {...fgProp('error')} wrapMode="none" truncate={true}>
+          <text {...fgProp('error')} wrapMode="word">
             {`config error: ${config.message}`}
           </text>
         ) : (
@@ -419,48 +681,55 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
 
   const disposeSlot = ctx.ui.slot({
     append: 'sidebar.content',
-    render: () => (
-      <box
-        border={true}
-        borderStyle="single"
-        {...(palette.border !== undefined ? { borderColor: palette.border } : {})}
-        flexDirection="column"
-        width="100%"
-        paddingTop={1}
-        paddingBottom={1}
-        paddingLeft={1}
-        paddingRight={1}
-      >
-        <box flexDirection="row" justifyContent="space-between" width="100%">
-          <box flexDirection="row" alignItems="center">
-            <text
-              {...fgProp('muted')}
-              width={2}
-              flexShrink={0}
-              onMouseDown={() => setOpen((value) => !value)}
-            >
-              {open() ? '▼' : '▶'}
-            </text>
-            {palette.accent !== undefined ? (
-              <box backgroundColor={palette.accent} paddingLeft={1} paddingRight={1}>
-                <text {...fgColor(palette.onAccent)}>{'Guildhall'}</text>
-              </box>
-            ) : (
-              <text {...fgProp('default')}>{'Guildhall'}</text>
-            )}
+    render: (input) => {
+      if (input.sessionID !== currentSessionID) {
+        currentSessionID = input.sessionID;
+        refreshSessions();
+      }
+      return (
+        <box
+          border={true}
+          borderStyle="single"
+          {...(palette.border !== undefined ? { borderColor: palette.border } : {})}
+          flexDirection="column"
+          width="100%"
+          paddingTop={1}
+          paddingBottom={1}
+          paddingLeft={1}
+          paddingRight={1}
+        >
+          <box flexDirection="row" justifyContent="space-between" width="100%">
+            <box flexDirection="row" alignItems="center">
+              <text
+                {...fgProp('muted')}
+                width={2}
+                flexShrink={0}
+                onMouseDown={() => setOpen((value) => !value)}
+              >
+                {open() ? '▼' : '▶'}
+              </text>
+              {palette.accent !== undefined ? (
+                <box backgroundColor={palette.accent} paddingLeft={1} paddingRight={1}>
+                  <text {...fgColor(palette.onAccent)}>{'Guildhall'}</text>
+                </box>
+              ) : (
+                <text {...fgProp('default')}>{'Guildhall'}</text>
+              )}
+            </box>
+            {version !== undefined ? (
+              <text {...fgProp('muted')}>{`v${version}`}</text>
+            ) : null}
           </box>
-          {version !== undefined ? (
-            <text {...fgProp('muted')}>{`v${version}`}</text>
-          ) : null}
+          <Show when={open()}>
+            <box flexDirection="column" marginTop={1}>
+              <RunSection />
+              <AgentsSection />
+              <ConfigSection />
+            </box>
+          </Show>
         </box>
-        <Show when={open()}>
-          <box flexDirection="column" marginTop={1}>
-            <RunSection />
-            <ConfigSection />
-          </box>
-        </Show>
-      </box>
-    ),
+      );
+    },
   });
   return () => {
     clearInterval(timer);

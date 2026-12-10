@@ -54,10 +54,21 @@ export function progressBar(done: number, total: number, cells: number = PROGRES
   return PROGRESS_BAR_FILLED.repeat(filled) + PROGRESS_BAR_EMPTY.repeat(cells - filled);
 }
 
+/**
+ * Model id as shown in the narrow sidebar: the provider prefix is noise at
+ * sidebar width, so `opencode/muse-ember-1.1-free` reads `muse-ember-1.1-free`.
+ * Only the first segment (the provider) is stripped; ids without a slash are
+ * returned unchanged.
+ */
+export function shortModelName(model: string): string {
+  const slash = model.indexOf('/');
+  return slash >= 0 && slash < model.length - 1 ? model.slice(slash + 1) : model;
+}
+
 function tierBit(config: GuildhallConfig, tier: Tier): string {
   const models = config.tiers[tier].models;
   if (models.length === 0) return `${tier} -`;
-  const first = models[0]!;
+  const first = shortModelName(models[0]!);
   return models.length > 1 ? `${tier} ${first} +${models.length - 1}` : `${tier} ${first}`;
 }
 
@@ -141,4 +152,89 @@ export function formatConfigSidebarLines(config: GuildhallConfig): string[] {
 /** Compact run block lines for plain-text contexts (legacy rendering). */
 export function formatRunSidebarLines(run: RunState): string[] {
   return formatRunSidebarRows(run).map((row) => row.line);
+}
+
+// --- Agent sessions (TUI AGENTS section) ---
+
+/**
+ * The structural slice of a host session the sidebar reads. Mirrors the
+ * installed `SessionInfo` (id, agent?, parentID?, title?, time{created,
+ * updated}) but stays structural so core never imports host types: the
+ * adapter narrows whatever the host hands it into this shape.
+ */
+export interface SidebarSessionLike {
+  readonly id: string;
+  readonly agent?: string;
+  readonly parentID?: string;
+  readonly title?: string;
+  readonly time?: {
+    readonly created?: number;
+    readonly updated?: number;
+  };
+}
+
+/** Guildhall agent ids, in AGENTS-section display order (adapter/agents.ts). */
+export const GUILDHALL_AGENT_IDS: readonly string[] = [
+  'guildmaster',
+  'scout',
+  'construct',
+  'reviewer',
+  'arbiter',
+];
+
+function sessionActivity(session: SidebarSessionLike): number {
+  const updated = session.time?.updated;
+  if (typeof updated === 'number' && Number.isFinite(updated)) return updated;
+  const created = session.time?.created;
+  return typeof created === 'number' && Number.isFinite(created) ? created : 0;
+}
+
+/**
+ * Group sessions by agent id: one entry per id in `agentIds` (insertion order
+ * preserved, empty groups included so the TUI renders every agent row), each
+ * group sorted newest-first by last activity. Sessions with no agent, or an
+ * agent outside `agentIds`, are dropped - the AGENTS section only ever lists
+ * Guildhall's own subagents. Agent matching is exact after trimming.
+ */
+export function groupSessionsByAgent(
+  sessions: readonly SidebarSessionLike[],
+  agentIds: readonly string[] = GUILDHALL_AGENT_IDS,
+): Map<string, SidebarSessionLike[]> {
+  const groups = new Map<string, SidebarSessionLike[]>();
+  for (const agentId of agentIds) groups.set(agentId, []);
+  for (const session of sessions) {
+    const agent = session.agent?.trim();
+    if (agent === undefined || agent.length === 0) continue;
+    groups.get(agent)?.push(session);
+  }
+  for (const group of groups.values()) {
+    group.sort((a, b) => sessionActivity(b) - sessionActivity(a));
+  }
+  return groups;
+}
+
+/**
+ * Compact age label for a session row (`now`, `45s`, `3m`, `2h`, `4d`).
+ * Future or invalid timestamps read `now`; a non-positive timestamp (unknown
+ * age) reads '' so the row can omit the label entirely.
+ */
+export function relativeTimeLabel(timestampMs: number, nowMs: number): string {
+  if (!Number.isFinite(timestampMs) || timestampMs <= 0) return '';
+  const elapsed = nowMs - timestampMs;
+  if (!Number.isFinite(elapsed) || elapsed < 10_000) return 'now';
+  const seconds = Math.floor(elapsed / 1_000);
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h`;
+  return `${Math.floor(hours / 24)}d`;
+}
+
+/** Next expanded agent for the AGENTS section: clicking the open agent collapses it; only one stays open. */
+export function toggleExpandedAgent(
+  current: string | undefined,
+  agentId: string,
+): string | undefined {
+  return current === agentId ? undefined : agentId;
 }
