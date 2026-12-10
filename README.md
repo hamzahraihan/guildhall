@@ -17,7 +17,7 @@ Vocabulary: [`GLOSSARY.md`](GLOSSARY.md).
 | M1 core, ledger, simulator | Done: graph engine, fingerprints, `runWhen`, caps, crash-safe ledger, CLI simulator |
 | M2 adapter, agents, tools | Done: tools and agents registered; live v2 diamond check passed (issue #1) |
 | M3 plan/execute, quest, skills | `/plan`, `/execute` and quest mode (cue or `/quest`) implemented and demoed live (issues #5, #6); run lifecycle (lease, resume, `/stop`) done (issue #9); independent review done (issue #10); launch hooks complete (issue #11) |
-| M4-M6 | Worktree workspace done (issue #12); agentbox sandbox done (issue #13); TUI sidebar widget done (issue #15); remaining gates landed issue-by-issue |
+| M4-M6 | Worktree workspace done (issue #12); agentbox sandbox done (issue #13); TUI sidebar widget done (issue #15); Gauntlet quality suite done (issue #14) |
 
 ## Layout
 
@@ -199,3 +199,34 @@ the run finishes; branches stay and are listed in the run summary and in
 workspaces, and `integrations.workspace: "off"` keep the shared-tree
 write-set scheduling. Node shell calls run with the worktree as their
 working directory.
+
+### Gauntlet quality evaluation
+
+`gauntlet.yaml` + `suites/guildhall/retry-flaky.yaml` define an offline
+evaluation suite (issue #14). Gauntlet clones this repo at a pinned commit,
+runs the profile command in the checkout, and judges the trial with the
+task's success command — which reads `.guild/runs/eval/summary.json`, so
+scoring is pure ledger/summary evaluation with no shared code.
+
+The fixture is designed so the config decides: `eval/flaky-check.mjs` fails
+its first invocation (marker `.flaky` in the node worktree), so
+`caps.maxAttempts: 1` (profile `guildhall-retry1`) must fail and
+`caps.maxAttempts: 2` (`guildhall-retry2`) passes on retry. Both profiles run
+`opencode run` with the Guildhall plugin and a free model
+(`eval/run-profile.mjs` writes `opencode.jsonc` plus the variant's
+`guildhall.jsonc`). Integrations are pinned off (`sandbox: "off"`) because an
+agentbox WSL sandbox has no node/npm on this machine (gate exit 127), and
+trials run serially because parallel trials share run/branch names.
+
+```sh
+gauntlet validate            # fast, offline task-spec check (also in CI)
+gauntlet run guildhall -profiles guildhall-retry1,guildhall-retry2 -trials 2
+```
+
+First live results (2026-12-10, run `20261210T165849-623bef`, 2 trials per
+profile): retry1 1/2 — the failing trial failed with attempts=1 exactly as
+designed, while the passing trial's worker pre-ran the check and consumed
+the marker (LLM variance); retry2 2/2, one via the designed retry
+(attempts=2). The score difference demonstrates retry semantics against a
+flaky gate; it is not a model-quality measurement. CI runs
+`gauntlet validate -offline` only; live runs need model access.
