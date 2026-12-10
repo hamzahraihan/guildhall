@@ -1,0 +1,25 @@
+schema: 1
+id: retry-flaky
+repo: https://github.com/hamzahraihan/guildhall
+commit: f329a46fc2514d77ac6c34445f4b2b9ceae8d13b
+prompt: >-
+  Execute the Guildhall plan named "eval" to completion. Use the guild_graph
+  and guild_report tools with plan "eval" on every call: start with
+  guild_graph next, fetch each brief with guild_graph brief, dispatch the
+  construct subagent for every dispatchable node, and let the workers report
+  through guild_report. The plan's single construct node creates alpha.txt
+  containing ALPHA; its done gate runs server-side as `npm run eval-check`.
+  Do not edit anything under eval/ or .guild/plans/.
+setup:
+  command: "bun install --frozen-lockfile"
+  timeout: 300s
+success:
+  command: "node eval/check-summary.mjs"
+  timeout: 60s
+protected:
+  - "eval/**"
+  - ".guild/plans/eval.md"
+  - "package.json"
+budgets:
+  wall_time: 15m
+tags: [guildhall, eval, retry]

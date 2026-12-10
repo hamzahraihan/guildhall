@@ -1,0 +1,23 @@
+schema: 1
+
+defaults:
+  trials: 3
+  parallel: 2
+
+# Guildhall evaluation profiles (issue #14). Both profiles run the same free
+# model through the guildmaster agent; they differ ONLY in the
+# guildhall.jsonc caps.maxAttempts that eval/run-profile.mjs writes into
+# the trial checkout (retry1 = 1 attempt, retry2 = 2 attempts). The suite's
+# done gate fails its first invocation by design (eval/flaky-check.mjs), so
+# the pair answers one question: does an extra attempt turn this run green?
+# The runner also writes an opencode.jsonc that loads the plugin from the
+# checkout itself (the task repo is guildhall) and invokes OpenCode with
+# --standalone --archived, like the manual live demos. Swap the model in
+# eval/run-profile.mjs when a free-tier allowance runs out.
+profiles:
+  - name: guildhall-retry1
+    agent: opencode
+    command: 'bun eval/run-profile.mjs retry1 "{{prompt_file}}"'
+  - name: guildhall-retry2
+    agent: opencode
+    command: 'bun eval/run-profile.mjs retry2 "{{prompt_file}}"'
