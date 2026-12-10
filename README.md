@@ -118,8 +118,15 @@ model) retries the node on the next model in the chain after the backoff, in
 a fresh child session; the model tried is recorded per attempt in the ledger
 and shown by `guild_graph status`. Exhausting the chain (or `maxAttempts`)
 fails the node with reason `provider` and dependents follow `runWhen`. With
-no chains configured, dispatch is unchanged. Token-usage events are not yet
-emitted by the adapter, so the run token ceiling has no live source yet.
+no chains configured, dispatch is unchanged. Token usage is accounted from
+the host's per-session totals (`session.get`; the host total sums input,
+output, reasoning and cache reads/writes): the adapter emits `usage` deltas
+when a node reports and tops them up at run finish (a child's final steps
+land after its report), and `status`/`summary.json` carry the totals. When
+`caps.maxTokens` (run ceiling) or a per-node `maxTokens` budget is exceeded,
+`guild_graph next` fails the affected nodes with reason `over_budget`
+instead of dispatching them. Hosts without a session token source simply
+emit no usage events.
 
 Shell commands a node runs through the host `shell` tool pass the same done
 policy as the server-side gate (allowlist, sandbox capability, quest flag)

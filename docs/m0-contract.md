@@ -124,6 +124,15 @@ Registration is `transform(editor, callback)` for each domain and `hook(name, ca
   not captured headlessly (no interactive TUI in the demo environment), so
   visual verification is unit/mock evidence. `@opentui/solid` needs
   solid-js 1.x (`onMount`); solid-js 2.x breaks the import.
+- **Token usage accounting (verified live, 2026-12-10):** the plugin API's
+  `context.session.get({ sessionID })` returns `Session.Info` with
+  `tokens: TokenUsageInfo` (`{ input, output, reasoning, cache: { read,
+  write } }`) and `cost`. The host's `total()` sums every component
+  including cache reads/writes; Guildhall records that total. Live demo: a
+  construct node's `guild_report` recorded 53,816 tokens at report time and
+  the finish-time top-up brought the ledger to the session's final 90,577 —
+  the steps that finish a child session land after its report, so the
+  report-time read alone undercounts.
 - Child sessions inherit the parent's `metadata` and permission rules unless overridden.
 - Session status, messages, diffs, context and inbox are all readable over REST, so a dead orchestrator can be reconstructed from the host as well as from the ledger.
 
