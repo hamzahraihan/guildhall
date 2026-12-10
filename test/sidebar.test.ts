@@ -5,17 +5,25 @@ import { describe, expect, it } from 'vitest';
 import { resolveGuildhallConfig } from '../src/core/config.ts';
 import { LedgerStore } from '../src/core/ledger/store.ts';
 import {
+  GUILDHALL_AGENT_IDS,
   formatConfigSidebarLines,
   formatConfigSidebarRows,
   formatRunSidebar,
   formatRunSidebarLines,
   formatRunSidebarRows,
+  groupSessionsByAgent,
   progressBar,
+  relativeTimeLabel,
+  shortModelName,
+  toggleExpandedAgent,
+  type SidebarSessionLike,
 } from '../src/core/sidebar.ts';
 import type { NodeSpec, RunState } from '../src/core/types.ts';
 import {
+  collectAgentSessions,
   collectSidebarData,
   collectSidebarLines,
+  openSession,
   readPackageVersion,
   resolveSidebarPalette,
   setupSidebar,
@@ -228,6 +236,82 @@ describe('structured sidebar rows', () => {
   });
 });
 
+describe('shortModelName', () => {
+  it('strips the provider prefix so model ids fit the narrow sidebar', () => {
+    expect(shortModelName('opencode/muse-ember-1.1-free')).toBe('muse-ember-1.1-free');
+    expect(shortModelName('anthropic/claude-sonnet-4')).toBe('claude-sonnet-4');
+    expect(shortModelName('m1')).toBe('m1');
+    expect(shortModelName('openrouter/anthropic/claude')).toBe('anthropic/claude');
+    expect(shortModelName('trailing/')).toBe('trailing/');
+  });
+
+  it('renders provider-prefixed tier models by their short name', () => {
+    const { config } = resolveGuildhallConfig([
+      {
+        source: 'x.jsonc',
+        text: JSON.stringify({
+          tiers: { fast: { models: ['opencode/muse-ember-1.1-free', 'opencode/other'] } },
+        }),
+      },
+    ]);
+    const tiers = formatConfigSidebarRows(config).find((row) => row.label === 'tiers');
+    expect(tiers?.value).toContain('fast muse-ember-1.1-free +1');
+    expect(tiers?.value).not.toContain('opencode/');
+  });
+});
+
+describe('groupSessionsByAgent', () => {
+  const sessions: SidebarSessionLike[] = [
+    { id: 'ses_old', agent: 'construct', parentID: 'ses_root', time: { updated: 100 } },
+    { id: 'ses_new', agent: 'construct', parentID: 'ses_root', time: { updated: 300 } },
+    { id: 'ses_mid', agent: ' construct ', parentID: 'ses_root', time: { created: 200 } },
+    { id: 'ses_scout', agent: 'scout', parentID: 'ses_root', time: { updated: 50 } },
+    { id: 'ses_root', agent: 'guildmaster' },
+    { id: 'ses_noagent', parentID: 'ses_root' },
+    { id: 'ses_stranger', agent: 'designer', parentID: 'ses_root' },
+  ];
+
+  it('groups newest-first with an entry for every Guildhall agent', () => {
+    const groups = groupSessionsByAgent(sessions);
+    expect([...groups.keys()]).toEqual(GUILDHALL_AGENT_IDS);
+    expect(groups.get('construct')?.map((s) => s.id)).toEqual(['ses_new', 'ses_mid', 'ses_old']);
+    expect(groups.get('scout')?.map((s) => s.id)).toEqual(['ses_scout']);
+    expect(groups.get('arbiter')).toEqual([]);
+  });
+
+  it('drops sessions with no agent or an agent outside the requested ids', () => {
+    const groups = groupSessionsByAgent(sessions, ['scout']);
+    expect([...groups.keys()]).toEqual(['scout']);
+    expect(groups.get('scout')).toHaveLength(1);
+  });
+});
+
+describe('relativeTimeLabel', () => {
+  const now = 1_000_000_000;
+
+  it('renders compact ages', () => {
+    expect(relativeTimeLabel(now - 5_000, now)).toBe('now');
+    expect(relativeTimeLabel(now - 45_000, now)).toBe('45s');
+    expect(relativeTimeLabel(now - 3 * 60_000, now)).toBe('3m');
+    expect(relativeTimeLabel(now - 2 * 3_600_000, now)).toBe('2h');
+    expect(relativeTimeLabel(now - 4 * 86_400_000, now)).toBe('4d');
+  });
+
+  it('reads future timestamps as now and unknown ages as empty', () => {
+    expect(relativeTimeLabel(now + 60_000, now)).toBe('now');
+    expect(relativeTimeLabel(0, now)).toBe('');
+    expect(relativeTimeLabel(Number.NaN, now)).toBe('');
+  });
+});
+
+describe('toggleExpandedAgent', () => {
+  it('opens, switches, and collapses the expanded agent', () => {
+    expect(toggleExpandedAgent(undefined, 'scout')).toBe('scout');
+    expect(toggleExpandedAgent('scout', 'construct')).toBe('construct');
+    expect(toggleExpandedAgent('scout', 'scout')).toBeUndefined();
+  });
+});
+
 describe('collectSidebarData', () => {
   it('reports no run and ready config rows by default', () => {
     const root = tempWorkspace();
@@ -320,5 +404,149 @@ describe('setupSidebar', () => {
     expect(typeof captured?.render).toBe('function');
     cleanup();
     expect(disposed).toBe(true);
+  });
+
+  it('claims the slot with host session data present and never navigates on setup', () => {
+    const root = tempWorkspace();
+    const { ctx, navigated } = makeSessionCtx({
+      sessions: [
+        { id: 'ses_root', agent: 'guildmaster', title: 'root' },
+        { id: 'ses_a', agent: 'construct', parentID: 'ses_root', title: 'build the thing', time: { updated: 300 } },
+      ],
+      family: ['ses_root', 'ses_a'],
+    });
+    (ctx as unknown as { location: unknown }).location = { directory: root };
+    const cleanup = setupSidebar(ctx);
+    cleanup();
+    expect(navigated).toEqual([]);
+  });
+});
+
+type NavigateCall = { readonly type: string; readonly sessionID: string };
+
+function makeSessionCtx(options: {
+  readonly sessions: unknown[];
+  readonly family?: readonly string[];
+  readonly status?: (sessionID: string) => string;
+  readonly withFamily?: boolean;
+  readonly withRouter?: boolean;
+  readonly withTabs?: boolean;
+  readonly navigateThrows?: boolean;
+  readonly listThrows?: boolean;
+}): { ctx: SidebarContextLike; navigated: NavigateCall[]; focused: string[] } {
+  const navigated: NavigateCall[] = [];
+  const focused: string[] = [];
+  const session: Record<string, unknown> = {
+    list: () => {
+      if (options.listThrows === true) throw new Error('list boom');
+      return options.sessions;
+    },
+  };
+  if (options.withFamily !== false) {
+    session['family'] = () => [...(options.family ?? [])];
+  }
+  if (options.status !== undefined) session['status'] = options.status;
+  const ui: Record<string, unknown> = {
+    slot: () => () => undefined,
+  };
+  if (options.withRouter !== false) {
+    ui['router'] = {
+      navigate: (destination: NavigateCall) => {
+        if (options.navigateThrows === true) throw new Error('navigate boom');
+        navigated.push(destination);
+      },
+    };
+  }
+  if (options.withTabs === true) {
+    ui['tabs'] = {
+      focus: (sessionID: string) => {
+        focused.push(sessionID);
+        return true;
+      },
+    };
+  }
+  const ctx = { data: { session }, ui } as unknown as SidebarContextLike;
+  return { ctx, navigated, focused };
+}
+
+describe('collectAgentSessions', () => {
+  it('scopes to the current session family and marks running sessions', () => {
+    const { ctx } = makeSessionCtx({
+      sessions: [
+        { id: 'ses_root', agent: 'guildmaster', title: 'root' },
+        { id: 'ses_a', agent: 'construct', parentID: 'ses_root', title: 'newer', time: { updated: 300 } },
+        { id: 'ses_b', agent: 'construct', parentID: 'ses_root', title: 'older', time: { updated: 100 } },
+        { id: 'ses_x', agent: 'construct', parentID: 'ses_other', title: 'other family', time: { updated: 999 } },
+        { id: 'ses_s', agent: 'scout', parentID: 'ses_other', title: 'scout elsewhere' },
+      ],
+      family: ['ses_root', 'ses_a', 'ses_b'],
+      status: (id) => (id === 'ses_a' ? 'running' : 'idle'),
+    });
+    const data = collectAgentSessions(ctx, 'ses_root');
+    expect(data.available).toBe(true);
+    expect(data.groups.get('construct')?.map((s) => s.id)).toEqual(['ses_a', 'ses_b']);
+    expect(data.groups.get('scout')).toEqual([]);
+    expect([...data.runningIDs]).toEqual(['ses_a']);
+  });
+
+  it('falls back to subagent sessions (with parent) when family is unavailable', () => {
+    const { ctx } = makeSessionCtx({
+      sessions: [
+        { id: 'ses_root', agent: 'guildmaster', title: 'root' },
+        { id: 'ses_a', agent: 'construct', parentID: 'ses_root', title: 'child' },
+        { id: 'ses_b', agent: 'scout', title: 'no parent' },
+      ],
+      withFamily: false,
+    });
+    const data = collectAgentSessions(ctx, 'ses_root');
+    expect(data.groups.get('construct')?.map((s) => s.id)).toEqual(['ses_a']);
+    expect(data.groups.get('guildmaster')).toEqual([]);
+    expect(data.groups.get('scout')).toEqual([]);
+  });
+
+  it('narrows junk records instead of throwing', () => {
+    const { ctx } = makeSessionCtx({
+      sessions: [
+        null,
+        'nope',
+        { agent: 'scout' },
+        { id: 'ses_ok', agent: 'scout', parentID: 'ses_p', title: 'fine', time: { updated: 'bad' } },
+      ],
+      family: ['ses_ok'],
+    });
+    const data = collectAgentSessions(ctx, 'ses_root');
+    expect(data.available).toBe(true);
+    const scout = data.groups.get('scout') ?? [];
+    expect(scout.map((s) => s.id)).toEqual(['ses_ok']);
+    expect(scout[0]?.time).toBeUndefined();
+  });
+
+  it('degrades to unavailable when the host has no session data or list throws', () => {
+    const bare = { ui: { slot: () => () => undefined } } as unknown as SidebarContextLike;
+    const unavailable = collectAgentSessions(bare, 'ses_root');
+    expect(unavailable.available).toBe(false);
+    expect([...unavailable.groups.keys()]).toEqual(GUILDHALL_AGENT_IDS);
+
+    const { ctx } = makeSessionCtx({ sessions: [], listThrows: true });
+    expect(collectAgentSessions(ctx, 'ses_root').available).toBe(false);
+  });
+});
+
+describe('openSession', () => {
+  it('navigates to the session subagent view', () => {
+    const { ctx, navigated } = makeSessionCtx({ sessions: [] });
+    expect(openSession(ctx, 'ses_a')).toBe(true);
+    expect(navigated).toEqual([{ type: 'session', sessionID: 'ses_a' }]);
+  });
+
+  it('falls back to tab focus when navigate throws, and never throws without either', () => {
+    const throwing = makeSessionCtx({ sessions: [], navigateThrows: true, withTabs: true });
+    expect(openSession(throwing.ctx, 'ses_a')).toBe(true);
+    expect(throwing.focused).toEqual(['ses_a']);
+
+    const bare = makeSessionCtx({ sessions: [], withRouter: false });
+    expect(openSession(bare.ctx, 'ses_a')).toBe(false);
+    expect(openSession(bare.ctx, '')).toBe(false);
+    expect(bare.navigated).toEqual([]);
   });
 });
