@@ -3,8 +3,10 @@
  * See docs/m0-contract.md for the verified host contract. This is the thin
  * adapter: domain logic lives in src/core, tool bodies in ./tools.ts.
  */
+import { existsSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { Plugin } from '@opencode/plugin';
+import { InjectionGate } from '../core/gate.ts';
 import { loadGuildhallConfig } from './config.ts';
 import { installGuildCommands } from './commands.ts';
 import {
@@ -20,12 +22,20 @@ import {
   createSerializer,
   createToolsState,
   markProviderFailure,
+  openStore,
   resolveRunDeps,
   stopRun,
   type GuildToolDeps,
 } from './tools.ts';
 import { QuestSessions, installQuestCommand, installQuestHook } from './quest.ts';
-import { applyCreatePolicy, captureShellToolResult, gateShellToolCall } from './shell.ts';
+import { createInjector } from './inject.ts';
+import {
+  applyCreatePolicy,
+  captureShellToolResult,
+  findSessionNode,
+  gateShellToolCall,
+  truncateToolResult,
+} from './shell.ts';
 import { GUILD_AGENTS } from './agents.ts';
 
 /** Minimum host version verified in docs/m0-contract.md. */
@@ -55,6 +65,30 @@ export function assertHostVersion(version: string): void {
  * free-form). These override `guildhall.jsonc` values for the same fields:
  * the opencode.json entry is the closest, most explicit configuration.
  */
+/**
+ * The one-line post-compaction pointer (launch hook 5): names the active
+ * run and points at `guild_graph status`; carries no graph state. Only
+ * while a run exists, is unfinished and unstopped. Peeking never creates
+ * the run directory.
+ */
+function compactionPointer(
+  baseDeps: GuildToolDeps,
+  tracker: TierDispatchTracker,
+  sessionID: string,
+): string | undefined {
+  try {
+    const node = findSessionNode(baseDeps, tracker, sessionID);
+    const deps = resolveRunDeps(baseDeps, node?.planName ? { plan: node.planName } : {});
+    if (!existsSync(deps.runDir)) return undefined;
+    const run = openStore(deps).fold();
+    if (run.stopped || run.finished || Object.keys(run.nodes).length === 0) return undefined;
+    const planArg = node?.planName ? `, plan "${node.planName}"` : '';
+    return `Guildhall pointer: run ${deps.runId} is active - call guild_graph with action "status"${planArg} for live state.`;
+  } catch {
+    return undefined;
+  }
+}
+
 export interface GuildhallOptions {
   /** Active run id under `.guild/runs/`. Defaults to "current". */
   runId?: string;
@@ -100,6 +134,10 @@ export default Plugin.define({
     // tier-dispatch hook bound to a worker session (issue #7); with no tier
     // chains configured the tracker stays empty and lookups return undefined.
     const tracker = new TierDispatchTracker();
+    // Launch hook 2 (issue #11): every internal prompt into a live session
+    // (command templates, stall nudges) goes through this one gate.
+    const gate = new InjectionGate();
+    const injector = createInjector(gate, (input) => context.session.prompt(input));
     const toolDeps: GuildToolDeps = {
       workspaceRoot,
       runId,
@@ -107,10 +145,11 @@ export default Plugin.define({
       planPath,
       sandboxed: options.sandboxed ?? false,
       quest: (sessionID) => (options.quest ?? false) || questSessions.isQuest(sessionID),
-      // Stall nudges ride the host session prompt (steer delivery); the
-      // ledger `nudge_sent` event stays the durable record (issue #6).
+      // Stall nudges ride the host session prompt (steer delivery) through
+      // the injection gate in skip mode; the ledger `nudge_sent` event
+      // stays the durable record (issues #6/#11).
       nudgeSession: async (sessionID, text) => {
-        await context.session.prompt({ sessionID, text, delivery: 'steer' });
+        await injector(sessionID, text, 'steer', 'skip');
       },
       isolated: options.isolated ?? false,
       env: process.env,
@@ -163,6 +202,7 @@ export default Plugin.define({
       plansDir,
       maxNodes: config.caps.maxNodes,
       stopRun: async (planName) => stopRun(toolDeps, toolsState, planName ? { plan: planName } : {}),
+      inject: injector,
     });
     await installQuestHook(context, {
       sessions: questSessions,
@@ -173,6 +213,21 @@ export default Plugin.define({
       sessions: questSessions,
       planPath,
       ...(cue ? { cue } : {}),
+      inject: injector,
+    });
+    // Launch hook 5 (issue #11): one pointer line after compaction. The
+    // model.request hook names compaction requests; the marker is spent
+    // by the next prompt hook for that session, which appends the line
+    // to the prompt in flight. Never graph state, never the system
+    // prompt, and only while a run is actually active.
+    const compactedSessions = new Set<string>();
+    await context.session.hook('model.request', (event) => {
+      if (event.kind === 'compaction') compactedSessions.add(event.sessionID);
+    });
+    await context.session.hook('prompt', (input) => {
+      if (!compactedSessions.delete(input.sessionID)) return;
+      const pointer = compactionPointer(toolDeps, tracker, input.sessionID);
+      if (pointer) input.prompt.text = `${input.prompt.text}\n${pointer}`;
     });
     // Tier-chain fallback (issue #7) and done-command shell enforcement
     // (issue #8). The tracker hooks install unconditionally: binding a
@@ -206,10 +261,16 @@ export default Plugin.define({
       });
       await context.tool.hook('execute.after', async (event) => {
         if (event.tool === 'shell') {
-          captureShellToolResult(toolDeps, tracker, event.sessionID, event.id, event);
+          const saved = captureShellToolResult(toolDeps, tracker, event.sessionID, event.id, event);
+          truncateToolResult(toolDeps, tracker, event.sessionID, event.id, event, saved);
           return;
         }
-        if (event.tool !== 'subagent') return;
+        if (event.tool !== 'subagent') {
+          // Launch hook 4 for the other tools a node worker uses: only
+          // attributed, oversized results are truncated (and persisted).
+          truncateToolResult(toolDeps, tracker, event.sessionID, event.id, event);
+          return;
+        }
         if (event.status === 'completed') {
           const sessionID = extractSessionID(event.result);
           if (sessionID) tracker.bind(event.id, sessionID);

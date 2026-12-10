@@ -74,7 +74,9 @@ export const GUILD_AGENTS: Readonly<Record<string, GuildAgentConfig>> = {
       'then call guild_report with a short summary and the evidence for it.',
       'Shell commands you run pass the done policy: only allowlisted commands execute, anything',
       'else is refused before it runs, so inspect files with read tools instead of probing with',
-      'shell commands. Never spawn subagents.',
+      'shell commands. Oversized tool outputs are truncated in your session with a pointer;',
+      'the full text is saved under your node\'s artifacts - read that file if you need the tail.',
+      'Never spawn subagents.',
     ].join(' '),
     permissions: [
       { action: 'edit', resource: '*', effect: 'allow' },

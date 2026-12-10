@@ -18,6 +18,7 @@
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import { decideDone, DONE_TIMEOUT_MS, scrubEnv } from '../core/done-policy.ts';
+import { truncateOversizedOutput } from '../core/notes.ts';
 import { redactText } from '../core/redact.ts';
 import type { TierDispatchTracker } from './dispatch.ts';
 import { errorMessage } from './dispatch.ts';
@@ -121,14 +122,70 @@ export function captureShellToolResult(
   sessionID: string,
   callID: string,
   event: { status?: unknown; result?: unknown; error?: unknown },
-): void {
+): string | undefined {
   const node = findSessionNode(baseDeps, tracker, sessionID);
-  if (!node) return;
+  if (!node) return undefined;
   const deps = resolveRunDeps(baseDeps, node.planName ? { plan: node.planName } : {});
   const safe = callID.replace(/[^A-Za-z0-9_-]/g, '-');
   const dir = join(deps.runDir, 'nodes', node.nodeId, 'artifacts');
   mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, `shell-${safe}.log`), redactText(resultText(event), deps.env ?? process.env), 'utf8');
+  const path = join(dir, `shell-${safe}.log`);
+  writeFileSync(path, redactText(resultText(event), deps.env ?? process.env), 'utf8');
+  return path;
+}
+
+/**
+ * Launch hook 4 (issue #11): when a node-attributed tool call's output
+ * exceeds 32 KB, replace the result the session sees with the truncated
+ * head plus a pointer line; the full text lives under the node's
+ * artifacts. Shell calls pass the path captureShellToolResult just wrote;
+ * other tools persist here, and only when oversized. Returns true when
+ * the result was truncated. Errors are never truncated.
+ */
+export function truncateToolResult(
+  baseDeps: GuildToolDeps,
+  tracker: TierDispatchTracker,
+  sessionID: string,
+  callID: string,
+  event: { status?: unknown; result?: unknown; error?: unknown },
+  savedPath?: string,
+): boolean {
+  if (event.status !== 'completed') return false;
+  const node = findSessionNode(baseDeps, tracker, sessionID);
+  if (!node) return false;
+  const deps = resolveRunDeps(baseDeps, node.planName ? { plan: node.planName } : {});
+  const text = resultText(event);
+  let path = savedPath;
+  if (!path) {
+    if (truncateOversizedOutput(text, '') === text) return false;
+    const safe = callID.replace(/[^A-Za-z0-9_-]/g, '-');
+    const dir = join(deps.runDir, 'nodes', node.nodeId, 'artifacts');
+    mkdirSync(dir, { recursive: true });
+    path = join(dir, `tool-${safe}.log`);
+    writeFileSync(path, redactText(text, deps.env ?? process.env), 'utf8');
+  }
+  const truncated = truncateOversizedOutput(text, path);
+  if (truncated === text) return false;
+  applyTruncatedText(event, truncated);
+  return true;
+}
+
+/** Rewrite a completed tool result in place to carry the truncated text. */
+function applyTruncatedText(event: { result?: unknown }, text: string): void {
+  const result = event.result;
+  if (typeof result === 'string') {
+    event.result = text;
+    return;
+  }
+  if (typeof result !== 'object' || result === null) return;
+  const record = result as Record<string, unknown>;
+  record.output = text;
+  if (Array.isArray(record.content)) {
+    record.content =
+      record.content.length > 0 && record.content.every((part) => typeof part === 'string')
+        ? [text]
+        : [{ type: 'text', text }];
+  }
 }
 
 function resultText(event: { status?: unknown; result?: unknown; error?: unknown }): string {
