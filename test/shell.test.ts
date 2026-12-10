@@ -32,6 +32,10 @@ async function setupHost(options: Record<string, unknown> = {}) {
   const root = mkdtempSync(join(tmpdir(), 'guildhall-shell-'));
   execFileSync('git', ['init'], { cwd: root });
   mkdirSync(join(root, '.guild', 'plans'), { recursive: true });
+  // Pin the sandbox off: detection is machine-dependent (agentbox may be
+  // installed) and these tests exercise the null-sandbox done path.
+  mkdirSync(join(root, '.opencode'), { recursive: true });
+  writeFileSync(join(root, '.opencode', 'guildhall.jsonc'), '{ "integrations": { "sandbox": "off" } }', 'utf8');
   writeFileSync(join(root, '.guild', 'plans', 'current.md'), PLAN, 'utf8');
   // Written before any brief, so it lands in the tamper baseline.
   writeFileSync(join(root, 'package.json'), JSON.stringify({ scripts: { test: 'node -e ""' } }), 'utf8');

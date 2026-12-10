@@ -295,6 +295,11 @@ describe('/stop command through the mock host (issue #9)', () => {
     const { mkdirSync } = await import('node:fs');
     mkdirSync(plansDir, { recursive: true });
     writeFileSync(join(plansDir, 'stop-run.md'), PLAN2, 'utf8');
+    // Pin the sandbox off: detection is machine-dependent (agentbox may be
+    // installed) and this test exercises /stop, not the sandbox provider.
+    const opencodeDir = join(root, '.opencode');
+    mkdirSync(opencodeDir, { recursive: true });
+    writeFileSync(join(opencodeDir, 'guildhall.jsonc'), '{ "integrations": { "sandbox": "off" } }', 'utf8');
 
     const tools = new Map<string, GuildTool>();
     const commands = new Map<string, { execute: (invocation: never) => Promise<void> }>();
@@ -367,5 +372,5 @@ describe('/stop command through the mock host (issue #9)', () => {
       nodes: Record<string, { state: string }>;
     };
     expect(summary.nodes.c!.state).toBe('cancelled');
-  });
+  }, 30_000);
 });

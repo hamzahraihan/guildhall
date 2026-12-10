@@ -171,7 +171,7 @@ describe('plugin tier-dispatch wiring', () => {
     mkdirSync(join(root, '.guild', 'plans'), { recursive: true });
     writeFileSync(
       join(root, '.opencode', 'guildhall.jsonc'),
-      '{ "tiers": { "standard": { "models": ["m1", "m2"], "backoffMs": [1] } } }',
+      '{ "tiers": { "standard": { "models": ["m1", "m2"], "backoffMs": [1] } }, "integrations": { "sandbox": "off" } }',
       'utf8',
     );
     writeFileSync(join(root, '.guild', 'plans', 'current.md'), PLAN, 'utf8');
@@ -306,7 +306,7 @@ describe('plugin tier-dispatch wiring', () => {
     mkdirSync(join(root, '.guild', 'plans'), { recursive: true });
     writeFileSync(
       join(root, '.opencode', 'guildhall.jsonc'),
-      '{ "tiers": { "standard": { "models": ["m1", "m2"], "backoffMs": [1] } } }',
+      '{ "tiers": { "standard": { "models": ["m1", "m2"], "backoffMs": [1] } }, "integrations": { "sandbox": "off" } }',
       'utf8',
     );
     writeFileSync(join(root, '.guild', 'plans', 'current.md'), PLAN, 'utf8');
