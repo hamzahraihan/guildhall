@@ -146,12 +146,22 @@ describe('agentbox sandbox runner', () => {
     expect(calls[0]!.args.slice(-3)).toEqual(['npm', 'run', 'test-a']);
   });
 
-  it('routes through WSL with the translated project path and drops Windows env', async () => {
+  it('routes through WSL via a staged native copy and drops Windows env', async () => {
     const root = mkdtempSync(join(tmpdir(), 'guildhall-sandbox-'));
-    const { runner, calls } = fakeRunner({
-      code: 0,
-      stdout: ndjson({ version: 1, type: 'exited', code: 0, timed_out: false }),
-    });
+    const calls: Array<{ file: string; args: readonly string[] }> = [];
+    const runner: AgentboxRunner = async (file, args) => {
+      calls.push({ file, args });
+      const joined = args.join(' ');
+      if (joined.includes('printf %s')) return { code: 0, stdout: '/home/tester', stderr: '', timedOut: false };
+      if (joined.includes('tar --exclude')) return { code: 0, stdout: '', stderr: '', timedOut: false };
+      if (joined.includes('rm -rf')) return { code: 0, stdout: '', stderr: '', timedOut: false };
+      return {
+        code: 0,
+        stdout: ndjson({ version: 1, type: 'exited', code: 0, timed_out: false }),
+        stderr: '',
+        timedOut: false,
+      };
+    };
     const sandbox = createAgentboxSandbox({
       detection: {
         route: { kind: 'wsl', distro: 'Ubuntu-24.04', binaryPath: '/home/x/.cargo/bin/agentbox' },
@@ -167,12 +177,52 @@ describe('agentbox sandbox runner', () => {
       env: { PATH: 'C:\\Windows\\system32', HOME: 'C:\\Users\\x', CARGO_HOME: '/home/x/.cargo' },
     });
     expect(result.exitCode).toBe(0);
-    expect(calls[0]!.file).toBe('wsl.exe');
-    expect(calls[0]!.args.slice(0, 4)).toEqual(['-d', 'Ubuntu-24.04', '--', '/home/x/.cargo/bin/agentbox']);
-    expect(calls[0]!.args).toContain('/mnt/c/work/proj');
-    expect(calls[0]!.args).toContain('CARGO_HOME=/home/x/.cargo');
-    expect(calls[0]!.args.some((arg) => arg.startsWith('PATH='))).toBe(false);
-    expect(calls[0]!.args.some((arg) => arg.startsWith('HOME='))).toBe(false);
+    // Order: resolve $HOME, stage the project, run agentbox, remove the stage.
+    expect(calls).toHaveLength(4);
+    expect(calls[1]!.args.join(' ')).toContain('/mnt/c/work/proj');
+    const runCall = calls[2]!;
+    expect(runCall.file).toBe('wsl.exe');
+    expect(runCall.args.slice(0, 4)).toEqual(['-d', 'Ubuntu-24.04', '--', '/home/x/.cargo/bin/agentbox']);
+    const project = runCall.args[runCall.args.indexOf('--project') + 1]!;
+    expect(project.startsWith('/home/tester/.guildhall-stage/')).toBe(true);
+    expect(runCall.args.some((arg) => arg.startsWith('/mnt/c'))).toBe(false);
+    expect(runCall.args).toContain('CARGO_HOME=/home/x/.cargo');
+    expect(runCall.args.some((arg) => arg.startsWith('PATH='))).toBe(false);
+    expect(runCall.args.some((arg) => arg.startsWith('HOME='))).toBe(false);
+    expect(runCall.args.slice(-2)).toEqual(['cargo', 'test']);
+    expect(calls[3]!.args.join(' ')).toContain('rm -rf');
+    expect(calls[3]!.args.join(' ')).toContain(project);
+  });
+
+  it('fails closed when WSL staging fails and never invokes agentbox', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'guildhall-sandbox-'));
+    const calls: Array<{ file: string; args: readonly string[] }> = [];
+    const runner: AgentboxRunner = async (file, args) => {
+      calls.push({ file, args });
+      const joined = args.join(' ');
+      if (joined.includes('printf %s')) return { code: 0, stdout: '/home/tester', stderr: '', timedOut: false };
+      if (joined.includes('tar --exclude')) return { code: 1, stdout: '', stderr: 'tar: failed', timedOut: false };
+      return { code: 0, stdout: '', stderr: '', timedOut: false };
+    };
+    const sandbox = createAgentboxSandbox({
+      detection: {
+        route: { kind: 'wsl', distro: 'Ubuntu-24.04', binaryPath: '/home/x/.cargo/bin/agentbox' },
+        confinesFs: true,
+        deniesNetwork: true,
+      },
+      runner,
+    });
+    const result = await sandbox.run('cargo test', {
+      cwd: 'C:\\work\\proj',
+      outputPath: out(root),
+      timeoutMs: 2000,
+      env: {},
+    });
+    expect(result.exitCode).toBe(1);
+    expect(readFileSync(out(root), 'utf8')).toContain('could not stage');
+    expect(calls.some((call) => call.args.includes('/home/x/.cargo/bin/agentbox'))).toBe(false);
+    // The partial stage is cleaned up.
+    expect(calls.some((call) => call.args.join(' ').includes('rm -rf'))).toBe(true);
   });
 
   it('surfaces a confinement denial from stderr with the denied line', async () => {

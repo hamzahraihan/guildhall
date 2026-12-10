@@ -2,8 +2,13 @@
  * Agentbox Sandbox provider (issue #13; docs/spec.md section 15). Agentbox
  * is a bubblewrap/landlock command sandbox: it confines the filesystem to a
  * project root and can deny the network (`--net off`). It is Linux-only, so
- * on Windows the provider routes through WSL (`wsl.exe -d <distro> -- ...`)
- * and the project path is translated to its `/mnt/<drive>/...` form.
+ * on Windows the provider routes through WSL (`wsl.exe -d <distro> -- ...`).
+ * Agentbox cannot chdir into drvfs `/mnt/<drive>` project paths (probed on
+ * 0.1.0: bwrap fails under both bind and overlay modes), so the WSL route
+ * first stages a throwaway native copy of the project under the distro's
+ * $HOME and confines the command there. The copy is deleted afterwards and
+ * gate writes inside the sandbox are NOT copied back — only the exit code
+ * and output cross back to the host.
  *
  * Detection is capability-driven, never assumed: `confinesFs` comes from
  * `agentbox doctor` (bubblewrap ok / landlock enforced) and
@@ -281,15 +286,58 @@ export interface AgentboxSandboxOptions {
   readonly runner?: AgentboxRunner;
 }
 
+/** Single-quote a value for a `bash -lc` script string. */
+function wslQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * Stage a copy of the project at WSL-native storage: agentbox cannot chdir
+ * into drvfs mounts. Excludes `.git` and build `target/` dirs. Returns
+ * false when the copy did not complete cleanly (caller fails closed).
+ */
+async function stageProjectWsl(
+  runner: AgentboxRunner,
+  distro: string,
+  wslCwd: string,
+  stagePath: string,
+  timeoutMs: number,
+): Promise<boolean> {
+  const script =
+    `set -o pipefail; mkdir -p ${wslQuote(stagePath)} && ` +
+    `tar --exclude=.git --exclude=target -cf - -C ${wslQuote(wslCwd)} . | tar -xf - -C ${wslQuote(stagePath)}`;
+  try {
+    const res = await runner('wsl.exe', ['-d', distro, '--', 'bash', '-lc', script], Math.max(timeoutMs, 300_000));
+    return res.code === 0 && !res.timedOut;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The confined Sandbox: runs the tokenized done command inside agentbox
  * with `--net off` and the node root as the project. No shell ever sees the
- * command string; agentbox receives an argv vector.
+ * command string; agentbox receives an argv vector. On the WSL route the
+ * project is first staged to native storage (see the file header).
  */
 export function createAgentboxSandbox(options: AgentboxSandboxOptions): Sandbox {
   const { detection } = options;
   const runner = options.runner ?? defaultRunner;
   const { route } = detection;
+  // Resolved lazily on the WSL route (staging root); cached per instance.
+  let wslHome: string | undefined;
+  async function resolveWslHome(): Promise<string | undefined> {
+    if (route.kind !== 'wsl') return undefined;
+    if (wslHome) return wslHome;
+    try {
+      const res = await runner('wsl.exe', ['-d', route.distro, '--', 'bash', '-lc', 'printf %s "$HOME"'], 30_000);
+      const home = res.stdout.trim();
+      if (res.code === 0 && home.startsWith('/')) wslHome = home;
+    } catch {
+      // Fall through: staging fails closed below.
+    }
+    return wslHome;
+  }
   return {
     confinesFs: detection.confinesFs,
     deniesNetwork: detection.deniesNetwork,
@@ -309,6 +357,7 @@ export function createAgentboxSandbox(options: AgentboxSandboxOptions): Sandbox 
 
       let file: string;
       let args: string[];
+      let cleanup: (() => Promise<void>) | undefined;
       if (route.kind === 'native') {
         file = route.binary;
         args = ['run', '--json', '--project', runOptions.cwd, '--net', 'off', '--timeout', String(timeoutSec), '--', ...inner];
@@ -321,18 +370,46 @@ export function createAgentboxSandbox(options: AgentboxSandboxOptions): Sandbox 
           );
           return { exitCode: 1, outputPath: runOptions.outputPath };
         }
+        // Agentbox cannot chdir into drvfs mounts; stage a native copy.
+        const home = await resolveWslHome();
+        const stagePath = home
+          ? `${home}/.guildhall-stage/${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+          : undefined;
+        const staged = stagePath
+          ? await stageProjectWsl(runner, route.distro, wslCwd, stagePath, runOptions.timeoutMs)
+          : false;
+        if (!stagePath || !staged) {
+          writeFileSync(
+            runOptions.outputPath,
+            `refused: could not stage a WSL-native copy of the project for the confined run (agentbox cannot chdir into drvfs paths); cwd: ${runOptions.cwd}\n`,
+          );
+          if (stagePath) {
+            await runner('wsl.exe', ['-d', route.distro, '--', 'bash', '-lc', `rm -rf ${wslQuote(stagePath)}`], 30_000)
+              .catch(() => undefined);
+          }
+          return { exitCode: 1, outputPath: runOptions.outputPath };
+        }
         file = 'wsl.exe';
         args = [
           '-d', route.distro, '--', route.binaryPath,
-          'run', '--json', '--project', wslCwd, '--net', 'off', '--timeout', String(timeoutSec), '--', ...inner,
+          'run', '--json', '--project', stagePath, '--net', 'off', '--timeout', String(timeoutSec), '--', ...inner,
         ];
+        cleanup = async () => {
+          await runner('wsl.exe', ['-d', route.distro, '--', 'bash', '-lc', `rm -rf ${wslQuote(stagePath)}`], 30_000)
+            .catch(() => undefined);
+        };
       }
 
       // Runner owns the child process; an already-aborted signal refuses
       // before spawning. Mid-run aborts land via the runner's backstop
       // timeout (the caller races its own deadline the same way).
-      runOptions.signal?.throwIfAborted();
-      const outcome = await runner(file, args, runOptions.timeoutMs + 5_000);
+      let outcome: AgentboxRunResult;
+      try {
+        runOptions.signal?.throwIfAborted();
+        outcome = await runner(file, args, runOptions.timeoutMs + 5_000);
+      } finally {
+        if (cleanup) await cleanup();
+      }
       const parsed = parseNdjson(outcome.stdout, outcome.stderr);
       let exitCode: number;
       if (parsed.exitCode !== undefined) exitCode = parsed.exitCode;
