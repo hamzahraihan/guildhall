@@ -626,8 +626,8 @@ describe('quest runs (issue #6)', () => {
     };
     expect(summary.quest).toBe(true);
     expect(summary.nodes).toEqual({
-      a: { state: 'done', attempts: 1 },
-      b: { state: 'done', attempts: 1 },
+      a: { state: 'done', attempts: 1, tokens: 0 },
+      b: { state: 'done', attempts: 1, tokens: 0 },
     });
     // A later advance reports the finish without recording it twice.
     const again = await graph.execute({ action: 'next' }, { sessionID: 'gm' });
@@ -718,5 +718,140 @@ nodes:
     expect(events.filter((e) => e.type === 'run_finished')).toHaveLength(1);
     expect(events.at(-1)!.type).toBe('run_finished');
     expect(existsSync(join(deps.runDir, 'summary.json'))).toBe(true);
+  });
+});
+
+describe('token usage accounting', () => {
+  const SINGLE = `# One node
+
+\`\`\`guild-graph
+nodes:
+  - id: a
+    role: construct
+    goal: Build it.
+    writes: [alpha.txt]
+    done: npm run test
+\`\`\`
+`;
+
+  function usageToolset(deps: GuildToolDeps) {
+    const tools = createGuildTools(deps);
+    const graph = tools.find((t) => t.name === 'guild_graph')!;
+    const report = tools.find((t) => t.name === 'guild_report')!;
+    return { graph, report };
+  }
+
+  it('records report-time usage and tops up to the session total at finish', async () => {
+    const { deps } = fixture(SINGLE);
+    const totals = new Map<string, number>([['ses_w', 1000]]);
+    deps.tokensForSession = async (sessionID) => totals.get(sessionID);
+    const { graph, report } = usageToolset(deps);
+
+    await graph.execute({ action: 'next' }, { sessionID: 'gm' });
+    await graph.execute({ action: 'brief', nodeId: 'a' }, { sessionID: 'gm' });
+    const reported = await report.execute({ nodeId: 'a', status: 'done', summary: 'built it' }, { sessionID: 'ses_w' });
+    expect(reported.output).toContain('flagged for independent review');
+    expect(ledger(deps).readAll().filter((e) => e.type === 'usage')).toEqual([
+      expect.objectContaining({ payload: { id: 'a', tokens: 1000 } }),
+    ]);
+    const mid = ledger(deps).fold();
+    expect(mid.nodes.a!.state.tokens).toBe(1000);
+    expect(mid.usage.tokens).toBe(1000);
+
+    // The session keeps burning tokens after the report (final steps);
+    // finishing tops the ledger up to the host-reported total.
+    totals.set('ses_w', 1400);
+    const approved = await graph.execute({ action: 'review', nodeId: 'a', verdict: 'approve' }, { sessionID: 'gm' });
+    expect(approved.output).toContain('review approved');
+
+    const events = ledger(deps).readAll();
+    expect(events.filter((e) => e.type === 'usage').map((e) => (e.payload as { tokens: number }).tokens)).toEqual([1000, 400]);
+    const summary = JSON.parse(readFileSync(join(deps.runDir, 'summary.json'), 'utf8')) as {
+      tokens: number;
+      nodes: Record<string, { state: string; tokens: number }>;
+    };
+    expect(summary.tokens).toBe(1400);
+    expect(summary.nodes.a).toMatchObject({ state: 'done', tokens: 1400 });
+  });
+
+  it('emits no usage events when no token source is configured', async () => {
+    const { deps } = fixture(SINGLE);
+    const { graph, report } = usageToolset(deps);
+    await graph.execute({ action: 'next' }, { sessionID: 'gm' });
+    await graph.execute({ action: 'brief', nodeId: 'a' }, { sessionID: 'gm' });
+    await report.execute({ nodeId: 'a', status: 'done', summary: 'built it' }, { sessionID: 'ses_w' });
+    await graph.execute({ action: 'review', nodeId: 'a', verdict: 'approve' }, { sessionID: 'gm' });
+    expect(ledger(deps).readAll().some((e) => e.type === 'usage')).toBe(false);
+    const summary = JSON.parse(readFileSync(join(deps.runDir, 'summary.json'), 'utf8')) as { tokens: number };
+    expect(summary.tokens).toBe(0);
+  });
+
+  it('fails open nodes with over_budget when the run token ceiling is hit', async () => {
+    const plan = `# Two roots
+
+\`\`\`guild-graph
+nodes:
+  - id: a
+    role: scout
+    goal: Look.
+  - id: b
+    role: construct
+    goal: Build it.
+    writes: [beta.txt]
+    done: npm run test
+\`\`\`
+`;
+    const { deps } = fixture(plan);
+    deps.caps = { maxNodes: 24, maxAttempts: 2, maxTokens: 500 };
+    deps.tokensForSession = async (sessionID) => (sessionID === 'ses_a' ? 1000 : undefined);
+    const { graph, report } = usageToolset(deps);
+
+    await graph.execute({ action: 'next' }, { sessionID: 'gm' });
+    await graph.execute({ action: 'brief', nodeId: 'a' }, { sessionID: 'gm' });
+    await report.execute({ nodeId: 'a', status: 'done', summary: 'looked' }, { sessionID: 'ses_a' });
+    await graph.execute({ action: 'review', nodeId: 'a', verdict: 'approve' }, { sessionID: 'gm' });
+
+    const next = await graph.execute({ action: 'next' }, { sessionID: 'gm' });
+    expect(next.output).toContain('failed: b (over_budget, run token ceiling 1000 >= 500)');
+    const events = ledger(deps).readAll();
+    const run = ledger(deps).fold();
+    expect(run.nodes.b!.state).toMatchObject({ state: 'failed', reason: 'over_budget', attempts: 0 });
+    expect(events.some((e) => e.type === 'node_dispatched' && (e.payload as { id?: string }).id === 'b')).toBe(false);
+    expect(events.filter((e) => e.type === 'run_finished')).toHaveLength(1);
+    expect(existsSync(join(deps.runDir, 'summary.json'))).toBe(true);
+  });
+
+  it('blocks a retry over the per-node token budget with over_budget', async () => {
+    const plan = `# One node, small budget
+
+\`\`\`guild-graph
+nodes:
+  - id: a
+    role: construct
+    goal: Build it.
+    writes: [alpha.txt]
+    done: npm run test
+    maxTokens: 100
+\`\`\`
+`;
+    const { deps } = fixture(plan);
+    let gateRuns = 0;
+    deps.runCommand = async () => {
+      gateRuns += 1;
+      return gateRuns === 1 ? 1 : 0;
+    };
+    deps.tokensForSession = async () => 150;
+    const { graph, report } = usageToolset(deps);
+
+    await graph.execute({ action: 'next' }, { sessionID: 'gm' });
+    await graph.execute({ action: 'brief', nodeId: 'a' }, { sessionID: 'gm' });
+    const first = await report.execute({ nodeId: 'a', status: 'done', summary: 'try one' }, { sessionID: 'ses_w' });
+    expect(first.output).toContain('failed');
+
+    const next = await graph.execute({ action: 'next' }, { sessionID: 'gm' });
+    expect(next.output).toContain('failed: a (over_budget, per-node budget 150 >= 100)');
+    expect(next.output).not.toContain('retry: a');
+    const run = ledger(deps).fold();
+    expect(run.nodes.a!.state).toMatchObject({ state: 'failed', reason: 'over_budget', tokens: 150 });
   });
 });
