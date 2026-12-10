@@ -174,7 +174,7 @@ describe('agentbox sandbox runner', () => {
       cwd: 'C:\\work\\proj',
       outputPath: out(root),
       timeoutMs: 2000,
-      env: { PATH: 'C:\\Windows\\system32', HOME: 'C:\\Users\\x', CARGO_HOME: '/home/x/.cargo' },
+      env: { PATH: 'C:\\Windows\\system32', HOME: 'C:\\Users\\x', CARGO_HOME: '/home/x/.cargo', USERNAME: 'Asep Saepuloh', PATHEXT: '.COM;.EXE;.BAT' },
     });
     expect(result.exitCode).toBe(0);
     // Order: resolve $HOME, stage the project, run agentbox, remove the stage.
@@ -187,6 +187,8 @@ describe('agentbox sandbox runner', () => {
     expect(project.startsWith('/home/tester/.guildhall-stage/')).toBe(true);
     expect(runCall.args.some((arg) => arg.startsWith('/mnt/c'))).toBe(false);
     expect(runCall.args).toContain('CARGO_HOME=/home/x/.cargo');
+    // Spaced/semicolon values would corrupt wsl.exe argv joining (bare `env` false pass).
+    expect(runCall.args.some((arg) => arg.includes('Saepuloh') || arg.includes('.COM'))).toBe(false);
     expect(runCall.args.some((arg) => arg.startsWith('PATH='))).toBe(false);
     expect(runCall.args.some((arg) => arg.startsWith('HOME='))).toBe(false);
     expect(runCall.args.slice(-2)).toEqual(['cargo', 'test']);

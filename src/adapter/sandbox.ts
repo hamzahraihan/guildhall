@@ -225,7 +225,13 @@ function defaultRunner(file: string, args: readonly string[], timeoutMs: number)
  * Portable env pairs forwarded into the confined command through an inner
  * `/usr/bin/env` argv prefix (agentbox scrubs the ambient environment).
  * Windows-path values and HOME are dropped: agentbox constructs the inner
- * PATH/HOME itself, and Windows values are meaningless inside WSL.
+ * PATH/HOME itself, and Windows values are meaningless inside WSL. Values
+ * outside a safe charset are dropped too: wsl.exe re-joins its argv into a
+ * command line the Linux side re-splits, so a spaced value (USERNAME
+ * "Asep Saepuloh") or a semicolon list (PATHEXT ".COM;.EXE") shifts the
+ * inner argv and `env` ends up running with no utility - printing the
+ * environment and exiting 0 without ever running the command (a false
+ * gate pass, seen live).
  */
 function portableEnvPairs(env: Readonly<Record<string, string>>): string[] {
   const pairs: string[] = [];
@@ -233,7 +239,7 @@ function portableEnvPairs(env: Readonly<Record<string, string>>): string[] {
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
     if (key.toUpperCase() === 'HOME') continue;
     const value = env[key]!;
-    if (!value || value.includes('\\') || /^[A-Za-z]:/.test(value)) continue;
+    if (!/^[A-Za-z0-9_@%+=:,.\/-]+$/.test(value)) continue;
     pairs.push(`${key}=${value}`);
   }
   return pairs;
