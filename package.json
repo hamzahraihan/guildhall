@@ -18,7 +18,8 @@
     "knip": "knip",
     "check": "bun run typecheck && bun run lint && bun run knip && bun run test",
     "build": "tsc -p tsconfig.build.json",
-    "sim": "node src/sim/cli.ts"
+    "sim": "node src/sim/cli.ts",
+    "eval-check": "node eval/flaky-check.mjs"
   },
   "devDependencies": {
     "@opentui/core": "^0.9.17",

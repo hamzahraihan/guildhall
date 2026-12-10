@@ -1,0 +1,5 @@
+{
+  // Gauntlet profile guildhall-retry2: the default caps.maxAttempts of 2, so
+  // the retry after the fixture's first gate failure succeeds.
+  "caps": { "maxAttempts": 2 }
+}
