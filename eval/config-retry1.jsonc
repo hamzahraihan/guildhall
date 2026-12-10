@@ -1,5 +1,4 @@
 {
-  // Gauntlet profile guildhall-retry1: one attempt only, so the fixture's
-  // by-design first gate failure fails the node (and the trial).
-  "caps": { "maxAttempts": 1 }
+  "caps": { "maxAttempts": 1 },
+  "integrations": { "sandbox": "off" }
 }
