@@ -36,7 +36,7 @@ import { capNote } from '../core/notes.ts';
 import { judgeReport, type DoneEvidence, type ReportVerdict } from '../core/report.ts';
 import { MAX_STALL_NUDGES, nodeActivity, stallActions } from '../core/stall.ts';
 import { chainExhausted, providerFailureCounts } from '../core/tiers.ts';
-import { isTerminal, type NodeRecord, type NodeSpec, type Plan, type RunState } from '../core/types.ts';
+import { isSettled, isTerminal, type NodeRecord, type NodeSpec, type Plan, type RunState } from '../core/types.ts';
 import { mergeBranchOrder, type GitWorkspace } from './workspace.ts';
 
 /** Minimal context a tool needs; the host passes a superset. */
@@ -356,6 +356,19 @@ function graphTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
 }
 
 /** Apply the pending transitions and append their events. */
+/** Node ids whose tier chain is exhausted by provider failures (spec s7). */
+function exhaustedProviderNodes(deps: GuildToolDeps, specs: readonly NodeSpec[], store: LedgerStore): Set<string> {
+  const exhausted = new Set<string>();
+  if (!deps.guildhallConfig) return exhausted;
+  const failures = providerFailureCounts(store.readAll());
+  for (const spec of specs) {
+    if (chainExhausted(deps.guildhallConfig.tiers[spec.tier], failures.get(spec.id) ?? 0)) {
+      exhausted.add(spec.id);
+    }
+  }
+  return exhausted;
+}
+
 async function advance(
   deps: GuildToolDeps,
   state: ToolsState,
@@ -380,15 +393,7 @@ async function advance(
   );
   // Tier chains exhausted by provider failures settle their nodes without
   // consuming the remaining attempts (issue #7, docs/spec.md section 7).
-  const failures = providerFailureCounts(store.readAll());
-  const exhausted = new Set<string>();
-  if (deps.guildhallConfig) {
-    for (const spec of plan.nodes) {
-      if (chainExhausted(deps.guildhallConfig.tiers[spec.tier], failures.get(spec.id) ?? 0)) {
-        exhausted.add(spec.id);
-      }
-    }
-  }
+  const exhausted = exhaustedProviderNodes(deps, plan.nodes, store);
   const result = next(records, exhausted.size > 0 ? { exhausted } : undefined);
   for (const id of result.ready) store.append('node_ready', { id });
   for (const id of result.retry) store.append('node_ready', { id });
@@ -1184,15 +1189,30 @@ async function applyStalls(
 }
 
 /**
- * When every node is terminal, close the run exactly once: `run_finished`
+ * When every node is settled, close the run exactly once: `run_finished`
  * in the ledger plus `summary.json` beside it (final states, attempts,
  * tokens, degradations, result branch) for offline readers (spec s3).
+ * Settled means `isSettled` (terminal and not a retryable failure) or a
+ * provider-chain-exhausted failure, which never retries either. Using
+ * mere terminality here closed runs early while a retry was pending.
  */
 function finishIfSettled(deps: GuildToolDeps, state: ToolsState, store: LedgerStore, run: RunState): void {
   if (run.finished) return;
   const ids = Object.keys(run.nodes);
   if (ids.length === 0) return;
-  if (!ids.every((id) => isTerminal(run.nodes[id]!.state.state))) return;
+  const exhausted = exhaustedProviderNodes(
+    deps,
+    Object.values(run.nodes).map((record) => record.spec),
+    store,
+  );
+  if (
+    !ids.every((id) => {
+      const record = run.nodes[id]!;
+      return isSettled(record.spec, record.state) || exhausted.has(id);
+    })
+  ) {
+    return;
+  }
   const resultBranch = state.resultBranches.get(deps.runDir);
   if (resultBranch) run.resultBranch = resultBranch;
   store.append('run_finished', resultBranch ? { resultBranch } : {});

@@ -37,6 +37,8 @@ function fixture(plan = PLAN): Fixture {
   const root = mkdtempSync(join(tmpdir(), 'guildhall-adapter-'));
   const planPath = join(root, 'plan.md');
   writeFileSync(planPath, plan, 'utf8');
+  mkdirSync(join(root, '.opencode'), { recursive: true });
+  writeFileSync(join(root, '.opencode', 'guildhall.jsonc'), '{ "integrations": { "sandbox": "off" } }', 'utf8');
   const changed: string[] = [];
   let clock = 0;
   const deps: GuildToolDeps = {
@@ -675,5 +677,46 @@ nodes:
     expect(run.nodes.c!.state.attempts).toBe(1);
     expect(run.nodes.d!.state.state).toBe('skipped');
     expect(ledger(deps).readAll().filter((e) => e.type === 'nudge_sent')).toHaveLength(2);
+  });
+
+  it('does not finish the run while a failed attempt can still retry', async () => {
+    const single = `# One node
+
+\`\`\`guild-graph
+nodes:
+  - id: a
+    role: construct
+    goal: Build it.
+    writes: [alpha.txt]
+    done: npm run test
+\`\`\`
+`;
+    const { deps } = fixture(single);
+    let gateRuns = 0;
+    deps.runCommand = async () => {
+      gateRuns += 1;
+      return gateRuns === 1 ? 1 : 0;
+    };
+    const graph = tool(deps, 'guild_graph');
+    const report = tool(deps, 'guild_report');
+
+    expect((await graph.execute({ action: 'next' }, { sessionID: 'gm' })).output).toContain('ready: a');
+    await graph.execute({ action: 'brief', nodeId: 'a' }, { sessionID: 'gm' });
+    const first = await report.execute({ nodeId: 'a', status: 'done', summary: 'try one' }, { sessionID: 'ses_w' });
+    expect(first.output).toContain('failed');
+    // A retryable failure settles nothing: no summary, no run_finished yet.
+    expect(existsSync(join(deps.runDir, 'summary.json'))).toBe(false);
+    expect(ledger(deps).readAll().some((e) => e.type === 'run_finished')).toBe(false);
+
+    expect((await graph.execute({ action: 'next' }, { sessionID: 'gm' })).output).toContain('retry: a');
+    await graph.execute({ action: 'brief', nodeId: 'a' }, { sessionID: 'gm' });
+    const second = await report.execute({ nodeId: 'a', status: 'done', summary: 'try two' }, { sessionID: 'ses_w' });
+    expect(second.output).toContain('flagged for independent review');
+    await approveReview(graph, 'a');
+
+    const events = ledger(deps).readAll();
+    expect(events.filter((e) => e.type === 'run_finished')).toHaveLength(1);
+    expect(events.at(-1)!.type).toBe('run_finished');
+    expect(existsSync(join(deps.runDir, 'summary.json'))).toBe(true);
   });
 });
