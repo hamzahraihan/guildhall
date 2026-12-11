@@ -126,6 +126,7 @@ export default Plugin.define({
     // updates this holder, toolDeps.guildhallConfig, and the host agent
     // registry (hidden flags) without a restart.
     let currentAgents = config.agents;
+    let currentAgentModels = config.agentModels;
     const registeredAgents = new Set<string>();
     const cleanups: Array<() => void> = [];
     const runId = options.runId ?? 'current';
@@ -256,6 +257,18 @@ export default Plugin.define({
     // so re-enabling is a flag flip). The Arbiter stays opt-in
     // (agents.arbiter defaults off): when enabled it replaces the built-in
     // reviewer as the agent named on review lines (issue #10).
+    // Parse "provider/model[#variant]" into the Agent.Info.model struct the
+    // host draft expects ({id, providerID, variant?} with branded ids).
+    const parseModelRef = (value: string | undefined) => {
+      if (!value) return undefined;
+      const hash = value.indexOf('#');
+      const bare = hash >= 0 ? value.slice(0, hash) : value;
+      const variant = hash >= 0 ? value.slice(hash + 1) : undefined;
+      const slash = bare.indexOf('/');
+      const providerID = slash >= 0 ? bare.slice(0, slash) : '';
+      const id = slash >= 0 ? bare.slice(slash + 1) : bare;
+      return { providerID, id, ...(variant ? { variant } : {}) };
+    };
     await context.agent.transform((editor) => {
       for (const [id, agentConfig] of Object.entries(GUILD_AGENTS)) {
         const enabled = (currentAgents as Record<string, boolean>)[id] ?? false;
@@ -267,11 +280,17 @@ export default Plugin.define({
           continue;
         }
         registeredAgents.add(id);
+        const modelRef = parseModelRef(currentAgentModels[id as keyof typeof currentAgentModels]);
         editor.update(id, (agent) => {
           agent.description = agentConfig.description;
           agent.mode = agentConfig.mode;
           agent.system = agentConfig.system;
           agent.hidden = false;
+          if (modelRef) {
+            agent.model = modelRef as never;
+          } else {
+            delete agent.model;
+          }
           if (agentConfig.permissions) {
             agent.permissions = agentConfig.permissions.map((permission) => ({ ...permission }));
           }
@@ -284,16 +303,20 @@ export default Plugin.define({
     // distinct error; the run's other config stays as loaded at setup.
     const agentPollMs = options.agentPollMs ?? 2000;
     if (agentPollMs > 0) {
-      let lastSignature = JSON.stringify(currentAgents);
+      let lastSignature = JSON.stringify({ agents: currentAgents, agentModels: currentAgentModels });
       let lastWarning = '';
       const timer = setInterval(() => {
         void (async () => {
           try {
             const fresh = loadGuildhallConfig({ workspaceRoot });
-            const signature = JSON.stringify(fresh.config.agents);
+            const signature = JSON.stringify({
+              agents: fresh.config.agents,
+              agentModels: fresh.config.agentModels,
+            });
             if (signature === lastSignature) return;
             lastSignature = signature;
             currentAgents = fresh.config.agents;
+            currentAgentModels = fresh.config.agentModels;
             toolDeps.guildhallConfig = fresh.config;
             const reload = (context.agent as { reload?: unknown }).reload;
             if (typeof reload === 'function') {

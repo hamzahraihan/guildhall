@@ -48,7 +48,10 @@ export async function writeAgentToggle(
     }
   }
   const agents = isRecord(parsed['agents']) ? { ...parsed['agents'] } : {};
-  agents[id] = enabled;
+  const existing = agents[id];
+  // Preserve the {enabled, model} object form (and any model pin in it);
+  // a boolean entry is replaced wholesale, matching config resolution.
+  agents[id] = isRecord(existing) ? { ...existing, enabled } : enabled;
   parsed['agents'] = agents;
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, `${JSON.stringify(parsed, null, 2)}\n`, 'utf8');

@@ -38,6 +38,8 @@ export interface GuildhallConfig {
     readonly arbiter: boolean;
     readonly cartographer: boolean;
   };
+  /** Per-agent model pins (`"provider/model"` or `"provider/model#variant"`) from the `{enabled, model}` object form under `agents.<id>`. Absent = host/default model. */
+  readonly agentModels: Partial<Record<'guildmaster' | 'cartographer' | 'scout' | 'construct' | 'reviewer' | 'arbiter', string>>;
   /** Plan and run directories, relative to the workspace root unless absolute. */
   readonly paths: { readonly plansDir: string; readonly runsDir: string };
   readonly ledger: { readonly snapshotEvery: number };
@@ -397,8 +399,26 @@ function validateRaw(value: unknown, source: string): { raw: Raw; warnings: stri
     );
     const cleanAgents: Raw = {};
     for (const key of ['guildmaster', 'scout', 'construct', 'reviewer', 'cartographer', 'arbiter']) {
-      const parsed = expectBoolean(agents, key, `agents.${key}`, issues);
-      if (parsed !== undefined) cleanAgents[key] = parsed;
+      const entry = agents[key];
+      if (entry === undefined) continue;
+      if (typeof entry === 'boolean') {
+        cleanAgents[key] = entry;
+      } else if (isRecord(entry)) {
+        warnUnknownKeys(entry, new Set(['enabled', 'model']), `agents.${key}`, source, warnings);
+        const clean: Raw = {};
+        const enabled = expectBoolean(entry, 'enabled', `agents.${key}.enabled`, issues);
+        if (enabled !== undefined) clean['enabled'] = enabled;
+        if (entry['model'] !== undefined) {
+          if (typeof entry['model'] === 'string' && entry['model'].trim() !== '') {
+            clean['model'] = entry['model'];
+          } else {
+            issues.push(`agents.${key}.model: expected a non-empty model string`);
+          }
+        }
+        cleanAgents[key] = clean;
+      } else {
+        issues.push(`agents.${key}: expected a boolean or an {enabled, model} object`);
+      }
     }
     raw['agents'] = cleanAgents;
   }
@@ -473,6 +493,21 @@ function resolve(merged: Raw): GuildhallConfig {
   if (typeof capsRaw['maxTokens'] === 'number') caps.maxTokens = capsRaw['maxTokens'];
 
   const agentsRaw = isRecord(merged['agents']) ? merged['agents'] : {};
+  // Agent entries accept boolean shorthand or {enabled?, model?} objects.
+  const agentEnabled = (key: string, defaultOn: boolean): boolean => {
+    const entry = agentsRaw[key];
+    if (typeof entry === 'boolean') return entry;
+    if (isRecord(entry) && typeof entry['enabled'] === 'boolean') return entry['enabled'];
+    return defaultOn;
+  };
+  const agentModelPins = (): GuildhallConfig['agentModels'] => {
+    const pins: Record<string, string> = {};
+    for (const key of ['guildmaster', 'scout', 'construct', 'reviewer', 'cartographer', 'arbiter']) {
+      const entry = agentsRaw[key];
+      if (isRecord(entry) && typeof entry['model'] === 'string' && entry['model'] !== '') pins[key] = entry['model'];
+    }
+    return pins;
+  };
   const pathsRaw = isRecord(merged['paths']) ? merged['paths'] : {};
   const ledgerRaw = isRecord(merged['ledger']) ? merged['ledger'] : {};
   const integrationsRaw = isRecord(merged['integrations']) ? merged['integrations'] : {};
@@ -484,6 +519,7 @@ function resolve(merged: Raw): GuildhallConfig {
     caps: Caps;
     doneAllowlist: readonly string[];
     agents: GuildhallConfig['agents'];
+    agentModels: GuildhallConfig['agentModels'];
     paths: GuildhallConfig['paths'];
     ledger: GuildhallConfig['ledger'];
     integrations: GuildhallConfig['integrations'];
@@ -493,13 +529,14 @@ function resolve(merged: Raw): GuildhallConfig {
     caps,
     doneAllowlist: (merged['doneAllowlist'] as string[] | undefined) ?? [...DEFAULT_DONE_ALLOWLIST],
     agents: {
-      guildmaster: agentsRaw['guildmaster'] !== false,
-      scout: agentsRaw['scout'] !== false,
-      construct: agentsRaw['construct'] !== false,
-      reviewer: agentsRaw['reviewer'] !== false,
-      arbiter: agentsRaw['arbiter'] === true,
-      cartographer: agentsRaw['cartographer'] === true,
+      guildmaster: agentEnabled('guildmaster', true),
+      scout: agentEnabled('scout', true),
+      construct: agentEnabled('construct', true),
+      reviewer: agentEnabled('reviewer', true),
+      arbiter: agentEnabled('arbiter', false),
+      cartographer: agentEnabled('cartographer', false),
     },
+    agentModels: agentModelPins(),
     paths: {
       plansDir: (pathsRaw['plansDir'] as string | undefined) ?? '.guild/plans',
       runsDir: (pathsRaw['runsDir'] as string | undefined) ?? '.guild/runs',
