@@ -1,7 +1,7 @@
 /**
  * TUI sidebar widget (issue #15), styled on oh-my-opencode-slim's sidebar:
  * a separate TUI entry (`./tui` export) that claims the host's
- * `sidebar.content` slot and renders a bordered Guildhall panel - a
+ * `sidebar.content` slot and renders a Guildhall panel - a
  * collapsible header with an accent title chip and the plugin version, a
  * Run label/value row (plus degraded/result rows when present), one compact
  * clickable row per Guildhall agent (expanding a row lists that agent's
@@ -773,9 +773,6 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
         <box
           width="100%"
           flexDirection="column"
-          border={true}
-          borderStyle="single"
-          {...(palette.border !== undefined ? { borderColor: palette.border } : {})}
           paddingTop={1}
           paddingBottom={1}
           paddingRight={1}
