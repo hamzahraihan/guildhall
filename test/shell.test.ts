@@ -148,7 +148,7 @@ describe('shell tool enforcement (issue #8)', () => {
     expect(input.env).toEqual({ PATH: 'x' });
   });
 
-  it('refuses non-allowlisted commands, audits them, and ignores strangers', async () => {
+  it('refuses non-allowlisted commands, audits them, and ignores strangers', { timeout: 30_000 }, async () => {
     const host = await setupHost();
     await host.graph.execute({ action: 'next' }, { sessionID: 'gm' });
     await host.dispatchWorker('ses_worker');

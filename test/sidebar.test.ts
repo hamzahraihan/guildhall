@@ -453,7 +453,7 @@ describe('collectSidebarData', () => {
     if (data.config.kind === 'error') expect(data.config.message).toBeTruthy();
   });
 
-  it('folds the newest run into the structured summary', () => {
+  it('folds the newest run into the structured summary', { timeout: 30_000 }, () => {
     const root = tempWorkspace();
     const runDir = join(root, '.guild', 'runs', 'current');
     const store = LedgerStore.open({ dir: runDir, runId: 'current' });

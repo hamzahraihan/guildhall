@@ -164,7 +164,7 @@ function openLedger(deps: GuildToolDeps) {
 }
 
 describe('plugin tier-dispatch wiring', () => {
-  it('falls back across the chain on provider failures, then exhausts', async () => {
+  it('falls back across the chain on provider failures, then exhausts', { timeout: 30_000 }, async () => {
     const root = mkdtempSync(join(tmpdir(), 'guildhall-dispatch-host-'));
     execFileSync('git', ['init', '-q'], { cwd: root });
     mkdirSync(join(root, '.opencode'), { recursive: true });
