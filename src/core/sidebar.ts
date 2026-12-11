@@ -223,6 +223,24 @@ export function latestAgentModelLabel(
   return undefined;
 }
 
+/**
+ * Right-column model label for an agent row, by precedence: the newest
+ * session's host model (truth of what actually ran), else the configured
+ * `agents.<id>.model` pin shortened exactly like a session model
+ * (provider prefix stripped, any variant suffix kept), else undefined so
+ * the column is omitted rather than fabricated.
+ */
+export function agentRowModelLabel(
+  sessions: readonly SidebarSessionLike[],
+  pinnedModel: string | undefined,
+): string | undefined {
+  const sessionLabel = latestAgentModelLabel(sessions);
+  if (sessionLabel !== undefined) return sessionLabel;
+  return pinnedModel !== undefined && pinnedModel.length > 0
+    ? shortModelName(pinnedModel)
+    : undefined;
+}
+
 /** Guildhall agent ids, in AGENTS-section display order (adapter/agents.ts). */
 export const GUILDHALL_AGENT_IDS: readonly string[] = [
   'guildmaster',

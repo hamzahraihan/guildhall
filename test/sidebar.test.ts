@@ -25,6 +25,7 @@ import {
   formatRunSidebarLines,
   formatRunSidebarRows,
   groupSessionsByAgent,
+  agentRowModelLabel,
   latestAgentModelLabel,
   progressBar,
   sessionModelLabel,
@@ -359,6 +360,25 @@ describe('session model labels (agent row right column)', () => {
     expect(latestAgentModelLabel(sessions)).toBe('deep-model');
     expect(latestAgentModelLabel([])).toBeUndefined();
     expect(latestAgentModelLabel([{ id: 'ses_1' }])).toBeUndefined();
+  });
+
+  it('agent row label precedence: session model > configured pin > omit', () => {
+    const withSession: SidebarSessionLike[] = [
+      { id: 'ses_1', model: { id: 'session-model', providerID: 'opencode' } },
+    ];
+    // Session wins over the pin.
+    expect(agentRowModelLabel(withSession, 'opencode/big-pickle')).toBe('session-model');
+    // Pin alone (no sessions): shortened, provider stripped.
+    expect(agentRowModelLabel([], 'opencode/big-pickle')).toBe('big-pickle');
+    // Sessions without models fall through to the pin.
+    expect(agentRowModelLabel([{ id: 'ses_1' }], 'anthropic/claude-sonnet-4')).toBe(
+      'claude-sonnet-4',
+    );
+    // A variant suffix survives shortening.
+    expect(agentRowModelLabel([], 'opencode/big-pickle:high')).toBe('big-pickle:high');
+    // Neither: no column.
+    expect(agentRowModelLabel([], undefined)).toBeUndefined();
+    expect(agentRowModelLabel([{ id: 'ses_1' }], '')).toBeUndefined();
   });
 
   it('collectAgentSessions preserves host session models for the row label', () => {
@@ -1040,6 +1060,75 @@ describe('setupSidebar', () => {
       );
       await settle();
       expect(stateLine()).toContain('on');
+    } finally {
+      if (setup !== undefined) await setup.dispose().catch(() => undefined);
+      cleanup?.();
+    }
+  }, 30_000);
+
+  // Model column precedence: newest session model > configured
+  // agents.<id>.model pin > no column. Scout has a pin but no sessions
+  // (shows the shortened pin), construct has both (session model wins,
+  // pin hidden), reviewer has neither (bare row).
+  it('shows pinned model only as fallback behind the session model', async () => {
+    const root = tempWorkspace();
+    mkdirSync(join(root, '.opencode'), { recursive: true });
+    writeFileSync(
+      join(root, '.opencode', 'guildhall.jsonc'),
+      JSON.stringify({
+        agents: {
+          construct: { model: 'opencode/big-pickle' },
+          scout: { model: 'anthropic/claude-sonnet-4' },
+        },
+      }),
+    );
+    const { ctx, claim } = makeSessionCtx({
+      sessions: [
+        { id: 'ses_root', agent: 'guildmaster', title: 'root' },
+        {
+          id: 'ses_a',
+          agent: 'construct',
+          parentID: 'ses_root',
+          title: 'build the thing',
+          time: { updated: Date.now() },
+          model: { id: 'session-model', providerID: 'opencode' },
+        },
+      ],
+      family: ['ses_root', 'ses_a'],
+    });
+    (ctx as unknown as { location: unknown }).location = { directory: root };
+    let cleanup: (() => void) | undefined;
+    let setup: Awaited<ReturnType<typeof testRender>> | undefined;
+    try {
+      cleanup = setupSidebar(ctx);
+      try {
+        setup = await testRender(
+          () => claim()!.render({ sessionID: 'ses_root' }) as JSX.Element,
+          { width: 40, height: 40 },
+        );
+      } catch (error) {
+        if (/ffi|native|zig|dlopen|shared library/i.test(String(error))) {
+          console.warn('pinned model test skipped: native renderer unavailable', error);
+          return;
+        }
+        throw error;
+      }
+      await setup.flush();
+      await setup.renderOnce();
+      await setup.flush();
+      const frame = setup.captureCharFrame();
+      const lineFor = (agentId: string): string =>
+        frame
+          .split('\n')
+          .find((line) => line.includes(agentId)) ?? '';
+      // (1) Pin with no sessions: shortened pin on the scout row.
+      expect(lineFor('scout')).toContain('claude-sonnet-4');
+      expect(lineFor('scout')).not.toContain('anthropic/');
+      // (2) Both pin and session: session model wins, pin not shown.
+      expect(lineFor('construct')).toContain('session-model');
+      expect(frame).not.toContain('big-pickle');
+      // (3) Neither: bare row, no model text.
+      expect(lineFor('reviewer').trim()).toBe('• reviewer');
     } finally {
       if (setup !== undefined) await setup.dispose().catch(() => undefined);
       cleanup?.();

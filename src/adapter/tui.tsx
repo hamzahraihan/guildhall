@@ -39,7 +39,7 @@ import {
   formatConfigSidebarRows,
   formatRunSidebar,
   groupSessionsByAgent,
-  latestAgentModelLabel,
+  agentRowModelLabel,
   relativeTimeLabel,
   toggleExpandedAgent,
   type RunSidebar,
@@ -75,6 +75,12 @@ export interface SidebarData {
    * those defaults again when the config failed to load).
    */
   readonly agents: Readonly<Record<string, boolean>>;
+  /**
+   * Configured `agents.<id>.model` pins from the same resolved config
+   * (empty when the config failed to load). Fallback for the agent-row
+   * model column behind the newest session's host model.
+   */
+  readonly agentModels: Readonly<Record<string, string>>;
 }
 
 function sidebarAgentEnabled(config: GuildhallConfig | undefined): Record<string, boolean> {
@@ -143,18 +149,19 @@ export function collectSidebarData(options: CollectSidebarOptions): SidebarData 
         : join(workspaceRoot, config.paths.runsDir)
       : join(workspaceRoot, '.guild', 'runs');
   const agents = sidebarAgentEnabled(config);
+  const agentModels: Readonly<Record<string, string>> = config?.agentModels ?? {};
   const runDir = newestRunDir(runsDir);
   if (runDir === undefined) {
-    return { config: configData, run: { kind: 'none' }, agents };
+    return { config: configData, run: { kind: 'none' }, agents, agentModels };
   }
   try {
     const run = LedgerStore.open({ dir: runDir, runId: basename(runDir) }).fold();
     if (Object.keys(run.nodes).length === 0) {
-      return { config: configData, run: { kind: 'none' }, agents };
+      return { config: configData, run: { kind: 'none' }, agents, agentModels };
     }
-    return { config: configData, run: { kind: 'run', run: formatRunSidebar(run) }, agents };
+    return { config: configData, run: { kind: 'run', run: formatRunSidebar(run) }, agents, agentModels };
   } catch {
-    return { config: configData, run: { kind: 'unreadable' }, agents };
+    return { config: configData, run: { kind: 'unreadable' }, agents, agentModels };
   }
 }
 
@@ -1025,8 +1032,10 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
           ? (current.info ?? '#60a5fa')
           : current.textMuted;
     };
+    // Precedence: newest session's host model > configured agents.<id>.model
+    // pin > no column. Both signals are read fresh through this accessor.
     const modelLabel = (): string | undefined =>
-      agentSessions().available ? latestAgentModelLabel(group()) : undefined;
+      agentRowModelLabel(group(), data().agentModels[props.agentId]);
     const hoverKey = `agent:${props.agentId}`;
     const isHovered = (): boolean => hovered() === hoverKey;
     return (
