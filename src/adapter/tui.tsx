@@ -8,9 +8,11 @@
  * sessions in the current session family; clicking a session opens its
  * subagent view), and the config label/value rows. No section headers.
  *
- * Narrow-width rule: label/value rows are one line - the muted label keeps
- * a fixed width and never truncates, while the value ellipsizes at the end
- * only (`wrapMode: 'none'` + `truncate` + `flexShrink: 1`).
+ * Narrow-width rule: the muted label keeps a fixed width and never
+ * truncates. Config values are shortened in core so the default panel fits
+ * one line per row; longer configured values wrap (`wrapMode: 'word'`)
+ * instead of ellipsizing mid-phrase. Only the run row's tail (after the
+ * state word) still truncates.
  *
  * Data is gathered from disk on a 2 s poll; the host re-renders the slot
  * reactively off the signal. A malformed config degrades to an error row
@@ -37,9 +39,11 @@ import {
   formatConfigSidebarRows,
   formatRunSidebar,
   groupSessionsByAgent,
+  latestAgentModelLabel,
   relativeTimeLabel,
   toggleExpandedAgent,
   type RunSidebar,
+  type SidebarModelRefLike,
   type SidebarRow,
   type SidebarSessionLike,
   type SidebarTone,
@@ -321,11 +325,16 @@ function getContrastForeground(
 }
 
 /**
- * Resolve theme colors exactly as slim's `v2ThemeView` does. Color values
- * pass through unfiltered (the host's `hue.interactive[200]` may be an RGBA
- * value opentui accepts directly - filtering to strings dropped the accent
- * chip entirely); only null/undefined are rejected. Unreadable roles stay
- * undefined so the host default rendering applies.
+ * Resolve theme colors exactly as slim's `v2ThemeView` does - the chip
+ * background is `theme.accent`, i.e. `hue.interactive[200]` (verified in
+ * slim's `renderSidebar`/`v2ThemeView`). Color values pass through
+ * unfiltered (the host's `hue.interactive[200]` may be an RGBA value
+ * opentui accepts directly - filtering to strings dropped the accent chip
+ * entirely); only null/undefined are rejected. Unreadable roles stay
+ * undefined so the host default rendering applies. Callers re-resolve on
+ * every render (as slim does via `adapter.theme()`), never capture the
+ * palette once at setup: a theme applied after setup would otherwise
+ * leave the chip showing the pre-theme hue.
  */
 export function resolveSidebarPalette(rawTheme: unknown): SidebarPalette {
   const accent = asSidebarColor(dig(rawTheme, 'hue.interactive.200'));
@@ -429,11 +438,28 @@ function toSidebarSession(raw: unknown): SidebarSessionLike | undefined {
     isRecord(timeRaw) && typeof timeRaw['created'] === 'number' ? timeRaw['created'] : undefined;
   const updated =
     isRecord(timeRaw) && typeof timeRaw['updated'] === 'number' ? timeRaw['updated'] : undefined;
+  // Host `SessionInfo.model` is a ModelRef ({ id, providerID, variant? });
+  // a bare string model is accepted defensively.
+  const modelRaw = raw['model'];
+  let model: SidebarModelRefLike | string | undefined;
+  if (typeof modelRaw === 'string' && modelRaw.length > 0) {
+    model = modelRaw;
+  } else if (isRecord(modelRaw)) {
+    const modelId = asString(modelRaw['id']);
+    const providerID = asString(modelRaw['providerID']);
+    if (modelId !== undefined || providerID !== undefined) {
+      model = {
+        ...(modelId !== undefined ? { id: modelId } : {}),
+        ...(providerID !== undefined ? { providerID } : {}),
+      };
+    }
+  }
   return {
     id,
     ...(agent !== undefined ? { agent } : {}),
     ...(parentID !== undefined ? { parentID } : {}),
     ...(title !== undefined ? { title } : {}),
+    ...(model !== undefined ? { model } : {}),
     ...(created !== undefined || updated !== undefined
       ? {
           time: {
@@ -539,7 +565,15 @@ const MAX_SESSION_ROWS = 8;
 
 export function setupSidebar(ctx: SidebarContextLike): () => void {
   const workspaceRoot = ctx.location?.directory ?? process.cwd();
-  const palette = resolveSidebarPalette(ctx.theme);
+  // Re-resolved on every render, mirroring slim's per-render `adapter.theme()`:
+  // capturing it once at setup can freeze a pre-theme hue (the pale chip).
+  const palette = (): SidebarPalette => {
+    try {
+      return resolveSidebarPalette(ctx.theme);
+    } catch {
+      return {};
+    }
+  };
   const version = readPackageVersion();
   const [data, setData] = createSignal<SidebarData>(collectSidebarData({ workspaceRoot }));
   const [open, setOpen] = createSignal(true);
@@ -567,21 +601,22 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
   const timer = setInterval(refresh, 2000);
 
   const fgFor = (tone: SidebarTone): SidebarColor | undefined => {
+    const current = palette();
     switch (tone) {
       case 'muted':
-        return palette.textMuted;
+        return current.textMuted;
       case 'success':
-        return palette.success;
+        return current.success;
       case 'warning':
-        return palette.warning;
+        return current.warning;
       case 'error':
-        return palette.error;
+        return current.error;
       case 'accent':
-        return palette.accent;
+        return current.accent;
       case 'info':
-        return palette.info ?? palette.textMuted;
+        return current.info ?? current.textMuted;
       default:
-        return palette.text;
+        return current.text;
     }
   };
   const fgProp = (tone: SidebarTone): { fg: SidebarColor } | Record<string, never> => {
@@ -592,10 +627,11 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
     color !== undefined ? { fg: color } : {};
 
   // Slim's preset-row pattern: the muted label keeps a fixed width and never
-  // truncates; the value ellipsizes at the end only. Labels longer than the
-  // 6-cell column (Degraded) widen the column rather than clipping.
-  // Rhythm: rows inside a group sit tight (`marginTop` 0); only the first row
-  // of a group carries the gap above it, and section groups carry more.
+  // truncates. Values wrap at word boundaries so a long configured value
+  // stays fully readable instead of ellipsizing mid-phrase. Labels longer
+  // than the 6-cell column (Degraded) widen the column rather than clipping.
+  // Rhythm (slim's): rows sit tight (`marginTop` 0) with no blank lines
+  // between sections; the single gap is the first row's, under the header.
   const LabelValueRow = (props: {
     label: string;
     value: string;
@@ -611,12 +647,7 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
       >
         {props.label}
       </text>
-      <text
-        {...fgProp(props.tone ?? 'default')}
-        wrapMode="none"
-        truncate={true}
-        flexShrink={1}
-      >
+      <text {...fgProp(props.tone ?? 'default')} wrapMode="word" flexShrink={1}>
         {props.value}
       </text>
     </box>
@@ -668,21 +699,32 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
     );
   };
 
+  // Slim's compact agent row: small status dot, name + count at left, the
+  // model's short name right-aligned. Dot semantics follow slim's
+  // `statusDot`: running in the success color, has-history (sessions exist
+  // but none running) as `✦` in info blue (slim's `#60a5fa`, via the theme
+  // info role), otherwise a muted `•`. The right column is the newest
+  // session's host model (`SessionInfo.model`); with no session model it is
+  // omitted, never fabricated from a tier chain.
   const AgentsSection = () => {
     const sessionsData = agentSessions();
     const expanded = expandedAgent();
+    const current = palette();
     return (
-      <box flexDirection="column" marginTop={2}>
+      <box flexDirection="column">
         {GUILDHALL_AGENT_IDS.map((agentId) => {
           const group = sessionsData.groups.get(agentId) ?? [];
           const count = sessionsData.available ? group.length : 0;
           const isOpen = expanded === agentId;
           const running = group.some((session) => sessionsData.runningIDs.has(session.id));
+          const hasHistory = !running && group.length > 0;
           const dot = running
-            ? palette.success
-            : group.length > 0
-              ? palette.accent
-              : palette.textMuted;
+            ? current.success
+            : hasHistory
+              ? (current.info ?? '#60a5fa')
+              : current.textMuted;
+          const dotGlyph = running ? '● ' : hasHistory ? '✦ ' : '• ';
+          const modelLabel = sessionsData.available ? latestAgentModelLabel(group) : undefined;
           return (
             <box flexDirection="column">
               <box
@@ -701,18 +743,29 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
                   flexDirection="row"
                 >
                   <text {...fgColor(dot)} width={2} flexShrink={0} wrapMode="none">
-                    {'● '}
+                    {dotGlyph}
                   </text>
                   <text {...fgProp('default')} wrapMode="none" truncate={true} flexShrink={1}>
                     {agentId}
                   </text>
                   {count > 0 ? (
                     <text {...fgProp('muted')} wrapMode="none" flexShrink={0}>
-                      {` ▸${count}`}
+                      {isOpen ? ` ▾${count}` : ` ▸${count}`}
                     </text>
                   ) : null}
                 </box>
                 <box flexDirection="row" flexGrow={1} />
+                {modelLabel !== undefined ? (
+                  <text
+                    {...fgProp('muted')}
+                    wrapMode="none"
+                    truncate={true}
+                    flexShrink={1}
+                    marginLeft={1}
+                  >
+                    {modelLabel}
+                  </text>
+                ) : null}
               </box>
               {isOpen ? (
                 <box flexDirection="column">
@@ -730,8 +783,8 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
                     );
                     const title = session.title?.trim() ? session.title : session.id;
                     const sessionDot = sessionsData.runningIDs.has(session.id)
-                      ? palette.success
-                      : palette.textMuted;
+                      ? current.success
+                      : current.textMuted;
                     return (
                       <box
                         width="100%"
@@ -772,7 +825,7 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
   const ConfigSection = () => {
     const config = data().config;
     return (
-      <box flexDirection="column" marginTop={2}>
+      <box flexDirection="column">
         {config.kind === 'error' ? (
           <LabelValueRow label="Config" value={config.message} tone="error" />
         ) : (
@@ -791,6 +844,7 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
         currentSessionID = input.sessionID;
         refreshSessions();
       }
+      const current = palette();
       return (
         <box
           width="100%"
@@ -807,16 +861,16 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
             onMouseDown={() => setOpen((value) => !value)}
           >
             <box flexDirection="row" alignItems="center">
-              <text {...fgColor(palette.text)} width={2} flexShrink={0} wrapMode="none">
+              <text {...fgColor(current.text)} width={2} flexShrink={0} wrapMode="none">
                 {open() ? '▼ ' : '▶ '}
               </text>
               <box
                 paddingRight={1}
-                {...(palette.accent !== undefined
-                  ? { backgroundColor: palette.accent }
+                {...(current.accent !== undefined
+                  ? { backgroundColor: current.accent }
                   : {})}
               >
-                <text {...fgColor(palette.onAccent)}>{'Guildhall'}</text>
+                <text {...fgColor(current.onAccent)}>{'Guildhall'}</text>
               </box>
             </box>
             {version !== undefined ? (

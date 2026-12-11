@@ -76,16 +76,36 @@ function onOff(value: boolean): string {
   return value ? 'on' : 'off';
 }
 
-/** Structured config rows for the sidebar widget (tiers, caps, integrations, agents, cue). */
+/**
+ * Structured config rows for the sidebar widget (tiers, caps, integrations, agents, cue).
+ *
+ * Values are shortened at the source so the default configuration fits the
+ * ~34-cell sidebar on one line (label 6 + gap 1 leaves ~27 cells): tiers
+ * with no chain model are hidden (`default` when none are configured), and
+ * pairs sharing one state share the suffix (`sandbox · workspace auto`,
+ * `arbiter · cartographer off`). Longer configured values wrap in the TUI
+ * rather than ellipsizing mid-phrase.
+ */
 export function formatConfigSidebarRows(config: GuildhallConfig): SidebarRow[] {
   const caps = config.caps;
   const capsValue =
     `${caps.maxNodes} nodes · ${caps.maxAttempts} attempts` +
     (caps.maxTokens !== undefined ? ` · ${caps.maxTokens} tok` : '');
-  const tiersValue = TIER_ORDER.map((tier) => tierBit(config, tier)).join(' · ');
-  const envValue = `sandbox ${config.integrations.sandbox} · workspace ${config.integrations.workspace}`;
+  const configuredTiers = TIER_ORDER.filter((tier) => config.tiers[tier].models.length > 0);
+  const tiersValue =
+    configuredTiers.length === 0
+      ? 'default'
+      : configuredTiers.map((tier) => tierBit(config, tier)).join(' · ');
+  const { sandbox, workspace } = config.integrations;
+  const envValue =
+    sandbox === workspace
+      ? `sandbox · workspace ${sandbox}`
+      : `sandbox ${sandbox} · workspace ${workspace}`;
+  const { arbiter, cartographer } = config.agents;
   const agentsValue =
-    `arbiter ${onOff(config.agents.arbiter)} · cartographer ${onOff(config.agents.cartographer)}`;
+    arbiter === cartographer
+      ? `arbiter · cartographer ${onOff(arbiter)}`
+      : `arbiter ${onOff(arbiter)} · cartographer ${onOff(cartographer)}`;
   return [
     { label: 'tiers', value: tiersValue, tone: 'default', line: `tiers: ${tiersValue}` },
     { label: 'caps', value: capsValue, tone: 'default', line: `caps: ${capsValue}` },
@@ -167,10 +187,49 @@ export interface SidebarSessionLike {
   readonly agent?: string;
   readonly parentID?: string;
   readonly title?: string;
+  /** Host `SessionInfo.model` (`ModelRef`): the model the session ran on. */
+  readonly model?: SidebarModelRefLike | string;
   readonly time?: {
     readonly created?: number;
     readonly updated?: number;
   };
+}
+
+/** Structural slice of a host `ModelRef` (`{ id, providerID, variant? }`). */
+export interface SidebarModelRefLike {
+  readonly id?: string;
+  readonly providerID?: string;
+}
+
+/**
+ * Short model label for one session, for the agent row's right column:
+ * the host model's id without its provider prefix (`muse-ember-1.1-free`).
+ * Undefined when the host gave the session no model - the row then shows
+ * no model rather than a fabricated one.
+ */
+export function sessionModelLabel(session: SidebarSessionLike): string | undefined {
+  const model = session.model;
+  if (typeof model === 'string') {
+    return model.length > 0 ? shortModelName(model) : undefined;
+  }
+  if (model !== undefined && typeof model.id === 'string' && model.id.length > 0) {
+    return shortModelName(model.id);
+  }
+  return undefined;
+}
+
+/**
+ * Model label from the newest session (groups are sorted newest-first) that
+ * carries one; sessions without a host model are skipped, never guessed.
+ */
+export function latestAgentModelLabel(
+  sessions: readonly SidebarSessionLike[],
+): string | undefined {
+  for (const session of sessions) {
+    const label = sessionModelLabel(session);
+    if (label !== undefined) return label;
+  }
+  return undefined;
 }
 
 /** Guildhall agent ids, in AGENTS-section display order (adapter/agents.ts). */
