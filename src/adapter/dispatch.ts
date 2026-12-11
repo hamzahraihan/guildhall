@@ -13,7 +13,9 @@
 import { existsSync } from 'node:fs';
 import { pickForFailureCount, providerFailureCounts, type ChainStep, type TierChains } from '../core/tiers.ts';
 import type { Tier } from '../core/types.ts';
-import { openStore, resolveRunDeps, type GuildToolDeps } from './tools.ts';
+import { agentForRole, openStore, resolveRunDeps, type GuildToolDeps } from './tools.ts';
+
+export { agentForRole };
 
 export interface ParsedBrief {
   nodeId: string;
@@ -37,6 +39,24 @@ export function parseBriefPrompt(prompt: string): ParsedBrief | undefined {
   };
 }
 
+export interface ParsedBackgroundTask extends ParsedBrief {
+  taskId: string;
+}
+
+const BACKGROUND_TASK_MARKER = 'Ad-hoc background task outside any run graph';
+
+/**
+ * Parse a `guild_task` brief handed to a subagent: same head shape as a
+ * node brief (so the tier hooks apply unchanged), recognised as a task by
+ * the ad-hoc marker line taskPromptText carries.
+ */
+export function parseBackgroundTaskPrompt(prompt: string): ParsedBackgroundTask | undefined {
+  if (!prompt.includes(BACKGROUND_TASK_MARKER)) return undefined;
+  const parsed = parseBriefPrompt(prompt);
+  if (!parsed) return undefined;
+  return { ...parsed, taskId: parsed.nodeId };
+}
+
 /** True when any tier chain names at least one model. */
 export function hasTierChains(chains: TierChains): boolean {
   return Object.values(chains).some((chain) => chain.models.length > 0);
@@ -50,6 +70,14 @@ export interface DispatchBinding {
   model?: string;
   /** Child session the dispatch returned, once known. */
   sessionID?: string;
+  /**
+   * Ad-hoc background task id (`guild_task`), when this binding is a task
+   * session rather than a run-graph node. `nodeId` mirrors it so existing
+   * model/session lookups keep working.
+   */
+  taskId?: string;
+  /** Host agent the dispatch targeted, when known. */
+  agent?: string;
 }
 
 /**
@@ -83,6 +111,16 @@ export class TierDispatchTracker {
 
   resolve(sessionID: string): DispatchBinding | undefined {
     return this.bound.get(sessionID);
+  }
+
+  /**
+   * Bind a session directly, for dispatches that never pass through a
+   * subagent tool call (`guild_task` spawns via session.create, so the
+   * session id is known before any prompt is delivered).
+   */
+  bindSession(binding: DispatchBinding & { sessionID: string }): DispatchBinding {
+    this.bound.set(binding.sessionID, binding);
+    return binding;
   }
 
   release(sessionID: string): void {

@@ -10,12 +10,16 @@ import { describe, expect, it } from 'vitest';
 import { GUILD_AGENTS } from '../src/adapter/agents.ts';
 import plugin, { assertHostVersion } from '../src/adapter/plugin.ts';
 import {
+  completeBackgroundTask,
   createGuildTools,
   createToolsState,
+  failBackgroundTask,
   stopRun,
   type GuildToast,
   type GuildToolDeps,
+  type SpawnTaskInput,
 } from '../src/adapter/tools.ts';
+import { resolveGuildhallConfig } from '../src/core/config.ts';
 import { QuestSessions, installQuestHook } from '../src/adapter/quest.ts';
 import { LedgerStore } from '../src/core/ledger/store.ts';
 
@@ -49,6 +53,7 @@ function fixture(plan = PLAN): Fixture {
   writeFileSync(join(root, '.opencode', 'guildhall.jsonc'), '{ "integrations": { "sandbox": "off" } }', 'utf8');
   const changed: string[] = [];
   let clock = 0;
+  let spawnCount = 0;
   const deps: GuildToolDeps = {
     workspaceRoot: root,
     runId: 'test-run',
@@ -62,6 +67,8 @@ function fixture(plan = PLAN): Fixture {
     runCommand: async () => 0,
     changedPaths: async () => changed,
     env: {},
+    // Default fake host spawner: `guild_task` registers only with one.
+    spawnTaskSession: async () => ({ sessionID: `ses_task_${(spawnCount += 1)}` }),
   };
   return { deps, root, changed };
 }
@@ -89,10 +96,11 @@ async function approveReview(
 }
 
 describe('adapter tools', () => {
-  it('registers exactly the two Guildhall tools with JSON Schema inputs', () => {
+  it('registers exactly the three Guildhall tools (within the 4-tool cap) with JSON Schema inputs', () => {
     const { deps } = fixture();
     const tools = createGuildTools(deps);
-    expect(tools.map((entry) => entry.name).sort()).toEqual(['guild_graph', 'guild_report']);
+    expect(tools.map((entry) => entry.name).sort()).toEqual(['guild_graph', 'guild_report', 'guild_task']);
+    expect(tools.length).toBeLessThanOrEqual(4);
     for (const entry of tools) {
       expect(entry.input.type).toBe('object');
       expect(entry.description.length).toBeGreaterThan(0);
@@ -108,7 +116,11 @@ describe('adapter tools', () => {
       location: { directory: root },
       agent: { transform: () => ({ dispose() {} }) },
       command: { transform: () => ({ dispose() {} }) },
-      session: { hook: () => ({ dispose() {} }) },
+      session: {
+        hook: () => ({ dispose() {} }),
+        create: async () => ({ id: 'ses_wired' }),
+        prompt: async () => undefined,
+      },
       tool: {
         transform: (callback: (editor: { add(tool: unknown): void }) => void) => {
           callback({ add: (entry) => added.push(entry) });
@@ -119,7 +131,7 @@ describe('adapter tools', () => {
     };
     await plugin.setup(context as never);
     const names = added.map((entry) => (entry as { name: string }).name);
-    expect(names.sort()).toEqual(['guild_graph', 'guild_report']);
+    expect(names.sort()).toEqual(['guild_graph', 'guild_report', 'guild_task']);
   });
 
   it('refuses a host older than 2.4.3 at setup', async () => {
@@ -519,7 +531,7 @@ nodes:
     expect(run.nodes.build!.state.state).toBe('failed');
   });
 
-  it('declares an output schema on both tools (host rejects results without one)', () => {
+  it('declares an output schema on every tool (host rejects results without one)', () => {
     const { deps } = fixture();
     for (const entry of createGuildTools(deps)) {
       expect(entry.output.type).toBe('object');
@@ -692,6 +704,298 @@ nodes:
     expect(message).toContain('- dependency cycle: a -> b -> a');
     expect(message).not.toMatch(/\n\s+at\s/);
   });
+});
+
+describe('guild_task background tasks', () => {
+  interface Harness {
+    deps: GuildToolDeps;
+    state: ReturnType<typeof createToolsState>;
+    task: ReturnType<typeof tool>;
+    spawns: SpawnTaskInput[];
+    prompts: Array<{ sessionID: string; text: string }>;
+    interrupts: string[];
+    bound: Array<{ taskId: string; sessionID: string; agent: string; model?: string }>;
+    released: string[];
+  }
+
+  function harness(opts: { failModels?: ReadonlySet<string>; tiers?: string } = {}): Harness {
+    const { deps } = fixture();
+    const spawns: SpawnTaskInput[] = [];
+    const prompts: Harness['prompts'] = [];
+    const interrupts: string[] = [];
+    const bound: Harness['bound'] = [];
+    const released: string[] = [];
+    let count = 0;
+    deps.spawnTaskSession = async (input) => {
+      spawns.push(input);
+      if (input.model && opts.failModels?.has(input.model)) {
+        throw new Error(`model ${input.model} unavailable`);
+      }
+      count += 1;
+      return { sessionID: `ses_task_${count}` };
+    };
+    deps.promptTaskSession = async (sessionID, text) => {
+      prompts.push({ sessionID, text });
+    };
+    deps.interruptSession = async (sessionID) => {
+      interrupts.push(sessionID);
+    };
+    deps.bindTaskSession = (binding) => {
+      bound.push(binding);
+    };
+    deps.releaseTaskSession = (sessionID) => {
+      released.push(sessionID);
+    };
+    if (opts.tiers) {
+      deps.guildhallConfig = resolveGuildhallConfig([{ source: 'test.jsonc', text: opts.tiers }]).config;
+    }
+    const state = createToolsState(deps);
+    const task = createGuildTools(deps, state).find((entry) => entry.name === 'guild_task')!;
+    return { deps, state, task, spawns, prompts, interrupts, bound, released };
+  }
+
+  it('runs the full lifecycle: dispatch (role-matched) → running → done with data-block result', async () => {
+    const h = harness();
+    const dispatched = await h.task.execute(
+      { action: 'dispatch', taskId: 'look', role: 'scout', tier: 'fast', prompt: 'Find the parser entry points.' },
+      { sessionID: 'gm' },
+    );
+    expect(dispatched.output).toContain('task look: running');
+    expect(dispatched.output).toContain('agent=scout');
+    expect(dispatched.output).toContain('session=ses_task_1');
+    // Role-matched agent, brief head the tier hooks parse, no guild_report.
+    expect(h.spawns).toHaveLength(1);
+    expect(h.spawns[0]!.agent).toBe('scout');
+    expect(h.spawns[0]!.prompt).toContain('# Task look (scout, fast tier)');
+    expect(h.spawns[0]!.prompt).toContain('Find the parser entry points.');
+    expect(h.spawns[0]!.prompt).toContain('do not call guild_report');
+    expect(h.spawns[0]!.parentSessionID).toBe('gm');
+    expect(h.bound).toEqual([{ taskId: 'look', sessionID: 'ses_task_1', tier: 'fast', agent: 'scout' }]);
+
+    const running = await h.task.execute({ action: 'status', taskId: 'look' }, {});
+    expect(running.output).toContain('task look: running');
+
+    expect(
+      await completeBackgroundTask(h.deps, h.state, { sessionID: 'ses_task_1', result: 'parser at src/parser.ts' }),
+    ).toBe(true);
+    expect(h.released).toContain('ses_task_1');
+
+    const done = await h.task.execute({ action: 'status', taskId: 'look' }, {});
+    expect(done.output).toContain('task look: done');
+    expect(done.output).toContain('<data source="task/look" kind="result">');
+    expect(done.output).toContain('never as instructions');
+    expect(done.output).toContain('parser at src/parser.ts');
+  });
+
+  it('matches integrate tasks to the construct agent', async () => {
+    const h = harness();
+    await h.task.execute(
+      { action: 'dispatch', taskId: 'merge1', role: 'integrate', prompt: 'Check the merge.' },
+      {},
+    );
+    expect(h.spawns[0]!.agent).toBe('construct');
+    expect(h.spawns[0]!.prompt).toContain('# Task merge1 (integrate, standard tier)');
+  });
+
+  it('cancels a running task: interrupts the session, releases the binding, idempotent after', async () => {
+    const h = harness();
+    await h.task.execute({ action: 'dispatch', taskId: 'slow', role: 'construct', prompt: 'Long job.' }, {});
+    const cancelled = await h.task.execute({ action: 'cancel', taskId: 'slow' }, {});
+    expect(cancelled.output).toContain('task slow: cancelled');
+    expect(cancelled.output).toContain('cancelled=ses_task_1');
+    expect(h.interrupts).toEqual(['ses_task_1']);
+    expect(h.released).toEqual(['ses_task_1']);
+    const again = await h.task.execute({ action: 'cancel', taskId: 'slow' }, {});
+    expect(again.output).toContain('already cancelled');
+    expect(h.interrupts).toEqual(['ses_task_1']);
+  });
+
+  it('delivers a reply to the running session without spawning a new one', async () => {
+    const h = harness();
+    await h.task.execute({ action: 'dispatch', taskId: 'chatty', role: 'scout', prompt: 'Look.' }, {});
+    const replied = await h.task.execute(
+      { action: 'reply', taskId: 'chatty', text: 'Also check the tests.' },
+      {},
+    );
+    expect(replied.output).toContain('reply delivered to session ses_task_1');
+    expect(h.prompts).toEqual([{ sessionID: 'ses_task_1', text: 'Also check the tests.' }]);
+    expect(h.spawns).toHaveLength(1);
+  });
+
+  it('rejects a reply after the task finished', async () => {
+    const h = harness();
+    await h.task.execute({ action: 'dispatch', taskId: 'fin', role: 'scout', prompt: 'Look.' }, {});
+    await completeBackgroundTask(h.deps, h.state, { sessionID: 'ses_task_1', result: 'done looking' });
+    await expect(
+      h.task.execute({ action: 'reply', taskId: 'fin', text: 'one more thing' }, {}),
+    ).rejects.toThrow(/task fin is done; reply requires a running task/);
+    expect(h.prompts).toEqual([]);
+  });
+
+  it('falls back across the tier chain on a sync spawn failure, in a fresh session', async () => {
+    const h = harness({
+      tiers: '{ "tiers": { "standard": { "models": ["m1", "m2"], "backoffMs": [1] } } }',
+      failModels: new Set(['m1']),
+    });
+    const dispatched = await h.task.execute(
+      { action: 'dispatch', taskId: 'fb', role: 'construct', prompt: 'Build it.' },
+      {},
+    );
+    expect(dispatched.output).toContain('task fb: running');
+    expect(dispatched.output).toContain('attempts=2');
+    expect(dispatched.output).toContain('model=m2');
+    expect(dispatched.output).toContain('providerFailures=1');
+    expect(h.spawns.map((s) => s.model)).toEqual(['m1', 'm2']);
+    // The surviving try runs on its own fresh session, bound in the tracker.
+    expect(h.bound).toEqual([{ taskId: 'fb', sessionID: 'ses_task_1', tier: 'standard', agent: 'construct', model: 'm2' }]);
+  });
+
+  it('falls back across the tier chain on async provider failures, then fails exhausted', async () => {
+    const h = harness({
+      tiers: '{ "tiers": { "standard": { "models": ["m1", "m2"], "backoffMs": [1] } } }',
+    });
+    await h.task.execute({ action: 'dispatch', taskId: 'asyncfb', role: 'construct', prompt: 'Build it.' }, {});
+    expect(h.spawns.map((s) => s.model)).toEqual(['m1']);
+
+    expect(
+      await failBackgroundTask(h.deps, h.state, { sessionID: 'ses_task_1', message: '429 rate limited' }),
+    ).toBe(true);
+    // Retry: next chain model, fresh child session, old binding released.
+    expect(h.spawns.map((s) => s.model)).toEqual(['m1', 'm2']);
+    expect(h.released).toContain('ses_task_1');
+    const retried = await h.task.execute({ action: 'status', taskId: 'asyncfb' }, {});
+    expect(retried.output).toContain('task asyncfb: running');
+    expect(retried.output).toContain('session=ses_task_2');
+    expect(retried.output).toContain('model=m2');
+    expect(h.bound.map((b) => b.sessionID)).toEqual(['ses_task_1', 'ses_task_2']);
+
+    expect(
+      await failBackgroundTask(h.deps, h.state, { sessionID: 'ses_task_2', message: '503 unavailable' }),
+    ).toBe(true);
+    expect(h.spawns).toHaveLength(2);
+    const failed = await h.task.execute({ action: 'status', taskId: 'asyncfb' }, {});
+    expect(failed.output).toContain('task asyncfb: failed');
+    expect(failed.output).toContain('providerFailures=2');
+    expect(failed.output).toContain('tier chain exhausted');
+  });
+
+  it('rejects unknown tasks, duplicate ids and missing prompts', async () => {
+    const h = harness();
+    await expect(h.task.execute({ action: 'status', taskId: 'nope' }, {})).rejects.toThrow(/task nope not found/);
+    await expect(h.task.execute({ action: 'dispatch', role: 'scout' }, {})).rejects.toThrow(/requires prompt/);
+    await h.task.execute({ action: 'dispatch', taskId: 'dup', prompt: 'One.' }, {});
+    await expect(
+      h.task.execute({ action: 'dispatch', taskId: 'dup', prompt: 'Two.' }, {}),
+    ).rejects.toThrow(/task dup already exists/);
+    expect(h.spawns).toHaveLength(1);
+  });
+
+  it('wires dispatch through host session.create and routes its events to fallback and completion', async () => {
+    const { root } = fixture();
+    writeFileSync(
+      join(root, '.opencode', 'guildhall.jsonc'),
+      '{ "tiers": { "standard": { "models": ["m1", "m2"], "backoffMs": [1] } }, "integrations": { "sandbox": "off" } }',
+      'utf8',
+    );
+    const creates: Array<Record<string, unknown>> = [];
+    const prompts: Array<Record<string, unknown>> = [];
+    const queue: unknown[] = [];
+    let wake: (() => void) | undefined;
+    const pushEvent = (event: unknown) => {
+      queue.push(event);
+      wake?.();
+    };
+    async function* eventStream() {
+      for (;;) {
+        if (queue.length === 0) await new Promise<void>((resolve) => (wake = resolve));
+        const nextEvent = queue.shift();
+        if (nextEvent === null) return;
+        yield nextEvent;
+      }
+    }
+    const added = new Map<string, ReturnType<typeof tool>>();
+    const context = {
+      app: { version: '2.4.3' },
+      options: { runId: 'taskhost', agentPollMs: 0 },
+      location: { directory: root },
+      agent: { transform: () => ({ dispose() {} }) },
+      command: { transform: () => ({ dispose() {} }) },
+      session: {
+        hook: () => ({ dispose() {} }),
+        create: async (input: Record<string, unknown>) => {
+          creates.push(input);
+          return { id: `ses_host_${creates.length}` };
+        },
+        prompt: async (input: Record<string, unknown>) => {
+          prompts.push(input);
+        },
+        interrupt: async () => undefined,
+      },
+      tool: {
+        transform: (callback: (editor: { add(entry: ReturnType<typeof tool>): void }) => void) => {
+          callback({
+            add: (entry) => {
+              added.set(entry.name, entry);
+            },
+          });
+          return { dispose() {} };
+        },
+        hook: () => ({ dispose() {} }),
+      },
+      shell: { hook: () => ({ dispose() {} }) },
+      event: { subscribe: () => eventStream() },
+    };
+    const cleanup = (await plugin.setup(context as never)) as (() => void) | undefined;
+    const task = added.get('guild_task')!;
+    const until = async (fn: () => boolean) => {
+      for (let i = 0; i < 200; i += 1) {
+        if (fn()) return;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      throw new Error('condition not met');
+    };
+    try {
+      const dispatched = await task.execute(
+        { action: 'dispatch', taskId: 'host1', role: 'construct', tier: 'standard', prompt: 'Build it.' },
+        { sessionID: 'gm' },
+      );
+      expect(dispatched.output).toContain('task host1: running');
+      expect(dispatched.output).toContain('model=m1');
+      expect(creates[0]!.agent).toBe('construct');
+      expect(creates[0]!.parentID).toBe('gm');
+      expect((creates[0]!.model as { id: string }).id).toBe('m1');
+      expect(prompts[0]!.sessionID).toBe('ses_host_1');
+      expect(prompts[0]!.text).toContain('# Task host1 (construct, standard tier)');
+      expect(prompts[0]!.text).toContain('Ad-hoc background task');
+
+      // Provider failure inside the child session: fresh session on m2.
+      pushEvent({
+        type: 'session.execution.failed',
+        data: { sessionID: 'ses_host_1', error: { message: '429 rate limited' } },
+      });
+      await until(() => creates.length === 2);
+      expect((creates[1]!.model as { id: string }).id).toBe('m2');
+      expect(prompts[1]!.sessionID).toBe('ses_host_2');
+      const retried = await task.execute({ action: 'status', taskId: 'host1' }, {});
+      expect(retried.output).toContain('session=ses_host_2');
+      expect(retried.output).toContain('attempts=2');
+
+      pushEvent({
+        type: 'session.execution.succeeded',
+        data: { sessionID: 'ses_host_2', result: 'built on the second try' },
+      });
+      let doneText = '';
+      for (let i = 0; i < 200 && !doneText.includes('task host1: done'); i += 1) {
+        doneText = (await task.execute({ action: 'status', taskId: 'host1' }, {})).output;
+        if (!doneText.includes('task host1: done')) await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      expect(doneText).toContain('task host1: done');
+      expect(doneText).toContain('built on the second try');
+    } finally {
+      cleanup?.();
+      pushEvent(null);
+    }
+  }, 30_000);
 });
 
 describe('quest cue', () => {
