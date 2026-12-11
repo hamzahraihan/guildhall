@@ -14,7 +14,8 @@ vi.mock('solid-js', async () => {
   const specifier: string = 'solid-js/dist/solid.js';
   return await import(specifier);
 });
-import { projectConfigPath } from '../src/adapter/agentState.ts';
+import { GUILD_AGENTS } from '../src/adapter/agents.ts';
+import { projectConfigPath, writeAgentToggle } from '../src/adapter/agentState.ts';
 import { resolveGuildhallConfig } from '../src/core/config.ts';
 import { LedgerStore } from '../src/core/ledger/store.ts';
 import {
@@ -321,6 +322,13 @@ describe('groupSessionsByAgent', () => {
     expect([...groups.keys()]).toEqual(['scout']);
     expect(groups.get('scout')).toHaveLength(1);
   });
+
+  it('groups designer and observer sessions when their ids are requested', () => {
+    const groups = groupSessionsByAgent(sessions, ['designer', 'observer']);
+    expect([...groups.keys()]).toEqual(['designer', 'observer']);
+    expect(groups.get('designer')?.map((s) => s.id)).toEqual(['ses_stranger']);
+    expect(groups.get('observer')).toEqual([]);
+  });
 });
 
 describe('relativeTimeLabel', () => {
@@ -442,6 +450,21 @@ describe('collectSidebarData', () => {
     expect(data.agents.arbiter).toBe(true);
     expect(data.agents.cartographer).toBe(true);
     expect(data.agents.scout).toBe(true);
+  });
+
+  it('persists designer/observer State toggles like scout/construct', async () => {
+    const root = tempWorkspace();
+    // Both specialists are toggleable sidebar agents (AgentToggleId is
+    // derived from GUILD_AGENTS), so writeAgentToggle accepts them and
+    // round-trips agents.<id> in the project config.
+    expect(GUILD_AGENTS.designer).toBeDefined();
+    expect(GUILD_AGENTS.observer).toBeDefined();
+    await writeAgentToggle(root, 'designer', false);
+    await writeAgentToggle(root, 'observer', false);
+    const parsed = JSON.parse(readFileSync(projectConfigPath(root), 'utf8')) as {
+      agents: Record<string, boolean>;
+    };
+    expect(parsed.agents).toEqual({ designer: false, observer: false });
   });
 
   it('surfaces a malformed config as an error payload, not a throw', () => {
