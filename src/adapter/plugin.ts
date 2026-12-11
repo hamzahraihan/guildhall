@@ -13,14 +13,17 @@ import {
   errorMessage,
   extractSessionID,
   hasTierChains,
+  parseBackgroundTaskPrompt,
   parseBriefPrompt,
   resolveChainPick,
   TierDispatchTracker,
 } from './dispatch.ts';
 import {
+  completeBackgroundTask,
   createGuildTools,
   createSerializer,
   createToolsState,
+  failBackgroundTask,
   markProviderFailure,
   openStore,
   resolveRunDeps,
@@ -90,6 +93,27 @@ function compactionPointer(
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Best-effort final-reply text from a host session payload (a
+ * `session.get` result or a completion event): any of the string fields a
+ * host may carry the reply under. Unrecognised shapes yield undefined —
+ * status then shows the task done without inventing a result.
+ */
+function sessionReplyText(payload: unknown): string | undefined {
+  if (typeof payload === 'string') return payload || undefined;
+  if (typeof payload !== 'object' || payload === null) return undefined;
+  const record = payload as Record<string, unknown>;
+  for (const key of ['result', 'output', 'text', 'lastReply', 'last_reply']) {
+    if (typeof record[key] === 'string' && record[key]) return record[key] as string;
+  }
+  const message = record['message'];
+  if (typeof message === 'object' && message !== null) {
+    const text = (message as Record<string, unknown>)['text'];
+    if (typeof text === 'string' && text) return text;
+  }
+  return undefined;
 }
 
 export interface GuildhallOptions {
@@ -220,6 +244,81 @@ export default Plugin.define({
       interruptSession: async (sessionID) => {
         await context.session.interrupt({ sessionID });
       },
+      // Ad-hoc background tasks (`guild_task`): a fresh child session per
+      // try via the verified session.create + session.prompt surface. The
+      // spawner is wired only when both exist; without them the tool is
+      // not registered (capability-gated, like token accounting above).
+      // Tier picking stays in tools.ts; each retry lands here as a new
+      // session.create, so every try is a fresh child session.
+      ...(() => {
+        const session = context.session as unknown as Record<string, unknown>;
+        if (typeof session['create'] !== 'function' || typeof session['prompt'] !== 'function') return {};
+        const create = session['create'] as (input: Record<string, unknown>) => Promise<unknown>;
+        const prompt = session['prompt'] as (input: Record<string, unknown>) => Promise<unknown>;
+        const parseModel = (value: string): Record<string, unknown> => {
+          const hash = value.indexOf('#');
+          const bare = hash >= 0 ? value.slice(0, hash) : value;
+          const variant = hash >= 0 ? value.slice(hash + 1) : undefined;
+          const slash = bare.indexOf('/');
+          return {
+            providerID: slash >= 0 ? bare.slice(0, slash) : '',
+            id: slash >= 0 ? bare.slice(slash + 1) : bare,
+            ...(variant ? { variant } : {}),
+          };
+        };
+        return {
+          spawnTaskSession: async (input: {
+            agent: string;
+            model?: string;
+            prompt: string;
+            parentSessionID?: string;
+          }) => {
+            const info = await create({
+              ...(input.parentSessionID ? { parentID: input.parentSessionID } : {}),
+              agent: input.agent,
+              ...(input.model !== undefined ? { model: parseModel(input.model) } : {}),
+            });
+            // Prefer the explicit id fields: extractSessionID's ses_ regex
+            // would truncate an id containing characters outside [A-Za-z0-9].
+            const directID =
+              typeof info === 'object' && info !== null
+                ? ((info as { sessionID?: unknown }).sessionID ?? (info as { id?: unknown }).id)
+                : undefined;
+            const sessionID =
+              (typeof directID === 'string' && directID ? directID : undefined) ?? extractSessionID(info);
+            if (!sessionID) throw new Error('host session.create returned no session id');
+            await prompt({ sessionID, text: input.prompt, delivery: 'queue' });
+            return { sessionID };
+          },
+        };
+      })(),
+      promptTaskSession: async (sessionID, text) => {
+        await injector(sessionID, text, 'steer', 'wait');
+      },
+      bindTaskSession: (binding) => {
+        tracker.bindSession({
+          nodeId: binding.taskId,
+          taskId: binding.taskId,
+          tier: binding.tier,
+          agent: binding.agent,
+          sessionID: binding.sessionID,
+          ...(binding.model !== undefined ? { model: binding.model } : {}),
+        });
+      },
+      releaseTaskSession: (sessionID) => {
+        tracker.release(sessionID);
+      },
+      ...(typeof context.session.get === 'function'
+        ? {
+            taskSessionResult: async (sessionID: string) => {
+              try {
+                return sessionReplyText(await context.session.get({ sessionID }));
+              } catch {
+                return undefined;
+              }
+            },
+          }
+        : {}),
       liveSession: (sessionID) => tracker.resolve(sessionID) !== undefined,
       childSessions: () => tracker.boundSessions(),
       ...(gitWorkspace
@@ -381,7 +480,11 @@ export default Plugin.define({
         if (event.tool !== 'subagent') return;
         const input = event.input as Record<string, unknown> | null;
         if (!input || typeof input.prompt !== 'string') return;
-        const parsed = parseBriefPrompt(input.prompt);
+        // A `guild_task` brief handed to the subagent tool by hand takes the
+        // same path: parseBackgroundTaskPrompt recognises the ad-hoc marker
+        // and otherwise the prompt is a run-graph node brief.
+        const taskParsed = parseBackgroundTaskPrompt(input.prompt);
+        const parsed = taskParsed ?? parseBriefPrompt(input.prompt);
         if (!parsed) return;
         const step = await resolveChainPick(toolDeps, parsed);
         if (step.exhausted) {
@@ -391,6 +494,8 @@ export default Plugin.define({
         tracker.remember(event.id, {
           nodeId: parsed.nodeId,
           tier: parsed.tier,
+          ...(taskParsed ? { taskId: taskParsed.taskId } : {}),
+          ...(typeof input.agent === 'string' ? { agent: input.agent } : {}),
           ...(parsed.planName ? { planName: parsed.planName } : {}),
           ...(step.model !== undefined ? { model: step.model } : {}),
         });
@@ -418,7 +523,15 @@ export default Plugin.define({
         // failure from the pending binding here or the chain never advances
         // (issue #7 live demo).
         const binding = tracker.forget(event.id);
-        if (!binding || !chainsOn) return;
+        if (!binding) return;
+        if (binding.taskId) {
+          await failBackgroundTask(toolDeps, toolsState, {
+            taskId: binding.taskId,
+            message: errorMessage(event.error),
+          });
+          return;
+        }
+        if (!chainsOn) return;
         const deps = resolveRunDeps(toolDeps, binding.planName ? { plan: binding.planName } : {});
         await markProviderFailure(deps, serialize, {
           nodeId: binding.nodeId,
@@ -432,20 +545,42 @@ export default Plugin.define({
       await context.shell.hook('create.before', (input) => {
         applyCreatePolicy(toolDeps, input);
       });
-      if (chainsOn) {
+      // Subscribe when tier chains can fail a node OR background tasks can
+      // run: both need provider-failure/completion routing by session.
+      const subscribe = (context.event as { subscribe?: unknown } | undefined)?.subscribe;
+      if ((chainsOn || typeof toolDeps.spawnTaskSession === 'function') && typeof subscribe === 'function') {
         const controller = new AbortController();
         void (async () => {
         try {
           for await (const hostEvent of context.event.subscribe({ signal: controller.signal })) {
             const event = hostEvent as {
               type?: string;
-              data?: { sessionID?: string; error?: { message?: string } };
+              data?: { sessionID?: string; error?: { message?: string }; result?: unknown; output?: unknown };
             };
-            if (event.type !== 'session.execution.failed') continue;
             const sessionID = event.data?.sessionID;
             if (!sessionID) continue;
             const binding = tracker.resolve(sessionID);
             if (!binding) continue;
+            if (event.type === 'session.execution.succeeded') {
+              // Only background tasks settle here; node completion stays the
+              // report/review path, exactly as before.
+              if (binding.taskId) {
+                const result = sessionReplyText(event.data);
+                await completeBackgroundTask(toolDeps, toolsState, {
+                  sessionID,
+                  ...(result !== undefined ? { result } : {}),
+                });
+              }
+              continue;
+            }
+            if (event.type !== 'session.execution.failed') continue;
+            if (binding.taskId) {
+              await failBackgroundTask(toolDeps, toolsState, {
+                sessionID,
+                message: event.data?.error?.message ?? 'provider error',
+              });
+              continue;
+            }
             const deps = resolveRunDeps(toolDeps, binding.planName ? { plan: binding.planName } : {});
             const marked = await markProviderFailure(deps, serialize, {
               nodeId: binding.nodeId,
