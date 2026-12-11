@@ -105,6 +105,8 @@ export interface GuildhallOptions {
   cue?: string;
   /** True when each node gets an isolated workspace. */
   isolated?: boolean;
+  /** Interval (ms) for re-reading guildhall.jsonc agent toggles; 0 disables live reload. Defaults to 2000. */
+  agentPollMs?: number;
 }
 
 export default Plugin.define({
@@ -120,6 +122,12 @@ export default Plugin.define({
     // null ports run and record their degradations, exactly as in M4.
     const { config, warnings } = loadGuildhallConfig({ workspaceRoot });
     for (const warning of warnings) console.warn(`[guildhall] ${warning}`);
+    // Agent toggles are live: the poll below re-reads guildhall.jsonc and
+    // updates this holder, toolDeps.guildhallConfig, and the host agent
+    // registry (hidden flags) without a restart.
+    let currentAgents = config.agents;
+    const registeredAgents = new Set<string>();
+    const cleanups: Array<() => void> = [];
     const runId = options.runId ?? 'current';
     const plansDir = isAbsolute(config.paths.plansDir)
       ? config.paths.plansDir
@@ -242,9 +250,23 @@ export default Plugin.define({
     // plugin instead of needing an opencode.json agents map. The Arbiter is
     // opt-in (agents.arbiter): when enabled it replaces the built-in reviewer
     // as the agent named on review lines (issue #10).
+    // Declarative registration: the callback reads the CURRENT toggle
+    // holder, so agent.reload() after a config flip re-applies it —
+    // enabled agents register visible, disabled ones hide (never removed,
+    // so re-enabling is a flag flip). The Arbiter stays opt-in
+    // (agents.arbiter defaults off): when enabled it replaces the built-in
+    // reviewer as the agent named on review lines (issue #10).
     await context.agent.transform((editor) => {
       for (const [id, agentConfig] of Object.entries(GUILD_AGENTS)) {
-        if (id === 'arbiter' && !config.agents.arbiter) continue;
+        const enabled = (currentAgents as Record<string, boolean>)[id] ?? false;
+        if (!enabled) {
+          if (!registeredAgents.has(id)) continue;
+          editor.update(id, (agent) => {
+            agent.hidden = true;
+          });
+          continue;
+        }
+        registeredAgents.add(id);
         editor.update(id, (agent) => {
           agent.description = agentConfig.description;
           agent.mode = agentConfig.mode;
@@ -256,6 +278,39 @@ export default Plugin.define({
         });
       }
     });
+    // Live agent toggles: guildhall.jsonc changes (e.g. written by the TUI
+    // sidebar) re-apply through agent.reload() on the next poll tick.
+    // Malformed config keeps the last good toggles and warns once per
+    // distinct error; the run's other config stays as loaded at setup.
+    const agentPollMs = options.agentPollMs ?? 2000;
+    if (agentPollMs > 0) {
+      let lastSignature = JSON.stringify(currentAgents);
+      let lastWarning = '';
+      const timer = setInterval(() => {
+        void (async () => {
+          try {
+            const fresh = loadGuildhallConfig({ workspaceRoot });
+            const signature = JSON.stringify(fresh.config.agents);
+            if (signature === lastSignature) return;
+            lastSignature = signature;
+            currentAgents = fresh.config.agents;
+            toolDeps.guildhallConfig = fresh.config;
+            const reload = (context.agent as { reload?: unknown }).reload;
+            if (typeof reload === 'function') {
+              await reload.call(context.agent);
+            }
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            if (message !== lastWarning) {
+              lastWarning = message;
+              console.warn(`[guildhall] agent-toggle reload skipped: ${message}`);
+            }
+          }
+        })();
+      }, agentPollMs);
+      timer.unref?.();
+      cleanups.push(() => clearInterval(timer));
+    }
     await installGuildCommands(context, {
       plansDir,
       maxNodes: config.caps.maxNodes,
@@ -354,9 +409,9 @@ export default Plugin.define({
       await context.shell.hook('create.before', (input) => {
         applyCreatePolicy(toolDeps, input);
       });
-      if (!chainsOn) return;
-      const controller = new AbortController();
-      void (async () => {
+      if (chainsOn) {
+        const controller = new AbortController();
+        void (async () => {
         try {
           for await (const hostEvent of context.event.subscribe({ signal: controller.signal })) {
             const event = hostEvent as {
@@ -381,10 +436,14 @@ export default Plugin.define({
           // Stream ended or the host is shutting down; failure marks are
           // re-derivable from the ledger on the next dispatch.
         }
-      })();
-      return () => {
-        controller.abort();
-      };
+        })();
+        cleanups.push(() => {
+          controller.abort();
+        });
+      }
     }
+    return () => {
+      for (const cleanup of cleanups) cleanup();
+    };
   },
 });

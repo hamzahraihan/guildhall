@@ -313,8 +313,11 @@ export function isQuestSession(deps: GuildToolDeps, sessionID: string | undefine
  * configured, otherwise the built-in read-only reviewer. Surfaced on
  * `review:` lines so the Guildmaster dispatches the right agent.
  */
-export function reviewAgentName(deps: GuildToolDeps): string {
-  return deps.guildhallConfig?.agents.arbiter ? 'arbiter' : 'reviewer';
+export function reviewAgentName(deps: GuildToolDeps): string | undefined {
+  const agents = deps.guildhallConfig?.agents;
+  if (agents?.arbiter === true) return 'arbiter';
+  if (agents?.reviewer !== false) return 'reviewer';
+  return undefined;
 }
 
 /** Nodes parked in `verifying` are awaiting an independent review verdict. */
@@ -322,7 +325,7 @@ function reviewLines(deps: GuildToolDeps, run: RunState): string[] {
   return Object.keys(run.nodes)
     .sort()
     .filter((id) => run.nodes[id]!.state.state === 'verifying')
-    .map((id) => `review: ${id} agent=${reviewAgentName(deps)}`);
+    .map((id) => `review: ${id} agent=${reviewAgentName(deps) ?? 'none'}`);
 }
 
 function graphTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
@@ -824,8 +827,10 @@ function reportTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
         });
         // A directly-done verdict lands the worker's changes on its branch
         // now, so a later integrate merge can see them (issue #12). Review-
-        // flagged nodes commit at approval instead (recordReview).
-        if (verdict.kind === 'done' && !verdict.needsReview) {
+        // flagged nodes commit at approval instead (recordReview) — unless
+        // no reviewer is enabled, in which case recordVerdict settles done
+        // immediately and the commit must happen here too.
+        if (verdict.kind === 'done' && (!verdict.needsReview || reviewAgentName(deps) === undefined)) {
           workspaceForRun(deps, state)?.commitNodeWorktree(nodeId);
         }
         const verdictOutput = recordVerdict(store, run, record.spec, nodeId, verdict, {
@@ -993,7 +998,7 @@ interface VerdictInfo {
   readonly changed: readonly string[];
   readonly done?: DoneEvidence;
   readonly sandboxed: boolean;
-  readonly reviewAgent: string;
+  readonly reviewAgent: string | undefined;
 }
 
 /**
@@ -1012,6 +1017,17 @@ function recordVerdict(
 ): string {
   if (verdict.kind === 'done') {
     if (verdict.needsReview) {
+      if (!info.reviewAgent) {
+        // Both reviewer agents are toggled off (agent toggles): settle done
+        // honestly instead of parking forever, and say so in the ledger.
+        store.append('note_added', {
+          nodeId,
+          text: 'review unavailable (reviewer and arbiter are disabled): settling done without independent review',
+        });
+        verify(run.nodes, nodeId, { ok: true });
+        store.append('node_done', { id: nodeId });
+        return `node ${nodeId}: done (review unavailable: reviewer and arbiter disabled)`;
+      }
       const reasons: string[] = [];
       if (spec.risk === 'high') reasons.push('high risk');
       if (spec.done === undefined) reasons.push('no done command');
@@ -1063,7 +1079,7 @@ async function recordReview(
   if (record.state.state !== 'verifying') {
     throw new Error(`node ${nodeId} is not awaiting review (state ${record.state.state})`);
   }
-  const who = agent ?? reviewAgentName(deps);
+  const who = agent ?? reviewAgentName(deps) ?? 'reviewer';
   const reasonText = summary ? `: ${summary}` : '';
   if (verdict === 'approve') {
     // Approved work lands on the node branch before node_done flips

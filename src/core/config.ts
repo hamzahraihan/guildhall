@@ -29,8 +29,15 @@ export interface GuildhallConfig {
   readonly cue: string;
   readonly caps: Caps;
   readonly doneAllowlist: readonly string[];
-  /** Opt-in agent toggles; both default to off (spec section 9). */
-  readonly agents: { readonly cartographer: boolean; readonly arbiter: boolean };
+  /** Agent toggles. guildmaster/scout/construct/reviewer default on; arbiter and cartographer default off (spec section 9). */
+  readonly agents: {
+    readonly guildmaster: boolean;
+    readonly scout: boolean;
+    readonly construct: boolean;
+    readonly reviewer: boolean;
+    readonly arbiter: boolean;
+    readonly cartographer: boolean;
+  };
   /** Plan and run directories, relative to the workspace root unless absolute. */
   readonly paths: { readonly plansDir: string; readonly runsDir: string };
   readonly ledger: { readonly snapshotEvery: number };
@@ -381,9 +388,15 @@ function validateRaw(value: unknown, source: string): { raw: Raw; warnings: stri
 
   const agents = expectSection(value, 'agents', 'agents', issues);
   if (agents) {
-    warnUnknownKeys(agents, new Set(['cartographer', 'arbiter']), 'agents', source, warnings);
+    warnUnknownKeys(
+      agents,
+      new Set(['guildmaster', 'scout', 'construct', 'reviewer', 'cartographer', 'arbiter']),
+      'agents',
+      source,
+      warnings,
+    );
     const cleanAgents: Raw = {};
-    for (const key of ['cartographer', 'arbiter']) {
+    for (const key of ['guildmaster', 'scout', 'construct', 'reviewer', 'cartographer', 'arbiter']) {
       const parsed = expectBoolean(agents, key, `agents.${key}`, issues);
       if (parsed !== undefined) cleanAgents[key] = parsed;
     }
@@ -480,8 +493,12 @@ function resolve(merged: Raw): GuildhallConfig {
     caps,
     doneAllowlist: (merged['doneAllowlist'] as string[] | undefined) ?? [...DEFAULT_DONE_ALLOWLIST],
     agents: {
-      cartographer: agentsRaw['cartographer'] === true,
+      guildmaster: agentsRaw['guildmaster'] !== false,
+      scout: agentsRaw['scout'] !== false,
+      construct: agentsRaw['construct'] !== false,
+      reviewer: agentsRaw['reviewer'] !== false,
       arbiter: agentsRaw['arbiter'] === true,
+      cartographer: agentsRaw['cartographer'] === true,
     },
     paths: {
       plansDir: (pathsRaw['plansDir'] as string | undefined) ?? '.guild/plans',
