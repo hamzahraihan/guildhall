@@ -248,6 +248,67 @@ describe('adapter tools', () => {
     }
   });
 
+  it('pins configured agent models and clears them live when removed', async () => {
+    const { root } = fixture();
+    const drafts = new Map<string, Record<string, unknown>>();
+    let reloads = 0;
+    let transformCallback: ((editor: { update(id: string, fn: (agent: Record<string, unknown>) => void): void }) => void) | undefined;
+    const editor = {
+      update: (id: string, fn: (agent: Record<string, unknown>) => void) => {
+        const agent = drafts.get(id) ?? {};
+        fn(agent);
+        drafts.set(id, agent);
+      },
+    };
+    const context = {
+      app: { version: '2.4.3' },
+      options: { runId: 'modelpoll', agentPollMs: 15 },
+      location: { directory: root },
+      agent: {
+        transform: (callback: (editor: { update(id: string, fn: (agent: Record<string, unknown>) => void): void }) => void) => {
+          transformCallback = callback;
+          callback(editor);
+          return { dispose() {} };
+        },
+        reload: async () => {
+          reloads += 1;
+          transformCallback?.(editor);
+        },
+      },
+      command: { transform: () => ({ dispose() {} }) },
+      session: { hook: () => ({ dispose() {} }) },
+      tool: { transform: () => ({ dispose() {} }), hook: () => ({ dispose() {} }) },
+      shell: { hook: () => ({ dispose() {} }) },
+    };
+    const configPath = join(root, '.opencode', 'guildhall.jsonc');
+    writeFileSync(
+      configPath,
+      '{ "integrations": { "sandbox": "off" }, "agents": { "construct": { "model": "opencode/big-pickle" }, "scout": { "model": "anthropic/claude-x#high" } } }',
+      'utf8',
+    );
+    const cleanup = (await plugin.setup(context as never)) as (() => void) | undefined;
+    try {
+      expect(drafts.get('construct')?.['model']).toEqual({ providerID: 'opencode', id: 'big-pickle' });
+      expect(drafts.get('scout')?.['model']).toEqual({ providerID: 'anthropic', id: 'claude-x', variant: 'high' });
+      expect(drafts.get('reviewer')?.['model']).toBeUndefined();
+      // Remove the construct pin live: the poll must re-apply and clear it.
+      writeFileSync(
+        configPath,
+        '{ "integrations": { "sandbox": "off" }, "agents": { "construct": true, "scout": { "model": "anthropic/claude-x#high" } } }',
+        'utf8',
+      );
+      const deadline = Date.now() + 3000;
+      while (Date.now() < deadline && drafts.get('construct')?.['model'] !== undefined) {
+        await new Promise((resolve) => setTimeout(resolve, 15));
+      }
+      expect(reloads).toBeGreaterThanOrEqual(1);
+      expect(drafts.get('construct')?.['model']).toBeUndefined();
+      expect(drafts.get('scout')?.['model']).toEqual({ providerID: 'anthropic', id: 'claude-x', variant: 'high' });
+    } finally {
+      cleanup?.();
+    }
+  }, 30_000);
+
   it('runs a diamond-free two-node plan end to end', async () => {
     const { deps, changed } = fixture();
     const graph = tool(deps, 'guild_graph');

@@ -257,6 +257,44 @@ describe('merge precedence', () => {
       resolveGuildhallConfig([{ source: 'c.jsonc', text: '{ "agents": { "guildmaster": "no" } }' }]),
     ).toThrow(/agents\.guildmaster/);
   });
+
+  it('agent object form resolves enabled + model; boolean shorthand still works', () => {
+    const { config } = resolveGuildhallConfig([
+      {
+        source: 'c.jsonc',
+        text: '{ "agents": { "construct": { "model": "opencode/big-pickle" }, "scout": false, "arbiter": { "enabled": true, "model": "anthropic/claude-x#high" } } }',
+      },
+    ]);
+    expect(config.agentModels).toEqual({ construct: 'opencode/big-pickle', arbiter: 'anthropic/claude-x#high' });
+    expect(config.agents.construct).toBe(true); // object without enabled keeps default-on
+    expect(config.agents.arbiter).toBe(true);
+    expect(config.agents.scout).toBe(false);
+  });
+
+  it('rejects bad agent model values and warns on unknown sub-keys', () => {
+    expect(() =>
+      resolveGuildhallConfig([{ source: 'c.jsonc', text: '{ "agents": { "construct": { "model": 7 } } }' }]),
+    ).toThrow(/agents\.construct\.model/);
+    expect(() =>
+      resolveGuildhallConfig([{ source: 'c.jsonc', text: '{ "agents": { "construct": { "model": "" } } }' }]),
+    ).toThrow(/agents\.construct\.model/);
+    expect(() =>
+      resolveGuildhallConfig([{ source: 'c.jsonc', text: '{ "agents": { "construct": "fast" } }' }]),
+    ).toThrow(/agents\.construct/);
+    const { warnings } = resolveGuildhallConfig([
+      { source: 'c.jsonc', text: '{ "agents": { "construct": { "mode": "x" } } }' },
+    ]);
+    expect(warnings.some((warning) => warning.includes('"agents.construct.mode"'))).toBe(true);
+  });
+
+  it('merges agent model from global with enabled from project', () => {
+    const { config } = resolveGuildhallConfig([
+      { source: 'g.jsonc', text: '{ "agents": { "construct": { "model": "opencode/big-pickle" } } }' },
+      { source: 'p.jsonc', text: '{ "agents": { "construct": { "enabled": false } } }' },
+    ]);
+    expect(config.agents.construct).toBe(false);
+    expect(config.agentModels.construct).toBe('opencode/big-pickle');
+  });
 });
 
 describe('adapter file discovery', () => {

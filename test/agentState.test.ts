@@ -37,6 +37,18 @@ describe('writeAgentToggle', () => {
     expect(raw.agents).toEqual({ scout: true });
   });
 
+  it('preserves a model pin when flipping enabled in object form', async () => {
+    const root = tempRoot();
+    const path = projectConfigPath(root);
+    mkdirSync(join(root, '.opencode'), { recursive: true });
+    writeFileSync(path, '{ "agents": { "construct": { "enabled": true, "model": "opencode/big-pickle" } } }', 'utf8');
+    const config = await writeAgentToggle(root, 'construct', false);
+    expect(config.agents.construct).toBe(false);
+    expect(config.agentModels.construct).toBe('opencode/big-pickle');
+    const raw = JSON.parse(readFileSync(path, 'utf8')) as { agents?: { construct?: unknown } };
+    expect(raw.agents?.construct).toEqual({ enabled: false, model: 'opencode/big-pickle' });
+  });
+
   it('throws on a malformed config and leaves the file untouched', async () => {
     const root = tempRoot();
     const path = projectConfigPath(root);
