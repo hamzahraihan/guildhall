@@ -48,6 +48,7 @@ import {
   type SidebarSessionLike,
   type SidebarTone,
 } from '../core/sidebar.ts';
+import { writeAgentToggle, type AgentToggleId } from './agentState.ts';
 import { loadGuildhallConfig } from './config.ts';
 
 export interface CollectSidebarOptions {
@@ -68,6 +69,22 @@ export type SidebarRunData =
 export interface SidebarData {
   readonly config: SidebarConfigData;
   readonly run: SidebarRunData;
+  /**
+   * Enabled state per toggleable agent, from the same resolved config the
+   * rows above were formatted from (main four default on, arbiter off;
+   * those defaults again when the config failed to load).
+   */
+  readonly agents: Readonly<Record<string, boolean>>;
+}
+
+function sidebarAgentEnabled(config: GuildhallConfig | undefined): Record<string, boolean> {
+  return {
+    guildmaster: config?.agents.guildmaster ?? true,
+    scout: config?.agents.scout ?? true,
+    construct: config?.agents.construct ?? true,
+    reviewer: config?.agents.reviewer ?? true,
+    arbiter: config?.agents.arbiter ?? false,
+  };
 }
 
 /** Newest run directory under `runsDir` (unfinished first), or undefined. */
@@ -124,18 +141,19 @@ export function collectSidebarData(options: CollectSidebarOptions): SidebarData 
         ? config.paths.runsDir
         : join(workspaceRoot, config.paths.runsDir)
       : join(workspaceRoot, '.guild', 'runs');
+  const agents = sidebarAgentEnabled(config);
   const runDir = newestRunDir(runsDir);
   if (runDir === undefined) {
-    return { config: configData, run: { kind: 'none' } };
+    return { config: configData, run: { kind: 'none' }, agents };
   }
   try {
     const run = LedgerStore.open({ dir: runDir, runId: basename(runDir) }).fold();
     if (Object.keys(run.nodes).length === 0) {
-      return { config: configData, run: { kind: 'none' } };
+      return { config: configData, run: { kind: 'none' }, agents };
     }
-    return { config: configData, run: { kind: 'run', run: formatRunSidebar(run) } };
+    return { config: configData, run: { kind: 'run', run: formatRunSidebar(run) }, agents };
   } catch {
-    return { config: configData, run: { kind: 'unreadable' } };
+    return { config: configData, run: { kind: 'unreadable' }, agents };
   }
 }
 
@@ -482,6 +500,13 @@ export interface SidebarContextLike {
         readonly sessionID: string;
       }) => void;
     };
+    readonly toast?: {
+      readonly show?: (options: {
+        readonly title?: string;
+        readonly message: string;
+        readonly variant?: 'info' | 'success' | 'warning' | 'error';
+      }) => void;
+    };
     readonly tabs?: {
       readonly focus?: (sessionID: string) => boolean;
     };
@@ -736,6 +761,21 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
     if (hovered() === key) setHovered(undefined);
   };
 
+  // Agent-toggle write failures surface as a toast when the host offers
+  // one; otherwise they are swallowed. Either way rendering never breaks.
+  const showToggleError = (agentId: string, error: unknown): void => {
+    try {
+      const detail = error instanceof Error ? error.message : String(error);
+      ctx.ui.toast?.show?.({
+        title: 'Guildhall',
+        message: `Could not update ${agentId}: ${detail}`,
+        variant: 'error',
+      });
+    } catch {
+      // A failing toast must never take the sidebar down with it.
+    }
+  };
+
   // Slim's preset-row pattern: the muted label keeps a fixed width and never
   // truncates. Values wrap at word boundaries so a long configured value
   // stays fully readable instead of ellipsizing mid-phrase. Labels longer
@@ -905,6 +945,61 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
     );
   };
 
+  // Expanded-view State toggle (slim label/value pattern): muted `State`
+  // label at the fixed 6-cell width, value `on`/`off`. Clicking writes the
+  // flipped toggle to the project config via `writeAgentToggle` and runs
+  // the normal refresh so the row (and the agent's muted rendering) update
+  // immediately; the 2s poll would catch up regardless. The flipped value
+  // is read from the current signal at fire time, never captured.
+  const StateRow = (props: { readonly agentId: string }) => {
+    const enabled = (): boolean =>
+      data().agents[props.agentId] ?? props.agentId !== 'arbiter';
+    const hoverKey = `state:${props.agentId}`;
+    const isHovered = (): boolean => hovered() === hoverKey;
+    const toggle = (): void => {
+      try {
+        if (!GUILDHALL_AGENT_IDS.includes(props.agentId)) return;
+        const agentId = props.agentId as AgentToggleId;
+        const flipped = !enabled();
+        void writeAgentToggle(workspaceRoot, agentId, flipped)
+          .then(() => refresh())
+          .catch((error: unknown) => showToggleError(agentId, error));
+      } catch (error) {
+        showToggleError(props.agentId, error);
+      }
+    };
+    return (
+      <box flexDirection="column">
+        {() => (
+          <box
+            width="100%"
+            flexDirection="row"
+            paddingLeft={2}
+            columnGap={1}
+            {...hoverPaint(isHovered())}
+            onMouseOver={() => enterHover(hoverKey)}
+            onMouseOut={() => leaveHover(hoverKey)}
+            onMouseUp={(event: unknown) => {
+              if (!isPrimaryActivation(event)) return;
+              toggle();
+            }}
+          >
+            <text {...fgProp('muted')} width={6} flexShrink={0} wrapMode="none">
+              {'State'}
+            </text>
+            <text
+              {...fgProp(enabled() ? 'success' : 'muted')}
+              wrapMode="none"
+              flexShrink={1}
+            >
+              {enabled() ? 'on' : 'off'}
+            </text>
+          </box>
+        )}
+      </box>
+    );
+  };
+
   const AgentRow = (props: { readonly agentId: string }) => {
     const group = (): readonly SidebarSessionLike[] =>
       agentSessions().groups.get(props.agentId) ?? [];
@@ -913,9 +1008,16 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
     const running = (): boolean =>
       group().some((session) => agentSessions().runningIDs.has(session.id));
     const hasHistory = (): boolean => !running() && group().length > 0;
-    const dotGlyph = (): string => (running() ? '● ' : hasHistory() ? '✦ ' : '• ');
+    // Disabled agents stay listed (and expandable, so they can be
+    // re-enabled from their State row) but render muted: plain dot, faded
+    // name. Enabled state comes from the polled config payload.
+    const enabled = (): boolean =>
+      data().agents[props.agentId] ?? props.agentId !== 'arbiter';
+    const dotGlyph = (): string =>
+      !enabled() ? '• ' : running() ? '● ' : hasHistory() ? '✦ ' : '• ';
     const dotColor = (): SidebarColor | undefined => {
       const current = palette();
+      if (!enabled()) return current.textMuted;
       return running()
         ? current.success
         : hasHistory()
@@ -947,7 +1049,12 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
             <text {...fgColor(dotColor())} width={2} flexShrink={0} wrapMode="none">
               {dotGlyph()}
             </text>
-            <text {...fgProp('default')} wrapMode="none" truncate={true} flexShrink={1}>
+            <text
+              {...fgProp(enabled() ? 'default' : 'muted')}
+              wrapMode="none"
+              truncate={true}
+              flexShrink={1}
+            >
               {props.agentId}
             </text>
             {() =>
@@ -977,6 +1084,7 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
         {() =>
           isOpen() ? (
           <box flexDirection="column">
+            <StateRow agentId={props.agentId} />
             {() =>
               group().length === 0 ? (
                 <box flexDirection="row" paddingLeft={2}>
