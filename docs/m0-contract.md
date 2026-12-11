@@ -148,9 +148,9 @@ projects: bare (`{}` config) and with the guildhall plugin entry added.
 Tool schemas have no debug dump; they are counted from the exact shipped
 definitions (name + description + input/output schema JSON). The enforced
 gate (`src/adapter/coldstart.ts`, `test/coldstart.test.ts`) charges each
-agent's description + full system prompt and both tool schemas: **1,163
-tokens** as of issue #11 (five agents since the review flow; the gate test
-enforces ≤ 3,000). The live host-serialized delta is larger because it also carries
+agent's description + full system prompt and both tool schemas: **1,389
+tokens** (six agents since the Cartographer joined, opt-in like Arbiter;
+the gate test enforces ≤ 3,000). The live host-serialized delta is larger because it also carries
 JSON field names and permission rules:
 
 | Surface | Tokens |
@@ -162,8 +162,8 @@ JSON field names and permission rules:
 | **Total live delta** | **1,092** |
 
 Budget (spec section 13): at most 3,000 tokens over bare OpenCode. Both the
-gate count (551) and the live delta (1,092) are within budget; headroom is
-~1,900 tokens for the `/plan`, `/execute` and `/quest` command templates
+gate count (1,389) and the live delta (1,092) are within budget; headroom is
+~1,600 tokens for the `/plan`, `/execute` and `/quest` command templates
 (#5, #6), which the gate will catch if they grow. Skills contribute 0 (the
 plugin registers none). Caveat: the shared service kept the plugin's agents
 registered in a project after the plugin entry was removed from its config,
