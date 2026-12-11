@@ -84,8 +84,8 @@ Cue `quest` at the start of a prompt (configurable). A plain word `quest` later 
 ## 9. Config
 
 - Files: project `.opencode/guildhall.jsonc`, then global `~/.config/opencode/guildhall.jsonc`, then defaults. Closer files override.
-- Contents: tier chains (`tiers: { fast: [...], standard: [...], deep: [...] }`, ordered fallback per tier with backoff), `shell`, agent toggles (`agents: { cartographer: false, arbiter: false }`), cue words, caps, `done` allowlist, paths, ledger snapshot interval, integration toggles (`integrations.sandbox`, `integrations.workspace`: `auto` (default), `off`, or a provider name).
-- Presets: a top-level `presets` map of named profiles plus a top-level `preset` selector naming the active one. Each entry is a partial config using the same sections as the base — tier chains, per-agent model pins and toggles (`agents.<id>` in boolean or `{enabled, model}` form), the `done` allowlist, caps, and (following the same merge rules) `shell`, `cue`, `paths`, `ledger` and `integrations` — plus an optional `extends: "<another preset>"`. Example:
+- Contents: tier chains (`tiers: { fast: [...], standard: [...], deep: [...] }`, ordered fallback per tier with backoff), `shell`, agent toggles (`agents: { cartographer: false, arbiter: false }`), cue words, `notifications` (lifecycle toasts, default on; the plugin option of the same name overrides it), caps, `done` allowlist, paths, ledger snapshot interval, integration toggles (`integrations.sandbox`, `integrations.workspace`: `auto` (default), `off`, or a provider name).
+- Presets: a top-level `presets` map of named profiles plus a top-level `preset` selector naming the active one. Each entry is a partial config using the same sections as the base — tier chains, per-agent model pins and toggles (`agents.<id>` in boolean or `{enabled, model}` form), the `done` allowlist, caps, and (following the same merge rules) `shell`, `cue`, `notifications`, `paths`, `ledger` and `integrations` — plus an optional `extends: "<another preset>"`. Example:
   ```jsonc
   {
     "preset": "deep-free",

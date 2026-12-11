@@ -22,6 +22,7 @@ describe('guildhall config defaults', () => {
     const { config, warnings } = resolveGuildhallConfig([]);
     expect(warnings).toEqual([]);
     expect(config.cue).toBe('quest');
+    expect(config.notifications).toBe(true);
     expect(config.caps).toEqual({ maxNodes: 24, maxAttempts: 2 });
     expect(config.doneAllowlist).toEqual([...DEFAULT_DONE_ALLOWLIST]);
     expect(config.ledger.snapshotEvery).toBe(500);
@@ -262,6 +263,23 @@ describe('merge precedence', () => {
     expect(() =>
       resolveGuildhallConfig([{ source: 'c.jsonc', text: '{ "agents": { "guildmaster": "no" } }' }]),
     ).toThrow(/agents\.guildmaster/);
+  });
+
+  it('resolves the notifications toggle from guildhall.jsonc (default on) and rejects wrong types', () => {
+    expect(
+      resolveGuildhallConfig([{ source: 'c.jsonc', text: '{ "notifications": false }' }]).config.notifications,
+    ).toBe(false);
+    expect(
+      resolveGuildhallConfig([
+        {
+          source: 'c.jsonc',
+          text: '{ "notifications": false, "preset": "quiet", "presets": { "quiet": { "notifications": true } } }',
+        },
+      ]).config.notifications,
+    ).toBe(true); // the active preset overlays the base toggle
+    expect(() =>
+      resolveGuildhallConfig([{ source: 'c.jsonc', text: '{ "notifications": "no" }' }]),
+    ).toThrow(/notifications/);
   });
 
   it('agent object form resolves enabled + model; boolean shorthand still works', () => {

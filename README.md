@@ -134,6 +134,7 @@ Guildhall reads its own config file: project `.opencode/guildhall.jsonc`
 wins over global `~/.config/opencode/guildhall.jsonc`, which wins over
 built-in defaults. Values set in `opencode.json` plugin options override
 the file. Keys: `tiers` (model fallback chains per tier), `shell`, `cue`,
+`notifications` (lifecycle toasts, default on),
 `caps` (`maxNodes`, `maxAttempts`, `maxTokens`), `doneAllowlist`, `agents`
 (`cartographer`, `arbiter`, `designer`, `observer` toggles and per-agent
 `{enabled, model}` pins), `paths` (`plansDir`, `runsDir`),

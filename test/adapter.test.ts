@@ -1514,8 +1514,15 @@ nodes:
    * repo (one commit, clean tree) because the plugin-wired tools read
    * changed paths via `git status`; the run id is `notify-run`.
    */
-  async function mockHostRun(options: { notifications?: boolean }) {
+  async function mockHostRun(options: { notifications?: boolean; configNotifications?: boolean }) {
     const { root } = fixture(SCOUT_ONLY);
+    if (options.configNotifications !== undefined) {
+      writeFileSync(
+        join(root, '.opencode', 'guildhall.jsonc'),
+        JSON.stringify({ integrations: { sandbox: 'off' }, notifications: options.configNotifications }),
+        'utf8',
+      );
+    }
     const git = (...args: string[]) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' });
     git('init', '-q');
     git('config', 'user.email', 'test@example.com');
@@ -1566,9 +1573,14 @@ nodes:
     expect(toasts.some((t) => t.message === 'Run notify-run finished')).toBe(true);
   });
 
-  it('stays silent on the mock host when notifications are turned off', async () => {
-    const { root, toasts } = await mockHostRun({ notifications: false });
+  it('stays silent on the mock host when notifications are turned off in guildhall.jsonc', async () => {
+    const { root, toasts } = await mockHostRun({ configNotifications: false });
     expect(toasts).toEqual([]);
     expect(existsSync(join(root, '.guild', 'runs', 'notify-run', 'summary.json'))).toBe(true);
+  });
+
+  it('lets the notifications plugin option override guildhall.jsonc', async () => {
+    const { toasts } = await mockHostRun({ configNotifications: false, notifications: true });
+    expect(toasts.some((t) => t.message === 'Run notify-run finished')).toBe(true);
   });
 });

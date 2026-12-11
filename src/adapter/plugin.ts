@@ -143,9 +143,10 @@ export interface GuildhallOptions {
   homeDir?: string;
   /**
    * Lifecycle toasts (run finished/failed/stopped, timed-out node, review
-   * pending). Defaults on; `false` shows nothing. Toasts are guarded: a
-   * host without a toast surface, or a failing one, stays silent and never
-   * blocks ledger writes.
+   * pending). Defaults on from guildhall.jsonc `notifications`; this plugin
+   * option overrides that config value when set. `false` shows nothing.
+   * Toasts are guarded: a host without a toast surface, or a failing one,
+   * stays silent and never blocks ledger writes.
    */
   notifications?: boolean;
 }
@@ -275,7 +276,7 @@ export default Plugin.define({
         : {}),
       snapshotEvery: config.ledger.snapshotEvery,
       guildhallConfig: config,
-      notifications: options.notifications ?? true,
+      notifications: options.notifications ?? config.notifications,
       ...(toastSurface
         ? {
             notify: async (toast: GuildToast) => {

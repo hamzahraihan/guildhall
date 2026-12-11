@@ -37,6 +37,8 @@ export interface GuildhallConfig {
   readonly shell?: string;
   /** Cue word that starts a quest. */
   readonly cue: string;
+  /** Lifecycle toasts toggle (config `notifications`); defaults on. */
+  readonly notifications: boolean;
   readonly caps: Caps;
   readonly doneAllowlist: readonly string[];
   /** Agent toggles. guildmaster/scout/construct/designer/observer/reviewer default on; arbiter and cartographer default off (spec section 9). */
@@ -139,6 +141,7 @@ const TOP_LEVEL_KEYS = new Set([
   'tiers',
   'shell',
   'cue',
+  'notifications',
   'caps',
   'doneAllowlist',
   'agents',
@@ -155,6 +158,7 @@ const PRESET_ENTRY_KEYS = new Set([
   'tiers',
   'shell',
   'cue',
+  'notifications',
   'caps',
   'doneAllowlist',
   'agents',
@@ -465,6 +469,9 @@ function validateConfigBody(
     }
   }
 
+  const notifications = expectBoolean(value, 'notifications', p('notifications'), issues);
+  if (notifications !== undefined) raw['notifications'] = notifications;
+
   const caps = expectSection(value, 'caps', p('caps'), issues);
   if (caps) {
     warnUnknownKeys(caps, new Set(['maxNodes', 'maxAttempts', 'maxTokens']), p('caps'), source, warnings);
@@ -773,6 +780,7 @@ function resolve(
     tiers: TierChains;
     shell?: string;
     cue: string;
+    notifications: boolean;
     caps: Caps;
     doneAllowlist: readonly string[];
     agents: GuildhallConfig['agents'];
@@ -786,6 +794,7 @@ function resolve(
   } = {
     tiers,
     cue: (merged['cue'] as string | undefined) ?? 'quest',
+    notifications: (merged['notifications'] as boolean | undefined) ?? true,
     caps,
     doneAllowlist: (merged['doneAllowlist'] as string[] | undefined) ?? [...DEFAULT_DONE_ALLOWLIST],
     agents: {

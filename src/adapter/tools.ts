@@ -208,7 +208,8 @@ export interface GuildToolDeps {
   notify?: GuildNotifier;
   /**
    * Lifecycle toasts toggle; defaults on. `false` means `notify` is never
-   * called. The plugin resolves this from its `notifications` option.
+   * called. The plugin resolves this from guildhall.jsonc `notifications`
+   * (default true), with its `notifications` plugin option overriding.
    */
   notifications?: boolean;
 }
