@@ -21,6 +21,23 @@ export interface GuildAgentPermission {
   readonly effect: 'allow' | 'deny' | 'ask';
 }
 
+/**
+ * Host default permissions (schema agent defaults in the host), repeated
+ * verbatim under each agent's own rules following the OMO-slim precedent.
+ * plugin.ts assigns `agent.permissions` wholesale via editor.update, which
+ * REPLACES the host ruleset; without this base, anything unmatched falls
+ * back to `ask` and prompts on read/subagent/glob/grep/shell/skill/etc.
+ * Permission rules are last-match-wins, so every agent's existing
+ * denies/allows keep their effect when placed after this base.
+ */
+const HOST_DEFAULT_PERMISSIONS: readonly GuildAgentPermission[] = [
+  { action: '*', resource: '*', effect: 'allow' },
+  { action: 'external_directory', resource: '*', effect: 'ask' },
+  { action: 'read', resource: '*.env', effect: 'ask' },
+  { action: 'read', resource: '*.env.*', effect: 'ask' },
+  { action: 'read', resource: '*.env.example', effect: 'allow' },
+];
+
 export interface GuildAgentConfig {
   readonly description: string;
   readonly mode: 'primary' | 'subagent' | 'all';
@@ -57,7 +74,11 @@ export const GUILD_AGENTS: Readonly<Record<string, GuildAgentConfig>> = {
       'stop and ask the user instead of redispatching blindly. A node failed (over_budget) is',
       'finished: never retry it - report the budget loss in your summary.',
     ].join(' '),
-    permissions: [{ action: 'edit', resource: '*', effect: 'deny' }],
+    permissions: [
+      ...HOST_DEFAULT_PERMISSIONS,
+      { action: 'edit', resource: '*', effect: 'deny' },
+      { action: 'shell', resource: '*', effect: 'deny' },
+    ],
   },
   cartographer: {
     // Opt-in (agents.cartographer in guildhall.jsonc): the dedicated /plan
@@ -79,6 +100,7 @@ export const GUILD_AGENTS: Readonly<Record<string, GuildAgentConfig>> = {
       'to run /execute <name>. Static prompt: read graph state via guild_graph.',
     ].join(' '),
     permissions: [
+      ...HOST_DEFAULT_PERMISSIONS,
       { action: 'edit', resource: '*', effect: 'allow' },
       { action: 'shell', resource: '*', effect: 'deny' },
       // The host permission action for spawning children; workers never delegate.
@@ -98,10 +120,12 @@ export const GUILD_AGENTS: Readonly<Record<string, GuildAgentConfig>> = {
       'When you work as a graph node, your brief tells you to report via guild_report.',
     ].join(' '),
     permissions: [
+      ...HOST_DEFAULT_PERMISSIONS,
       { action: 'edit', resource: '*', effect: 'deny' },
       { action: 'shell', resource: '*', effect: 'deny' },
       // The host permission action for spawning children; workers never delegate.
       { action: 'subagent', resource: '*', effect: 'deny' },
+      { action: 'external_directory', resource: '*', effect: 'allow' },
     ],
   },
   construct: {
@@ -125,6 +149,7 @@ export const GUILD_AGENTS: Readonly<Record<string, GuildAgentConfig>> = {
       'Never spawn subagents.',
     ].join(' '),
     permissions: [
+      ...HOST_DEFAULT_PERMISSIONS,
       { action: 'edit', resource: '*', effect: 'allow' },
       // The host permission action for spawning children; workers never delegate.
       { action: 'subagent', resource: '*', effect: 'deny' },
@@ -144,6 +169,7 @@ export const GUILD_AGENTS: Readonly<Record<string, GuildAgentConfig>> = {
       'Never spawn subagents.',
     ].join(' '),
     permissions: [
+      ...HOST_DEFAULT_PERMISSIONS,
       { action: 'edit', resource: '*', effect: 'allow' },
       // The host permission action for spawning children; workers never delegate.
       { action: 'subagent', resource: '*', effect: 'deny' },
@@ -164,6 +190,7 @@ export const GUILD_AGENTS: Readonly<Record<string, GuildAgentConfig>> = {
       'and the evidence for them. Never spawn subagents.',
     ].join(' '),
     permissions: [
+      ...HOST_DEFAULT_PERMISSIONS,
       { action: 'edit', resource: '*', effect: 'deny' },
       { action: 'shell', resource: '*', effect: 'deny' },
       // The host permission action for spawning children; workers never delegate.
@@ -184,6 +211,7 @@ export const GUILD_AGENTS: Readonly<Record<string, GuildAgentConfig>> = {
       'specific reasons in the summary.',
     ].join(' '),
     permissions: [
+      ...HOST_DEFAULT_PERMISSIONS,
       { action: 'edit', resource: '*', effect: 'deny' },
       { action: 'shell', resource: '*', effect: 'deny' },
       // The host permission action for spawning children; workers never delegate.
@@ -205,6 +233,7 @@ export const GUILD_AGENTS: Readonly<Record<string, GuildAgentConfig>> = {
       'the specific reasons recorded via guild_graph action "review".',
     ].join(' '),
     permissions: [
+      ...HOST_DEFAULT_PERMISSIONS,
       { action: 'edit', resource: '*', effect: 'deny' },
       { action: 'shell', resource: '*', effect: 'deny' },
       // The host permission action for spawning children; workers never delegate.

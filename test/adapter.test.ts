@@ -230,7 +230,14 @@ describe('adapter tools', () => {
     expect(designer.mode).toBe('subagent');
     expect(designer.description).toContain('UI/UX');
     // Edit-scoped UI/UX lane: may edit (within a node's write set), never delegates.
+    // Host-default base first (last-match-wins keeps the denies below), so
+    // unmatched actions do not fall back to `ask` and flood prompts.
     expect(designer.permissions).toEqual([
+      { action: '*', resource: '*', effect: 'allow' },
+      { action: 'external_directory', resource: '*', effect: 'ask' },
+      { action: 'read', resource: '*.env', effect: 'ask' },
+      { action: 'read', resource: '*.env.*', effect: 'ask' },
+      { action: 'read', resource: '*.env.example', effect: 'allow' },
       { action: 'edit', resource: '*', effect: 'allow' },
       { action: 'subagent', resource: '*', effect: 'deny' },
     ]);
@@ -244,6 +251,11 @@ describe('adapter tools', () => {
     // Vision lane: read-only, never delegates; model comes from the
     // existing per-agent pin mechanism (agents.observer.model).
     expect(observer.permissions).toEqual([
+      { action: '*', resource: '*', effect: 'allow' },
+      { action: 'external_directory', resource: '*', effect: 'ask' },
+      { action: 'read', resource: '*.env', effect: 'ask' },
+      { action: 'read', resource: '*.env.*', effect: 'ask' },
+      { action: 'read', resource: '*.env.example', effect: 'allow' },
       { action: 'edit', resource: '*', effect: 'deny' },
       { action: 'shell', resource: '*', effect: 'deny' },
       { action: 'subagent', resource: '*', effect: 'deny' },
@@ -251,6 +263,45 @@ describe('adapter tools', () => {
     expect(observer.system).toContain('read-only');
     expect(observer.system).toContain('agents.observer.model');
     expect(observer.system).toContain('Never spawn subagents');
+  });
+
+  it('prepends host defaults to guildmaster (shell deny last) and scout (external_directory allow last)', () => {
+    const guildmaster = GUILD_AGENTS.guildmaster!;
+    // Under the `* allow` base the never-shell intent needs an explicit deny.
+    expect(guildmaster.permissions).toEqual([
+      { action: '*', resource: '*', effect: 'allow' },
+      { action: 'external_directory', resource: '*', effect: 'ask' },
+      { action: 'read', resource: '*.env', effect: 'ask' },
+      { action: 'read', resource: '*.env.*', effect: 'ask' },
+      { action: 'read', resource: '*.env.example', effect: 'allow' },
+      { action: 'edit', resource: '*', effect: 'deny' },
+      { action: 'shell', resource: '*', effect: 'deny' },
+    ]);
+    expect(guildmaster.permissions!.at(-1)).toEqual({ action: 'shell', resource: '*', effect: 'deny' });
+
+    const scout = GUILD_AGENTS.scout!;
+    expect(scout.permissions).toEqual([
+      { action: '*', resource: '*', effect: 'allow' },
+      { action: 'external_directory', resource: '*', effect: 'ask' },
+      { action: 'read', resource: '*.env', effect: 'ask' },
+      { action: 'read', resource: '*.env.*', effect: 'ask' },
+      { action: 'read', resource: '*.env.example', effect: 'allow' },
+      { action: 'edit', resource: '*', effect: 'deny' },
+      { action: 'shell', resource: '*', effect: 'deny' },
+      { action: 'subagent', resource: '*', effect: 'deny' },
+      { action: 'external_directory', resource: '*', effect: 'allow' },
+    ]);
+    // The scout allow comes AFTER the base `ask`, so external reads do not
+    // prompt, while edit/shell/subagent denies still guard the boundary.
+    const scoutPermissions = scout.permissions!;
+    const askIndex = scoutPermissions.findIndex(
+      (p) => p.action === 'external_directory' && p.effect === 'ask',
+    );
+    const allowIndex = scoutPermissions.findIndex(
+      (p) => p.action === 'external_directory' && p.effect === 'allow',
+    );
+    expect(askIndex).toBeGreaterThanOrEqual(0);
+    expect(allowIndex).toBeGreaterThan(askIndex);
   });
 
   it('applies agent toggle changes live via config poll and agent reload', async () => {
