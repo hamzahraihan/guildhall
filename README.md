@@ -59,7 +59,11 @@ The plugin registers two tools, `guild_graph` (next/status/brief) and
 `guild_report`, a prompt hook that expands the quest cue, and the `/plan`,
 `/execute` and `/quest` commands. It also
 registers the Guildmaster, Scout and Construct agents itself through the
-agent editor (v2 has no agent markdown directory).
+agent editor (v2 has no agent markdown directory), and defines two
+specialist subagents in the same registry: Designer (UI/UX lane,
+edit-scoped within a node's write set, `subagent` denied) and Observer
+(read-only vision lane for images and UI screenshots, `subagent` denied;
+its model is chosen with the per-agent `agents.observer.model` pin).
 
 ### Install
 
@@ -131,7 +135,8 @@ wins over global `~/.config/opencode/guildhall.jsonc`, which wins over
 built-in defaults. Values set in `opencode.json` plugin options override
 the file. Keys: `tiers` (model fallback chains per tier), `shell`, `cue`,
 `caps` (`maxNodes`, `maxAttempts`, `maxTokens`), `doneAllowlist`, `agents`
-(`cartographer`, `arbiter` toggles), `paths` (`plansDir`, `runsDir`),
+(`cartographer`, `arbiter`, `designer`, `observer` toggles and per-agent
+`{enabled, model}` pins), `paths` (`plansDir`, `runsDir`),
 `ledger.snapshotEvery`, and `integrations` (`sandbox`, `workspace`:
 `auto`, `off`, or a provider name). Unknown keys warn; invalid values fail
 plugin load with the file and key named. See `docs/spec.md` section 9.

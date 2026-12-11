@@ -6,6 +6,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { GUILD_AGENTS } from '../src/adapter/agents.ts';
 import plugin, { assertHostVersion } from '../src/adapter/plugin.ts';
 import { createGuildTools, type GuildToolDeps } from '../src/adapter/tools.ts';
 import { QuestSessions, installQuestHook } from '../src/adapter/quest.ts';
@@ -127,7 +128,7 @@ describe('adapter tools', () => {
     await expect(plugin.setup(context as never)).rejects.toThrow(/requires OpenCode >= 2\.4\.3/);
   });
 
-  it('registers the default agents through the agent editor (arbiter opt-in)', async () => {
+  it('registers the default agents through the agent editor (arbiter/cartographer opt-in)', async () => {
     const { root } = fixture();
     const updated: string[] = [];
     const context = {
@@ -152,9 +153,13 @@ describe('adapter tools', () => {
       shell: { hook: () => ({ dispose() {} }) },
     };
     await plugin.setup(context as never);
+    // Designer and Observer default on like Scout and Construct; only the
+    // Arbiter and Cartographer stay opt-in.
     expect(updated.sort()).toEqual([
       'construct:subagent',
+      'designer:subagent',
       'guildmaster:primary',
+      'observer:subagent',
       'reviewer:subagent',
       'scout:subagent',
     ]);
@@ -193,10 +198,40 @@ describe('adapter tools', () => {
     expect(updated.sort()).toEqual([
       'cartographer:primary',
       'construct:subagent',
+      'designer:subagent',
       'guildmaster:primary',
+      'observer:subagent',
       'reviewer:subagent',
       'scout:subagent',
     ]);
+  });
+
+  it('defines designer and observer specialist agents in GUILD_AGENTS', () => {
+    const designer = GUILD_AGENTS.designer!;
+    expect(designer.mode).toBe('subagent');
+    expect(designer.description).toContain('UI/UX');
+    // Edit-scoped UI/UX lane: may edit (within a node's write set), never delegates.
+    expect(designer.permissions).toEqual([
+      { action: 'edit', resource: '*', effect: 'allow' },
+      { action: 'subagent', resource: '*', effect: 'deny' },
+    ]);
+    expect(designer.system).toContain('UI/UX');
+    expect(designer.system).toContain('write set');
+    expect(designer.system).toContain('guild_report');
+    expect(designer.system).toContain('Never spawn subagents');
+
+    const observer = GUILD_AGENTS.observer!;
+    expect(observer.mode).toBe('subagent');
+    // Vision lane: read-only, never delegates; model comes from the
+    // existing per-agent pin mechanism (agents.observer.model).
+    expect(observer.permissions).toEqual([
+      { action: 'edit', resource: '*', effect: 'deny' },
+      { action: 'shell', resource: '*', effect: 'deny' },
+      { action: 'subagent', resource: '*', effect: 'deny' },
+    ]);
+    expect(observer.system).toContain('read-only');
+    expect(observer.system).toContain('agents.observer.model');
+    expect(observer.system).toContain('Never spawn subagents');
   });
 
   it('applies agent toggle changes live via config poll and agent reload', async () => {
