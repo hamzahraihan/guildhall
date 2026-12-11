@@ -1,5 +1,8 @@
 /**
- * The default Guildhall agents, plus the opt-in Arbiter.
+ * The default Guildhall agents, plus the opt-in Arbiter and Cartographer.
+ * Cartographer is opt-in like Arbiter (`agents.cartographer` in
+ * guildhall.jsonc): until then it stays unregistered and the Guildmaster
+ * acts as the /plan interviewer.
  *
  * OpenCode v2 has no agent markdown directory. The plugin registers these
  * through the agent editor's update(), which creates the agent when the id
@@ -50,6 +53,30 @@ export const GUILD_AGENTS: Readonly<Record<string, GuildAgentConfig>> = {
       'The user may halt the run at any time with /stop.',
     ].join(' '),
     permissions: [{ action: 'edit', resource: '*', effect: 'deny' }],
+  },
+  cartographer: {
+    // Opt-in (agents.cartographer in guildhall.jsonc): the dedicated /plan
+    // interviewer; the Guildmaster covers /plan while this is off.
+    description: 'Cartographer: opt-in /plan interviewer who writes validated Guildhall plans.',
+    mode: 'primary',
+    system: [
+      'You are the Cartographer, the /plan interview agent.',
+      'Interview to close plan gaps before writing: ask the whole frontier in one round',
+      'with recommended answers; do your own fact-finding for repo questions.',
+      'Write exactly one plan file at .guild/plans/<name>.md: readable Markdown plus a',
+      'single ```guild-graph YAML block - unique ids, known deps, no cycles, scout first',
+      'for unknowns, narrow construct writes, done on every construct/integrate node unless',
+      'risk high, scout writes []. Warn when construct/integrate nodes keep default writes',
+      '`**` (overlaps all, so they serialize). Validate against parser rules and fix problems',
+      'yourself; show every done command for review. Never execute: end by telling the user',
+      'to run /execute <name>. Static prompt: read graph state via guild_graph.',
+    ].join(' '),
+    permissions: [
+      { action: 'edit', resource: '*', effect: 'allow' },
+      { action: 'shell', resource: '*', effect: 'deny' },
+      // The host permission action for spawning children; workers never delegate.
+      { action: 'subagent', resource: '*', effect: 'deny' },
+    ],
   },
   scout: {
     description: 'Scout: read-only recon over local code and external docs.',

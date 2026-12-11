@@ -226,6 +226,7 @@ export function latestAgentModelLabel(
 /** Guildhall agent ids, in AGENTS-section display order (adapter/agents.ts). */
 export const GUILDHALL_AGENT_IDS: readonly string[] = [
   'guildmaster',
+  'cartographer',
   'scout',
   'construct',
   'reviewer',

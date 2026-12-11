@@ -80,6 +80,7 @@ export interface SidebarData {
 function sidebarAgentEnabled(config: GuildhallConfig | undefined): Record<string, boolean> {
   return {
     guildmaster: config?.agents.guildmaster ?? true,
+    cartographer: config?.agents.cartographer ?? false,
     scout: config?.agents.scout ?? true,
     construct: config?.agents.construct ?? true,
     reviewer: config?.agents.reviewer ?? true,
@@ -953,7 +954,7 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
   // is read from the current signal at fire time, never captured.
   const StateRow = (props: { readonly agentId: string }) => {
     const enabled = (): boolean =>
-      data().agents[props.agentId] ?? props.agentId !== 'arbiter';
+      data().agents[props.agentId] ?? (props.agentId !== 'arbiter' && props.agentId !== 'cartographer');
     const hoverKey = `state:${props.agentId}`;
     const isHovered = (): boolean => hovered() === hoverKey;
     const toggle = (): void => {
@@ -1012,7 +1013,7 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
     // re-enabled from their State row) but render muted: plain dot, faded
     // name. Enabled state comes from the polled config payload.
     const enabled = (): boolean =>
-      data().agents[props.agentId] ?? props.agentId !== 'arbiter';
+      data().agents[props.agentId] ?? (props.agentId !== 'arbiter' && props.agentId !== 'cartographer');
     const dotGlyph = (): string =>
       !enabled() ? '• ' : running() ? '● ' : hasHistory() ? '✦ ' : '• ';
     const dotColor = (): SidebarColor | undefined => {
