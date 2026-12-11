@@ -12,7 +12,9 @@ import {
   formatRunSidebarLines,
   formatRunSidebarRows,
   groupSessionsByAgent,
+  latestAgentModelLabel,
   progressBar,
+  sessionModelLabel,
   relativeTimeLabel,
   shortModelName,
   toggleExpandedAgent,
@@ -63,10 +65,13 @@ describe('formatConfigSidebarLines', () => {
     const { config } = resolveGuildhallConfig([]);
     const lines = formatConfigSidebarLines(config);
     expect(lines[0]).toBe('Guildhall');
-    expect(lines.join('\n')).toContain('fast - · standard - · deep -');
+    // No tier chain configured: one short word, not three dashed stubs.
+    expect(lines.join('\n')).toContain('tiers: default');
+    expect(lines.join('\n')).not.toContain('fast -');
     expect(lines.join('\n')).toContain('caps: 24 nodes · 2 attempts');
-    expect(lines.join('\n')).toContain('sandbox auto · workspace auto');
-    expect(lines).toContain('arbiter off · cartographer off');
+    // Shared state shares its suffix, so both rows fit beside the label.
+    expect(lines.join('\n')).toContain('sandbox · workspace auto');
+    expect(lines).toContain('arbiter · cartographer off');
     expect(lines).toContain('cue: quest');
   });
 
@@ -86,6 +91,8 @@ describe('formatConfigSidebarLines', () => {
     const text = formatConfigSidebarLines(config).join('\n');
     expect(text).toContain('standard m1 +1');
     expect(text).toContain('deep d1');
+    // Unconfigured tiers are hidden, not dashed.
+    expect(text).not.toContain('fast -');
     expect(text).toContain('caps: 8 nodes · 3 attempts · 5000 tok');
     expect(text).toContain('sandbox off · workspace auto');
     expect(text).toContain('arbiter on · cartographer off');
@@ -204,7 +211,22 @@ describe('structured sidebar rows', () => {
     expect(rows.map((row) => row.label)).toEqual(['tiers', 'caps', 'env', 'agents', 'cue']);
     expect(rows.every((row) => row.tone === 'default')).toBe(true);
     expect(rows.map((row) => row.line)).toEqual(formatConfigSidebarLines(config).slice(1));
-    expect(rows[2]?.line).toBe('sandbox auto · workspace auto');
+    expect(rows[2]?.line).toBe('sandbox · workspace auto');
+  });
+
+  it('shares the suffix only when a pair shares its state', () => {
+    const { config } = resolveGuildhallConfig([
+      {
+        source: 'x.jsonc',
+        text: JSON.stringify({
+          integrations: { sandbox: 'off' },
+          agents: { arbiter: true, cartographer: true },
+        }),
+      },
+    ]);
+    const rows = formatConfigSidebarRows(config);
+    expect(rows.find((row) => row.label === 'env')?.value).toBe('sandbox off · workspace auto');
+    expect(rows.find((row) => row.label === 'agents')?.value).toBe('arbiter · cartographer on');
   });
 
   it('summarizes a run with state, counts, progress, degradations and branch', () => {
@@ -301,6 +323,51 @@ describe('relativeTimeLabel', () => {
     expect(relativeTimeLabel(now + 60_000, now)).toBe('now');
     expect(relativeTimeLabel(0, now)).toBe('');
     expect(relativeTimeLabel(Number.NaN, now)).toBe('');
+  });
+});
+
+describe('session model labels (agent row right column)', () => {
+  it('reads the host ModelRef id without its provider prefix', () => {
+    expect(
+      sessionModelLabel({ id: 'ses_1', model: { id: 'muse-ember-1.1-free', providerID: 'opencode' } }),
+    ).toBe('muse-ember-1.1-free');
+    expect(sessionModelLabel({ id: 'ses_1', model: 'anthropic/claude-sonnet-4' })).toBe('claude-sonnet-4');
+    expect(sessionModelLabel({ id: 'ses_1' })).toBeUndefined();
+    expect(sessionModelLabel({ id: 'ses_1', model: { providerID: 'opencode' } })).toBeUndefined();
+  });
+
+  it('takes the newest session that carries a model, else nothing', () => {
+    const sessions: SidebarSessionLike[] = [
+      { id: 'ses_new' },
+      { id: 'ses_mid', model: { id: 'deep-model', providerID: 'p' } },
+      { id: 'ses_old', model: { id: 'old-model', providerID: 'p' } },
+    ];
+    expect(latestAgentModelLabel(sessions)).toBe('deep-model');
+    expect(latestAgentModelLabel([])).toBeUndefined();
+    expect(latestAgentModelLabel([{ id: 'ses_1' }])).toBeUndefined();
+  });
+
+  it('collectAgentSessions preserves host session models for the row label', () => {
+    const { ctx } = makeSessionCtx({
+      sessions: [
+        {
+          id: 'ses_a',
+          agent: 'designer-x',
+          parentID: 'ses_root',
+          model: { id: 'muse-ember-1.1-free', providerID: 'opencode' },
+        },
+        {
+          id: 'ses_b',
+          agent: 'construct',
+          parentID: 'ses_root',
+          model: { id: 'gpt-x', providerID: 'openai' },
+        },
+      ],
+      family: ['ses_a', 'ses_b'],
+    });
+    const data = collectAgentSessions(ctx, 'ses_root');
+    expect(data.groups.get('construct')?.[0]?.model).toEqual({ id: 'gpt-x', providerID: 'openai' });
+    expect(latestAgentModelLabel(data.groups.get('construct') ?? [])).toBe('gpt-x');
   });
 });
 
