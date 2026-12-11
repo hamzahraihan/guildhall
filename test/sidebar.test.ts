@@ -1,7 +1,19 @@
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { testRender, type JSX } from '@opentui/solid';
+import { describe, expect, it, vi } from 'vitest';
+
+// Vitest's node resolution picks solid-js's SERVER build for bare
+// 'solid-js' imports, while @opentui/solid's reconciler imports the client
+// build ('solid-js/dist/solid.js') - two instances whose signals never
+// trigger each other's effects, which would freeze every rendered row.
+// Redirect to the client build so the widget and the reconciler share one
+// instance, exactly as the host's browser-condition resolution does live.
+vi.mock('solid-js', async () => {
+  const specifier: string = 'solid-js/dist/solid.js';
+  return await import(specifier);
+});
 import { resolveGuildhallConfig } from '../src/core/config.ts';
 import { LedgerStore } from '../src/core/ledger/store.ts';
 import {
@@ -544,6 +556,124 @@ describe('setupSidebar', () => {
     cleanup();
     expect(navigated).toEqual([]);
   });
+
+  // The live-click regression: sections must stay reactive AFTER first
+  // render. Rendered with an empty host session list, the 2s poll then
+  // delivers Guildhall sessions; counts, expansion and navigation must
+  // follow without remounting - handlers read fresh signal state at
+  // event time, and only primary-button mouse-up activates.
+  it('updates in place after the poll refresh and handles clicks', async () => {
+    const root = tempWorkspace();
+    const sessions: unknown[] = [];
+    const { ctx, navigated, claim } = makeSessionCtx({
+      sessions,
+      family: ['ses_root', 'ses_a', 'ses_b'],
+    });
+    (ctx as unknown as { location: unknown }).location = { directory: root };
+
+    // Capture the widget's 2s poll callback instead of waiting on a timer.
+    const realSetInterval = globalThis.setInterval;
+    let poll: (() => void) | undefined;
+    globalThis.setInterval = ((callback: () => void) => {
+      poll = callback;
+      return 0;
+    }) as unknown as typeof setInterval;
+    let cleanup: (() => void) | undefined;
+    let setup: Awaited<ReturnType<typeof testRender>> | undefined;
+    try {
+      cleanup = setupSidebar(ctx);
+      globalThis.setInterval = realSetInterval;
+      const render = claim()?.render;
+      expect(render).toBeTypeOf('function');
+      setup = await testRender(() => render!({ sessionID: 'ses_root' }) as JSX.Element, {
+        width: 40,
+        height: 40,
+      });
+      await setup.flush();
+
+      // First render: empty host list - agents listed, no counts anywhere.
+      let frame = setup.captureCharFrame();
+      expect(frame).toContain('construct');
+      expect(frame).not.toContain('▸');
+      expect(frame).not.toContain('build the thing');
+
+      // Sessions arrive; the poll refresh (same callback the timer fires)
+      // must update THIS mount in place: count and model column appear.
+      sessions.push(
+        { id: 'ses_root', agent: 'guildmaster', title: 'root' },
+        {
+          id: 'ses_a',
+          agent: 'construct',
+          parentID: 'ses_root',
+          title: 'build the thing',
+          time: { updated: Date.now() },
+          model: { id: 'muse-x', providerID: 'opencode' },
+        },
+        {
+          id: 'ses_b',
+          agent: 'construct',
+          parentID: 'ses_root',
+          title: 'older build',
+          time: { updated: Date.now() - 1000 },
+          model: { id: 'muse-x', providerID: 'opencode' },
+        },
+      );
+      poll?.();
+      await setup.flush();
+      await setup.renderOnce();
+      await setup.flush();
+      frame = setup.captureCharFrame();
+      expect(frame).toContain('construct');
+      expect(frame).toContain('▸2');
+      expect(frame).toContain('muse-x');
+
+      // The construct row is frame line 6 (padding, header, gap, Run,
+      // guildmaster, scout, construct). A right click must not expand.
+      await setup.mockMouse.click(2, 6, 2);
+      await setup.flush();
+      await setup.renderOnce();
+      frame = setup.captureCharFrame();
+      expect(frame).toContain('▸2');
+      expect(frame).not.toContain('build the thing');
+      expect(navigated).toEqual([]);
+
+      // Primary click expands in place (handler from the FIRST mount,
+      // reading post-poll state) and lists both sessions.
+      await setup.mockMouse.click(2, 6);
+      await setup.flush();
+      await setup.renderOnce();
+      await setup.flush();
+      frame = setup.captureCharFrame();
+      expect(frame).toContain('▾2');
+      expect(frame).toContain('build the thing');
+      expect(frame).toContain('older build');
+
+      // Session rows: right click ignored, primary click navigates.
+      await setup.mockMouse.click(2, 7, 2);
+      await setup.flush();
+      expect(navigated).toEqual([]);
+      await setup.mockMouse.click(2, 7);
+      await setup.flush();
+      expect(navigated).toEqual([{ type: 'session', sessionID: 'ses_a' }]);
+
+      // Header row (frame line 1): primary click collapses the sections,
+      // a second click brings them back.
+      await setup.mockMouse.click(2, 1);
+      await setup.flush();
+      await setup.renderOnce();
+      frame = setup.captureCharFrame();
+      expect(frame).not.toContain('construct');
+      await setup.mockMouse.click(2, 1);
+      await setup.flush();
+      await setup.renderOnce();
+      frame = setup.captureCharFrame();
+      expect(frame).toContain('construct');
+    } finally {
+      globalThis.setInterval = realSetInterval;
+      if (setup !== undefined) await setup.dispose().catch(() => undefined);
+      cleanup?.();
+    }
+  }, 30_000);
 });
 
 type NavigateCall = { readonly type: string; readonly sessionID: string };
@@ -557,9 +687,19 @@ function makeSessionCtx(options: {
   readonly withTabs?: boolean;
   readonly navigateThrows?: boolean;
   readonly listThrows?: boolean;
-}): { ctx: SidebarContextLike; navigated: NavigateCall[]; focused: string[] } {
+}): {
+  ctx: SidebarContextLike;
+  navigated: NavigateCall[];
+  focused: string[];
+  claim: () =>
+    | { append: string; render: (input: { sessionID: string }) => unknown }
+    | undefined;
+} {
   const navigated: NavigateCall[] = [];
   const focused: string[] = [];
+  let capturedClaim:
+    | { append: string; render: (input: { sessionID: string }) => unknown }
+    | undefined;
   const session: Record<string, unknown> = {
     list: () => {
       if (options.listThrows === true) throw new Error('list boom');
@@ -571,7 +711,10 @@ function makeSessionCtx(options: {
   }
   if (options.status !== undefined) session['status'] = options.status;
   const ui: Record<string, unknown> = {
-    slot: () => () => undefined,
+    slot: (claim: { append: string; render: (input: { sessionID: string }) => unknown }) => {
+      capturedClaim = claim;
+      return () => undefined;
+    },
   };
   if (options.withRouter !== false) {
     ui['router'] = {
@@ -590,7 +733,7 @@ function makeSessionCtx(options: {
     };
   }
   const ctx = { data: { session }, ui } as unknown as SidebarContextLike;
-  return { ctx, navigated, focused };
+  return { ctx, navigated, focused, claim: () => capturedClaim };
 }
 
 describe('collectAgentSessions', () => {
