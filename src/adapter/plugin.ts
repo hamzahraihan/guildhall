@@ -40,6 +40,13 @@ import {
   truncateToolResult,
 } from './shell.ts';
 import { GUILD_AGENTS } from './agents.ts';
+import {
+  defaultUserSkillDirectories,
+  discoverUserSkillNames,
+  grantedSkillNames,
+  registerBundledSkills,
+  type RegisterBundledSkillsResult,
+} from './skills.ts';
 
 /** Minimum host version verified in docs/m0-contract.md. */
 export const MINIMUM_HOST_VERSION = '2.4.3';
@@ -107,6 +114,8 @@ export interface GuildhallOptions {
   isolated?: boolean;
   /** Interval (ms) for re-reading guildhall.jsonc agent toggles; 0 disables live reload. Defaults to 2000. */
   agentPollMs?: number;
+  /** Home directory for user-skill discovery (~/.config/opencode/skills). Defaults to os.homedir(). */
+  homeDir?: string;
 }
 
 export default Plugin.define({
@@ -297,6 +306,41 @@ export default Plugin.define({
         });
       }
     });
+    // Bundled skills (interview/to-graph/handoff) register with the host
+    // skill domain so agents can load them on demand. User skills shadow
+    // bundled ones by name: names already in the host registry and names
+    // found in ~/.config/opencode/skills or <root>/.opencode/skills win,
+    // and the bundled copy is skipped. Grants (config.skills) decide which
+    // bundled skills may register at all: a skill granted to no enabled
+    // agent stays unregistered. Hosts without a skill domain (older mock
+    // contexts) degrade honestly with a warning, like the null ports.
+    if (typeof context.skill?.transform === 'function') {
+      const enabledAgents = Object.entries(currentAgents)
+        .filter(([, enabled]) => enabled)
+        .map(([id]) => id);
+      const userSkillNames = discoverUserSkillNames({
+        directories: defaultUserSkillDirectories({
+          workspaceRoot,
+          ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+        }),
+      });
+      let skillResult: RegisterBundledSkillsResult | undefined;
+      await context.skill.transform((editor) => {
+        skillResult = registerBundledSkills(editor as never, {
+          existingSkillNames: userSkillNames,
+          grantedSkillNames: grantedSkillNames(config.skills, enabledAgents),
+        });
+      });
+      if (skillResult && skillResult.shadowed.length > 0) {
+        console.warn(
+          `[guildhall] bundled skill(s) shadowed by user skills: ${skillResult.shadowed.join(', ')}`,
+        );
+      }
+    } else {
+      console.warn(
+        '[guildhall] host skill domain unavailable; bundled skills (interview, to-graph, handoff) not registered',
+      );
+    }
     // Live agent toggles: guildhall.jsonc changes (e.g. written by the TUI
     // sidebar) re-apply through agent.reload() on the next poll tick.
     // Malformed config keeps the last good toggles and warns once per
