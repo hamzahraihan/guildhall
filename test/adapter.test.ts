@@ -2,12 +2,19 @@
  * Adapter contract tests: the tools registered with the host, a mock plugin
  * context, and one end-to-end run against a temp directory.
  */
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import plugin, { assertHostVersion } from '../src/adapter/plugin.ts';
-import { createGuildTools, type GuildToolDeps } from '../src/adapter/tools.ts';
+import {
+  createGuildTools,
+  createToolsState,
+  stopRun,
+  type GuildToast,
+  type GuildToolDeps,
+} from '../src/adapter/tools.ts';
 import { QuestSessions, installQuestHook } from '../src/adapter/quest.ts';
 import { LedgerStore } from '../src/core/ledger/store.ts';
 
@@ -1002,5 +1009,227 @@ nodes:
     expect(next.output).not.toContain('retry: a');
     const run = ledger(deps).fold();
     expect(run.nodes.a!.state).toMatchObject({ state: 'failed', reason: 'over_budget', tokens: 150 });
+  });
+});
+
+describe('lifecycle notifications', () => {
+  const SINGLE_OK = `# One node
+
+\`\`\`guild-graph
+nodes:
+  - id: a
+    role: construct
+    goal: Build it.
+    writes: [alpha.txt]
+    done: npm run test
+\`\`\`
+`;
+
+  const SINGLE_FAIL = SINGLE_OK.replace('done: npm run test', 'done: npm run test\n    maxAttempts: 1');
+
+  const SCOUT_ONLY = `# One scout
+
+\`\`\`guild-graph
+nodes:
+  - id: a
+    role: scout
+    goal: Look around.
+\`\`\`
+`;
+
+  function collected(plan = SINGLE_OK) {
+    const fixtureResult = fixture(plan);
+    const toasts: GuildToast[] = [];
+    fixtureResult.deps.notify = (toast) => {
+      toasts.push(toast);
+    };
+    const tools = createGuildTools(fixtureResult.deps);
+    return { ...fixtureResult, toasts, graph: tools[0]!, report: tools[1]! };
+  }
+
+  async function finishOkRun(plan = SINGLE_OK) {
+    const ctx = collected(plan);
+    await ctx.graph.execute({ action: 'next' }, {});
+    await ctx.graph.execute({ action: 'brief', nodeId: 'a' }, {});
+    ctx.changed.push('alpha.txt');
+    await ctx.report.execute({ nodeId: 'a', status: 'done', summary: 'built it' }, {});
+    await approveReview(ctx.graph, 'a');
+    return ctx;
+  }
+
+  it('fires review-pending when a node is flagged, then run-finished on approval', async () => {
+    const ctx = await finishOkRun();
+    const review = ctx.toasts.find((t) => t.message.includes('Review pending for node a'));
+    expect(review).toBeDefined();
+    expect(review!.title).toBe('Guildhall');
+    expect(review!.variant).toBe('warning');
+    const finished = ctx.toasts.find((t) => t.message === 'Run test-run finished');
+    expect(finished).toBeDefined();
+    expect(finished!.variant).toBe('success');
+    expect(ctx.toasts.some((t) => t.message.includes('failed'))).toBe(false);
+    expect(ledger(ctx.deps).fold().finished).toBe(true);
+  });
+
+  it('fires run-failed when the settled run has a failed node', async () => {
+    const ctx = collected(SINGLE_FAIL);
+    ctx.deps.runCommand = async () => 1;
+    await ctx.graph.execute({ action: 'next' }, {});
+    await ctx.graph.execute({ action: 'brief', nodeId: 'a' }, {});
+    ctx.changed.push('alpha.txt');
+    const out = await ctx.report.execute({ nodeId: 'a', status: 'done', summary: 'built it' }, {});
+    expect(out.output).toContain('failed');
+    const failed = ctx.toasts.find((t) => t.message === 'Run test-run failed: a');
+    expect(failed).toBeDefined();
+    expect(failed!.variant).toBe('error');
+    expect(ctx.toasts.some((t) => t.message === 'Run test-run finished')).toBe(false);
+    expect(ledger(ctx.deps).readAll().filter((e) => e.type === 'run_finished')).toHaveLength(1);
+  });
+
+  it('fires node-failed (timeout) when a stalled node exhausts its nudges', async () => {
+    const plan = `# Stall plan
+
+\`\`\`guild-graph
+nodes:
+  - id: c
+    role: construct
+    goal: Build it.
+    writes: [src/**]
+    done: npm run test
+    maxAttempts: 1
+  - id: d
+    role: construct
+    dependsOn: [c]
+    goal: Ship it.
+    writes: [src/**]
+    done: npm run test
+\`\`\`
+`;
+    const ctx = collected(plan);
+    let clock = Date.now();
+    ctx.deps.now = () => clock;
+    await ctx.graph.execute({ action: 'next' }, {});
+    await ctx.graph.execute({ action: 'brief', nodeId: 'c' }, {});
+    const step = 11 * 60_000;
+    clock += step;
+    await ctx.graph.execute({ action: 'next' }, {});
+    clock += step;
+    await ctx.graph.execute({ action: 'next' }, {});
+    clock += step;
+    expect((await ctx.graph.execute({ action: 'next' }, {})).output).toContain('failed: c (timeout');
+    const timedOut = ctx.toasts.filter((t) => t.message.includes('Node c failed (timeout'));
+    expect(timedOut).toHaveLength(1);
+    expect(timedOut[0]!.variant).toBe('error');
+    expect(ledger(ctx.deps).fold().nodes.c!.state.reason).toBe('timeout');
+  });
+
+  it('fires run-stopped once, and not again on an idempotent stop', async () => {
+    const ctx = collected();
+    const state = createToolsState(ctx.deps);
+    const [graph] = createGuildTools(ctx.deps, state);
+    await graph!.execute({ action: 'next' }, {});
+    const out = await stopRun(ctx.deps, state);
+    expect(out).toContain('stopped');
+    const stopped = ctx.toasts.filter((t) => t.message === 'Run test-run stopped');
+    expect(stopped).toHaveLength(1);
+    expect(stopped[0]!.variant).toBe('warning');
+    // The stopped run also settles in the ledger, but must not double-fire
+    // a finished/failed toast.
+    expect(ctx.toasts.some((t) => t.message.includes('finished'))).toBe(false);
+    expect(ctx.toasts.some((t) => t.message.includes('failed'))).toBe(false);
+    await stopRun(ctx.deps, state);
+    expect(ctx.toasts.filter((t) => t.message === 'Run test-run stopped')).toHaveLength(1);
+  });
+
+  it('stays silent when notifications are disabled', async () => {
+    const ctx = collected();
+    ctx.deps.notifications = false;
+    await ctx.graph.execute({ action: 'next' }, {});
+    await ctx.graph.execute({ action: 'brief', nodeId: 'a' }, {});
+    ctx.changed.push('alpha.txt');
+    await ctx.report.execute({ nodeId: 'a', status: 'done', summary: 'built it' }, {});
+    await approveReview(ctx.graph, 'a');
+    expect(ctx.toasts).toEqual([]);
+    expect(ledger(ctx.deps).fold().finished).toBe(true);
+  });
+
+  it('never lets a throwing toast sink break the report or the ledger', async () => {
+    const ctx = collected();
+    ctx.deps.notify = () => {
+      throw new Error('toast is down');
+    };
+    await ctx.graph.execute({ action: 'next' }, {});
+    await ctx.graph.execute({ action: 'brief', nodeId: 'a' }, {});
+    ctx.changed.push('alpha.txt');
+    const reported = await ctx.report.execute({ nodeId: 'a', status: 'done', summary: 'built it' }, {});
+    expect(reported.output).toContain('flagged for independent review');
+    await approveReview(ctx.graph, 'a');
+    const run = ledger(ctx.deps).fold();
+    expect(run.finished).toBe(true);
+    expect(run.nodes.a!.state.state).toBe('done');
+    expect(existsSync(join(ctx.deps.runDir, 'summary.json'))).toBe(true);
+  });
+
+  /**
+   * Drive a one-scout run through the tools the plugin registers on a mock
+   * host whose `ui.toast.show` collects toasts. The temp root is a real git
+   * repo (one commit, clean tree) because the plugin-wired tools read
+   * changed paths via `git status`; the run id is `notify-run`.
+   */
+  async function mockHostRun(options: { notifications?: boolean }) {
+    const { root } = fixture(SCOUT_ONLY);
+    const git = (...args: string[]) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' });
+    git('init', '-q');
+    git('config', 'user.email', 'test@example.com');
+    git('config', 'user.name', 'Guildhall Test');
+    git('add', '-A');
+    git('commit', '-qm', 'init');
+    const toasts: GuildToast[] = [];
+    const added: { name: string; execute: (i: Record<string, unknown>, c: Record<string, unknown>) => Promise<{ output: string }> }[] = [];
+    const context = {
+      app: { version: '2.4.3' },
+      options: { runId: 'notify-run', planPath: join(root, 'plan.md'), agentPollMs: 0, ...options },
+      location: { directory: root },
+      ui: {
+        toast: {
+          show: (toast: GuildToast) => {
+            toasts.push(toast);
+          },
+        },
+      },
+      agent: { transform: () => ({ dispose() {} }) },
+      command: { transform: () => ({ dispose() {} }) },
+      session: { hook: () => ({ dispose() {} }) },
+      tool: {
+        transform: (callback: (editor: { add(tool: unknown): void }) => void) => {
+          callback({ add: (entry) => added.push(entry as (typeof added)[number]) });
+        },
+        hook: () => ({ dispose() {} }),
+      },
+      shell: { hook: () => ({ dispose() {} }) },
+    };
+    const cleanup = (await plugin.setup(context as never)) as (() => void) | undefined;
+    try {
+      const graph = added.find((t) => t.name === 'guild_graph')!;
+      const report = added.find((t) => t.name === 'guild_report')!;
+      await graph.execute({ action: 'next' }, {});
+      const reported = await report.execute({ nodeId: 'a', status: 'done', summary: 'looked' }, {});
+      expect(reported.output).toContain('flagged for independent review');
+      await graph.execute({ action: 'review', nodeId: 'a', verdict: 'approve', summary: 'ok' }, {});
+      return { root, toasts };
+    } finally {
+      cleanup?.();
+    }
+  }
+
+  it('surfaces toasts through the mock host ui.toast surface by default', async () => {
+    const { toasts } = await mockHostRun({});
+    expect(toasts.some((t) => t.message.includes('Review pending for node a'))).toBe(true);
+    expect(toasts.some((t) => t.message === 'Run notify-run finished')).toBe(true);
+  });
+
+  it('stays silent on the mock host when notifications are turned off', async () => {
+    const { root, toasts } = await mockHostRun({ notifications: false });
+    expect(toasts).toEqual([]);
+    expect(existsSync(join(root, '.guild', 'runs', 'notify-run', 'summary.json'))).toBe(true);
   });
 });

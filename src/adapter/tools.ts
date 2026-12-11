@@ -50,6 +50,20 @@ export interface GuildToolResult {
   output: string;
 }
 
+/** Host toast shape (mirrors the TUI `ui.toast.show` options). */
+export interface GuildToast {
+  title?: string;
+  message: string;
+  variant?: 'info' | 'success' | 'warning' | 'error';
+}
+
+/**
+ * Lifecycle toast sink. The plugin wires this to whatever guarded host
+ * toast surface exists; absent or throwing sinks are silent no-ops (see
+ * `notifyLifecycle`), so a toast can never break a ledger write.
+ */
+export type GuildNotifier = (toast: GuildToast) => void | Promise<void>;
+
 /** Structural mirror of the host's Tool.Info (see docs/m0-contract.md). */
 export interface GuildTool {
   name: string;
@@ -158,6 +172,32 @@ export interface GuildToolDeps {
    * fields above today.
    */
   guildhallConfig?: GuildhallConfig;
+  /**
+   * Lifecycle toast sink (run finished/failed/stopped, timed-out node,
+   * review pending). Fire-and-forget: `notifyLifecycle` swallows sync
+   * throws and async rejections, and every call site fires only after the
+   * ledger append it announces, so toasts never block ledger writes.
+   */
+  notify?: GuildNotifier;
+  /**
+   * Lifecycle toasts toggle; defaults on. `false` means `notify` is never
+   * called. The plugin resolves this from its `notifications` option.
+   */
+  notifications?: boolean;
+}
+
+/**
+ * Fire one lifecycle toast. Guarded by contract: silent when notifications
+ * are off or no sink is wired, and any sink failure (throw or rejection)
+ * is swallowed — the ledger append that preceded this call stands.
+ */
+function notifyLifecycle(deps: GuildToolDeps, toast: GuildToast): void {
+  if (deps.notifications === false) return;
+  try {
+    void Promise.resolve(deps.notify?.(toast)).catch(() => undefined);
+  } catch {
+    // A failing toast must never fail the tool call behind it.
+  }
 }
 
 /**
@@ -833,7 +873,7 @@ function reportTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
         if (verdict.kind === 'done' && (!verdict.needsReview || reviewAgentName(deps) === undefined)) {
           workspaceForRun(deps, state)?.commitNodeWorktree(nodeId);
         }
-        const verdictOutput = recordVerdict(store, run, record.spec, nodeId, verdict, {
+        const verdictOutput = recordVerdict(deps, store, run, record.spec, nodeId, verdict, {
           changed,
           ...(doneRun.evidence ? { done: doneRun.evidence } : {}),
           sandboxed: deps.sandboxed ?? false,
@@ -940,6 +980,11 @@ export async function stopRun(
     run = store.fold();
     await finishIfSettled(deps, state, store, run);
     store.maybeSnapshot();
+    notifyLifecycle(deps, {
+      title: 'Guildhall',
+      variant: 'warning',
+      message: `Run ${deps.runId} stopped`,
+    });
     return `run ${deps.runId} stopped: cancelled ${cancelled.join(', ') || '-'}; interrupted ${interrupted} session(s)`;
   });
 }
@@ -1008,6 +1053,7 @@ interface VerdictInfo {
  * records approve/reject via guild_graph action "review".
  */
 function recordVerdict(
+  deps: GuildToolDeps,
   store: LedgerStore,
   run: RunState,
   spec: NodeSpec,
@@ -1039,6 +1085,11 @@ function recordVerdict(
       store.append('note_added', {
         nodeId,
         text: `review required [${reasons.join('; ')}] - changed since brief: ${changedText}; ${doneText}`,
+      });
+      notifyLifecycle(deps, {
+        title: 'Guildhall',
+        variant: 'warning',
+        message: `Review pending for node ${nodeId} (agent ${info.reviewAgent})`,
       });
       return `node ${nodeId}: reported done - flagged for independent review; dispatch agent ${info.reviewAgent} with the review brief (guild_graph action "brief", nodeId "${nodeId}")`;
     }
@@ -1310,6 +1361,11 @@ async function applyStalls(
         attempt: record.state.attempts,
       });
       store.append('node_failed', { id: action.id, reason: 'timeout' });
+      notifyLifecycle(deps, {
+        title: 'Guildhall',
+        variant: 'error',
+        message: `Node ${action.id} failed (timeout after ${MAX_STALL_NUDGES} nudges)`,
+      });
       lines.push(`failed: ${action.id} (timeout after ${MAX_STALL_NUDGES} nudges)`);
     }
   }
@@ -1399,6 +1455,25 @@ async function finishIfSettled(deps: GuildToolDeps, state: ToolsState, store: Le
     branches: providerBranches,
   };
   writeFileSync(join(deps.runDir, 'summary.json'), `${JSON.stringify(summary, null, 2)}\n`, 'utf8');
+  // Lifecycle toast, after the `run_finished` append and summary above.
+  // A stopped run also lands here (its nodes cancel to settled), but the
+  // stopped toast from stopRun already announced it — don't double-fire.
+  if (!run.stopped) {
+    const failedIds = ids.filter((id) => run.nodes[id]!.state.state === 'failed');
+    if (failedIds.length > 0) {
+      notifyLifecycle(deps, {
+        title: 'Guildhall',
+        variant: 'error',
+        message: `Run ${run.runId} failed: ${failedIds.join(', ')}`,
+      });
+    } else {
+      notifyLifecycle(deps, {
+        title: 'Guildhall',
+        variant: 'success',
+        message: `Run ${run.runId} finished`,
+      });
+    }
+  }
 }
 
 function formatStatus(deps: GuildToolDeps, run: RunState): string {
