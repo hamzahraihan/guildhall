@@ -885,8 +885,8 @@ describe('setupSidebar', () => {
       await settle();
       expect(paintedLines()).toEqual([4]);
 
-      // Mouse-out to a non-interactive config row (Tiers, line 12) clears.
-      await setup.mockMouse.moveTo(2, 12);
+      // Mouse-out to a non-interactive config row (Tiers, line 14) clears.
+      await setup.mockMouse.moveTo(2, 14);
       await settle();
       expect(paintedLines()).toEqual([]);
 
