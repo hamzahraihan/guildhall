@@ -1,28 +1,30 @@
 /**
- * TUI sidebar widget (issue #15), modeled on oh-my-opencode-slim's sidebar:
+ * TUI sidebar widget (issue #15), styled on oh-my-opencode-slim's sidebar:
  * a separate TUI entry (`./tui` export) that claims the host's
- * `sidebar.content` slot and renders a bordered Guildhall panel - a RUN
- * section (status dot, progress bar, degradations, result branch), an
- * AGENTS section (one clickable row per Guildhall agent; expanding a row
- * lists that agent's sessions in the current session family, and clicking a
- * session opens its subagent view), and a CONFIG section, under a
- * collapsible header with an accent title chip and the plugin version.
+ * `sidebar.content` slot and renders a bordered Guildhall panel - a
+ * collapsible header with an accent title chip and the plugin version, a
+ * Run label/value row (plus degraded/result rows when present), one compact
+ * clickable row per Guildhall agent (expanding a row lists that agent's
+ * sessions in the current session family; clicking a session opens its
+ * subagent view), and the config label/value rows. No section headers.
  *
- * Narrow-width rule: label/value rows stack (label above a wrapping value)
- * and nothing truncates - at sidebar width a value wraps at word boundaries
- * onto as many lines as it needs rather than ellipsizing mid-word.
+ * Narrow-width rule: label/value rows are one line - the muted label keeps
+ * a fixed width and never truncates, while the value ellipsizes at the end
+ * only (`wrapMode: 'none'` + `truncate` + `flexShrink: 1`).
  *
  * Data is gathered from disk on a 2 s poll; the host re-renders the slot
  * reactively off the signal. A malformed config degrades to an error row
  * instead of throwing into the TUI.
  *
- * Theme: `Plugin.Context.theme` is a host-provided ResolvedTheme whose exact
- * field names are not part of the installed type surface here, so colors are
- * probed defensively across the shapes slim-style hosts expose (nested
- * `text.base` / `border.base`, flat `textMuted` / `borderSubtle`, feedback
- * groups). Any color that cannot be read stays undefined and the host's
- * default rendering applies - the panel never invents a color.
+ * Theme: `Plugin.Context.theme` is a host-provided ResolvedTheme. Colors
+ * are derived exactly as slim derives them (`hue.interactive[200]` accent,
+ * `border.base ?? border.default`, `text.base ?? text.default`, feedback
+ * groups) and passed through unfiltered - the host hands back non-string
+ * color values (RGBA instances) that opentui accepts directly, so only
+ * null/undefined are rejected. Unreadable roles stay undefined and the
+ * host's default rendering applies.
  */
+import type { ColorInput } from '@opentui/core';
 import { Plugin } from '@opencode/plugin/tui';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join } from 'node:path';
@@ -189,18 +191,27 @@ export function readPackageVersion(): string | undefined {
   return undefined;
 }
 
-// --- Theme probing (host ResolvedTheme shape is not locally verifiable) ---
+// --- Theme palette (derived exactly as slim's v2ThemeView derives it) ---
+
+/**
+ * A host theme color, passed straight through to opentui. The host may hand
+ * back a hex string or an RGBA instance/value; both are valid `ColorInput`s,
+ * so values are never filtered down to strings.
+ */
+export type SidebarColor = ColorInput;
 
 export interface SidebarPalette {
-  readonly text?: string;
-  readonly muted?: string;
-  readonly accent?: string;
-  readonly onAccent?: string;
-  readonly border?: string;
-  readonly success?: string;
-  readonly warning?: string;
-  readonly error?: string;
-  readonly info?: string;
+  readonly accent?: SidebarColor;
+  readonly background?: SidebarColor;
+  readonly border?: SidebarColor;
+  readonly text?: SidebarColor;
+  readonly textMuted?: SidebarColor;
+  readonly success?: SidebarColor;
+  readonly warning?: SidebarColor;
+  readonly error?: SidebarColor;
+  readonly info?: SidebarColor;
+  /** Readable foreground on the accent chip (see `getContrastForeground`). */
+  readonly onAccent?: SidebarColor;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -224,58 +235,134 @@ function dig(root: unknown, path: string): unknown {
   return current;
 }
 
-function asColor(value: unknown): string | undefined {
-  return typeof value === 'string' && value.length > 0 ? value : undefined;
-}
-
-function probe(root: unknown, paths: readonly string[]): string | undefined {
-  for (const path of paths) {
-    const color = asColor(dig(root, path));
-    if (color !== undefined) return color;
+/** First value that is neither null nor undefined (slim's `??` chains). */
+function firstDefined(...values: readonly unknown[]): unknown {
+  for (const value of values) {
+    if (value !== null && value !== undefined) return value;
   }
   return undefined;
 }
 
-/** Readable-on-accent fallback for a `#rrggbb` accent (dark on light, light on dark). */
-function contrastOn(hex: string): string | undefined {
-  if (!/^#[0-9a-fA-F]{6}$/.test(hex)) return undefined;
-  const r = Number.parseInt(hex.slice(1, 3), 16);
-  const g = Number.parseInt(hex.slice(3, 5), 16);
-  const b = Number.parseInt(hex.slice(5, 7), 16);
-  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-  return luminance > 0.6 ? '#111111' : '#ffffff';
+function asSidebarColor(value: unknown): SidebarColor | undefined {
+  return value === null || value === undefined ? undefined : (value as SidebarColor);
+}
+
+/** Weighted 0-1 luminance of a hex/rgb()/RGBA-ish color; undefined when unparseable. */
+function colorLuminance(value: unknown): number | undefined {
+  try {
+    let r: number | undefined;
+    let g: number | undefined;
+    let b: number | undefined;
+    if (typeof value === 'string') {
+      const hex6 = /^#([0-9a-fA-F]{6})$/.exec(value.trim());
+      const hex3 = hex6 === null ? /^#([0-9a-fA-F]{3})$/.exec(value.trim()) : null;
+      const rgb = /^rgba?\(\s*(\d+)\s*[, ]\s*(\d+)\s*[, ]\s*(\d+)/.exec(value.trim());
+      if (hex6 !== null) {
+        r = Number.parseInt(hex6[1]!.slice(0, 2), 16);
+        g = Number.parseInt(hex6[1]!.slice(2, 4), 16);
+        b = Number.parseInt(hex6[1]!.slice(4, 6), 16);
+      } else if (hex3 !== null) {
+        r = Number.parseInt(hex3[1]![0]!.repeat(2), 16);
+        g = Number.parseInt(hex3[1]![1]!.repeat(2), 16);
+        b = Number.parseInt(hex3[1]![2]!.repeat(2), 16);
+      } else if (rgb !== null) {
+        r = Number(rgb[1]);
+        g = Number(rgb[2]);
+        b = Number(rgb[3]);
+      }
+    } else if (Array.isArray(value) && value.length >= 3) {
+      if (value.slice(0, 3).every((cell) => typeof cell === 'number')) {
+        [r, g, b] = value as [number, number, number];
+      }
+    } else if (isRecord(value)) {
+      // RGBA instances expose numeric r/g/b getters (0-1 floats or 0-255 ints).
+      if (typeof value['r'] === 'number' && typeof value['g'] === 'number' && typeof value['b'] === 'number') {
+        r = value['r'];
+        g = value['g'];
+        b = value['b'];
+      }
+    }
+    if (r === undefined || g === undefined || b === undefined) return undefined;
+    const scale = Math.max(r, g, b) > 1 ? 255 : 1;
+    return (0.299 * r + 0.587 * g + 0.114 * b) / scale;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
- * Resolve theme colors defensively. Every role probes several known shapes
- * (slim's nested text/border/feedback groups, flat oh-my-openagent names,
- * `theme.current` nesting); unreadable roles stay undefined so the host
- * default rendering applies.
+ * Readable foreground on the accent chip, mirroring slim's
+ * `getContrastForeground`: on a light accent prefer a dark theme background,
+ * else black; on a dark accent prefer a light theme text, else white. Any
+ * color that cannot be parsed falls back to the theme text color.
+ */
+function getContrastForeground(
+  accent: unknown,
+  themeText: unknown,
+  themeBackground: unknown,
+): SidebarColor | undefined {
+  const text = asSidebarColor(themeText);
+  if (accent === null || accent === undefined) return text;
+  const accentLuminance = colorLuminance(accent);
+  if (accentLuminance === undefined) return text;
+  if (accentLuminance > 0.5) {
+    const backgroundLuminance =
+      themeBackground === null || themeBackground === undefined
+        ? undefined
+        : colorLuminance(themeBackground);
+    if (backgroundLuminance !== undefined && backgroundLuminance < 0.5) {
+      return asSidebarColor(themeBackground);
+    }
+    return '#000000';
+  }
+  const textLuminance =
+    themeText === null || themeText === undefined ? undefined : colorLuminance(themeText);
+  if (textLuminance !== undefined && textLuminance > 0.5) return text;
+  return '#ffffff';
+}
+
+/**
+ * Resolve theme colors exactly as slim's `v2ThemeView` does. Color values
+ * pass through unfiltered (the host's `hue.interactive[200]` may be an RGBA
+ * value opentui accepts directly - filtering to strings dropped the accent
+ * chip entirely); only null/undefined are rejected. Unreadable roles stay
+ * undefined so the host default rendering applies.
  */
 export function resolveSidebarPalette(rawTheme: unknown): SidebarPalette {
-  const root =
-    isRecord(rawTheme) && 'current' in rawTheme ? rawTheme.current : rawTheme;
-  const accent = probe(root, ['accent', 'accent.base', 'hue.interactive.200', 'hue.interactive.500']);
+  const accent = asSidebarColor(dig(rawTheme, 'hue.interactive.200'));
+  const background = asSidebarColor(
+    firstDefined(dig(rawTheme, 'background.base'), dig(rawTheme, 'background.default')),
+  );
+  const border = asSidebarColor(
+    firstDefined(dig(rawTheme, 'border.base'), dig(rawTheme, 'border.default')),
+  );
+  const text = asSidebarColor(
+    firstDefined(dig(rawTheme, 'text.base'), dig(rawTheme, 'text.default')),
+  );
+  const textMuted = asSidebarColor(
+    firstDefined(dig(rawTheme, 'text.muted'), dig(rawTheme, 'text.subdued')),
+  );
+  const success = asSidebarColor(
+    firstDefined(dig(rawTheme, 'text.feedback.success.base'), dig(rawTheme, 'success')),
+  );
+  const warning = asSidebarColor(
+    firstDefined(dig(rawTheme, 'text.feedback.warning.base'), dig(rawTheme, 'warning')),
+  );
+  const error = asSidebarColor(dig(rawTheme, 'text.feedback.error.base'));
+  const info = asSidebarColor(dig(rawTheme, 'text.feedback.info.base'));
   const onAccent =
-    probe(root, ['text.onAccent', 'onAccent', 'background', 'bg.base', 'bg']) ??
-    (accent !== undefined ? contrastOn(accent) : undefined);
-  const text = probe(root, ['text.base', 'text']);
-  const muted = probe(root, ['text.muted', 'textMuted', 'muted']);
-  const border = probe(root, ['borderActive', 'border.base', 'border', 'borderSubtle', 'border.subtle']);
-  const success = probe(root, ['text.feedback.success.base', 'success.base', 'success', 'feedback.success.base']);
-  const warning = probe(root, ['text.feedback.warning.base', 'warning.base', 'warning', 'feedback.warning.base']);
-  const error = probe(root, ['text.feedback.error.base', 'error.base', 'error', 'feedback.error.base']);
-  const info = probe(root, ['text.feedback.info.base', 'info.base', 'info', 'feedback.info.base', 'text.info']);
+    accent !== undefined ? getContrastForeground(accent, text, background) : undefined;
   const palette: SidebarPalette = {
-    ...(text !== undefined ? { text } : {}),
-    ...(muted !== undefined ? { muted } : {}),
     ...(accent !== undefined ? { accent } : {}),
-    ...(onAccent !== undefined ? { onAccent } : {}),
+    ...(background !== undefined ? { background } : {}),
     ...(border !== undefined ? { border } : {}),
+    ...(text !== undefined ? { text } : {}),
+    ...(textMuted !== undefined ? { textMuted } : {}),
     ...(success !== undefined ? { success } : {}),
     ...(warning !== undefined ? { warning } : {}),
     ...(error !== undefined ? { error } : {}),
     ...(info !== undefined ? { info } : {}),
+    ...(onAccent !== undefined ? { onAccent } : {}),
   };
   return palette;
 }
@@ -484,10 +571,10 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
   };
   const timer = setInterval(refresh, 2000);
 
-  const fgFor = (tone: SidebarTone): string | undefined => {
+  const fgFor = (tone: SidebarTone): SidebarColor | undefined => {
     switch (tone) {
       case 'muted':
-        return palette.muted;
+        return palette.textMuted;
       case 'success':
         return palette.success;
       case 'warning':
@@ -497,87 +584,63 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
       case 'accent':
         return palette.accent;
       case 'info':
-        return palette.info ?? palette.muted;
+        return palette.info ?? palette.textMuted;
       default:
         return palette.text;
     }
   };
-  const fgProp = (tone: SidebarTone): { fg: string } | Record<string, never> => {
+  const fgProp = (tone: SidebarTone): { fg: SidebarColor } | Record<string, never> => {
     const fg = fgFor(tone);
     return fg !== undefined ? { fg } : {};
   };
-  const fgColor = (color: string | undefined): { fg: string } | Record<string, never> =>
+  const fgColor = (color: SidebarColor | undefined): { fg: SidebarColor } | Record<string, never> =>
     color !== undefined ? { fg: color } : {};
-  const sectionFg: { fg: string } | Record<string, never> = fgProp('info');
 
-  // Stacked so the value gets the full sidebar width and wraps at word
-  // boundaries - never ellipsized mid-word at narrow width.
-  const LabelValueRow = (row: SidebarRow) => (
-    <box flexDirection="column">
-      <text {...fgProp('muted')} wrapMode="word">
-        {row.label}
+  // Slim's preset-row pattern: the muted label keeps a fixed width and never
+  // truncates; the value ellipsizes at the end only. Labels longer than the
+  // 6-cell column (Degraded) widen the column rather than clipping.
+  const LabelValueRow = (props: { label: string; value: string; tone?: SidebarTone }) => (
+    <box width="100%" flexDirection="row" marginTop={1} columnGap={1}>
+      <text
+        {...fgProp('muted')}
+        width={Math.max(6, props.label.length)}
+        flexShrink={0}
+        wrapMode="none"
+      >
+        {props.label}
       </text>
-      <text {...fgProp(row.tone)} flexShrink={1} wrapMode="word">
-        {row.value}
+      <text
+        {...fgProp(props.tone ?? 'default')}
+        wrapMode="none"
+        truncate={true}
+        flexShrink={1}
+      >
+        {props.value}
       </text>
     </box>
   );
+  const capitalized = (label: string): string =>
+    label.length > 0 ? `${label.charAt(0).toUpperCase()}${label.slice(1)}` : label;
 
   const RunSection = () => {
     const runData = data().run;
     if (runData.kind === 'none') {
-      return <text {...fgProp('muted')}>{'no active run'}</text>;
+      return <LabelValueRow label="Run" value="no active run" tone="muted" />;
     }
     if (runData.kind === 'unreadable') {
-      return <text {...fgProp('warning')}>{'run state unreadable'}</text>;
+      return <LabelValueRow label="Run" value="run state unreadable" tone="warning" />;
     }
     const { run } = runData;
-    const dot =
-      run.state === 'active' ? palette.success : run.state === 'stopped' ? palette.error : palette.muted;
-    const barTone: SidebarTone =
-      run.state === 'active' ? 'success' : run.state === 'stopped' ? 'error' : 'muted';
     const counts =
       `${run.done}/${run.total} done` + (run.working > 0 ? ` · ${run.working} working` : '');
     return (
       <box flexDirection="column">
-        <text {...sectionFg}>{'RUN'}</text>
-        <box flexDirection="row">
-          <text {...fgColor(dot)} width={2} flexShrink={0}>
-            {'●'}
-          </text>
-          <text {...fgProp('default')} flexShrink={1} wrapMode="word">
-            {`run ${run.runId}`}
-          </text>
-          <text {...fgProp('muted')} marginLeft={1} flexShrink={0}>
-            {run.state}
-          </text>
-        </box>
-        <text {...fgProp('muted')} wrapMode="word">
-          {'progress'}
-        </text>
-        <box flexDirection="row">
-          <text {...fgProp(barTone)} flexShrink={0}>
-            {run.bar}
-          </text>
-          <text {...fgProp('muted')} marginLeft={1} flexShrink={1} wrapMode="word">
-            {counts}
-          </text>
-        </box>
+        <LabelValueRow label="Run" value={`${run.runId} · ${counts} · ${run.state}`} />
         {run.degradations.length > 0 ? (
-          <LabelValueRow
-            label="degraded"
-            value={run.degradations.join(', ')}
-            tone="warning"
-            line={`degraded: ${run.degradations.join(', ')}`}
-          />
+          <LabelValueRow label="Degraded" value={run.degradations.join(', ')} tone="warning" />
         ) : null}
         {run.resultBranch !== undefined ? (
-          <LabelValueRow
-            label="result"
-            value={run.resultBranch}
-            tone="accent"
-            line={`result: ${run.resultBranch}`}
-          />
+          <LabelValueRow label="Result" value={run.resultBranch} tone="accent" />
         ) : null}
       </box>
     );
@@ -588,44 +651,55 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
     const expanded = expandedAgent();
     return (
       <box flexDirection="column" marginTop={1}>
-        <text {...sectionFg}>{'AGENTS'}</text>
         {GUILDHALL_AGENT_IDS.map((agentId) => {
           const group = sessionsData.groups.get(agentId) ?? [];
+          const count = sessionsData.available ? group.length : 0;
           const isOpen = expanded === agentId;
           const running = group.some((session) => sessionsData.runningIDs.has(session.id));
           const dot = running
             ? palette.success
             : group.length > 0
               ? palette.accent
-              : palette.muted;
+              : palette.textMuted;
           return (
             <box flexDirection="column">
               <box
+                width="100%"
                 flexDirection="row"
+                justifyContent="space-between"
                 onMouseDown={() => {
                   if (sessionsData.available) {
                     setExpandedAgent((current) => toggleExpandedAgent(current, agentId));
                   }
                 }}
               >
-                <text {...fgColor(dot)} width={2} flexShrink={0}>
-                  {'●'}
-                </text>
-                <text {...fgProp('default')} flexShrink={1} wrapMode="word">
-                  {`${isOpen ? '▾' : '▸'} ${agentId}`}
-                </text>
-                {sessionsData.available && group.length > 0 ? (
-                  <text {...fgProp('muted')} marginLeft={1} flexShrink={0}>
-                    {`▸${group.length}`}
+                <box
+                  width={count > 0 ? 24 : 16}
+                  flexShrink={0}
+                  flexDirection="row"
+                >
+                  <text {...fgColor(dot)} width={2} flexShrink={0} wrapMode="none">
+                    {'● '}
                   </text>
-                ) : null}
+                  <text {...fgProp('default')} wrapMode="none" truncate={true} flexShrink={1}>
+                    {agentId}
+                  </text>
+                  {count > 0 ? (
+                    <text {...fgProp('muted')} wrapMode="none" flexShrink={0}>
+                      {` ▸${count}`}
+                    </text>
+                  ) : null}
+                </box>
+                <box flexDirection="row" flexGrow={1} />
               </box>
               {isOpen ? (
-                <box flexDirection="column" marginLeft={2}>
+                <box flexDirection="column">
                   {group.length === 0 ? (
-                    <text {...fgProp('muted')} wrapMode="word">
-                      {'no sessions'}
-                    </text>
+                    <box flexDirection="row" paddingLeft={2}>
+                      <text {...fgProp('muted')} wrapMode="none" truncate={true} flexShrink={1}>
+                        {'no sessions'}
+                      </text>
+                    </box>
                   ) : null}
                   {group.slice(0, MAX_SESSION_ROWS).map((session) => {
                     const age = relativeTimeLabel(
@@ -633,16 +707,24 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
                       Date.now(),
                     );
                     const title = session.title?.trim() ? session.title : session.id;
+                    const sessionDot = sessionsData.runningIDs.has(session.id)
+                      ? palette.success
+                      : palette.textMuted;
                     return (
                       <box
+                        width="100%"
                         flexDirection="row"
+                        paddingLeft={2}
                         onMouseDown={() => openSession(ctx, session.id)}
                       >
-                        <text {...fgProp('default')} flexShrink={1} wrapMode="word">
+                        <text {...fgColor(sessionDot)} width={2} flexShrink={0} wrapMode="none">
+                          {'● '}
+                        </text>
+                        <text {...fgProp('default')} wrapMode="none" truncate={true} flexShrink={1}>
                           {title}
                         </text>
                         {age.length > 0 ? (
-                          <text {...fgProp('muted')} marginLeft={1} flexShrink={0}>
+                          <text {...fgProp('muted')} marginLeft={1} flexShrink={0} wrapMode="none">
                             {age}
                           </text>
                         ) : null}
@@ -650,9 +732,11 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
                     );
                   })}
                   {group.length > MAX_SESSION_ROWS ? (
-                    <text {...fgProp('muted')} wrapMode="word">
-                      {`+${group.length - MAX_SESSION_ROWS} more`}
-                    </text>
+                    <box flexDirection="row" paddingLeft={2}>
+                      <text {...fgProp('muted')} wrapMode="none" truncate={true} flexShrink={1}>
+                        {`+${group.length - MAX_SESSION_ROWS} more`}
+                      </text>
+                    </box>
                   ) : null}
                 </box>
               ) : null}
@@ -666,14 +750,13 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
   const ConfigSection = () => {
     const config = data().config;
     return (
-      <box flexDirection="column" marginTop={1}>
-        <text {...sectionFg}>{'CONFIG'}</text>
+      <box flexDirection="column">
         {config.kind === 'error' ? (
-          <text {...fgProp('error')} wrapMode="word">
-            {`config error: ${config.message}`}
-          </text>
+          <LabelValueRow label="Config" value={config.message} tone="error" />
         ) : (
-          config.rows.map((row) => <LabelValueRow {...row} />)
+          config.rows.map((row: SidebarRow) => (
+            <LabelValueRow label={capitalized(row.label)} value={row.value} tone={row.tone} />
+          ))
         )}
       </box>
     );
@@ -688,40 +771,41 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
       }
       return (
         <box
+          width="100%"
+          flexDirection="column"
           border={true}
           borderStyle="single"
           {...(palette.border !== undefined ? { borderColor: palette.border } : {})}
-          flexDirection="column"
-          width="100%"
           paddingTop={1}
           paddingBottom={1}
-          paddingLeft={1}
           paddingRight={1}
         >
-          <box flexDirection="row" justifyContent="space-between" width="100%">
+          <box
+            width="100%"
+            flexDirection="row"
+            justifyContent="space-between"
+            alignItems="center"
+            onMouseDown={() => setOpen((value) => !value)}
+          >
             <box flexDirection="row" alignItems="center">
-              <text
-                {...fgProp('muted')}
-                width={2}
-                flexShrink={0}
-                onMouseDown={() => setOpen((value) => !value)}
-              >
-                {open() ? '▼' : '▶'}
+              <text {...fgColor(palette.text)} width={2} flexShrink={0} wrapMode="none">
+                {open() ? '▼ ' : '▶ '}
               </text>
-              {palette.accent !== undefined ? (
-                <box backgroundColor={palette.accent} paddingLeft={1} paddingRight={1}>
-                  <text {...fgColor(palette.onAccent)}>{'Guildhall'}</text>
-                </box>
-              ) : (
-                <text {...fgProp('default')}>{'Guildhall'}</text>
-              )}
+              <box
+                paddingRight={1}
+                {...(palette.accent !== undefined
+                  ? { backgroundColor: palette.accent }
+                  : {})}
+              >
+                <text {...fgColor(palette.onAccent)}>{'Guildhall'}</text>
+              </box>
             </box>
             {version !== undefined ? (
               <text {...fgProp('muted')}>{`v${version}`}</text>
             ) : null}
           </box>
           <Show when={open()}>
-            <box flexDirection="column" marginTop={1}>
+            <box flexDirection="column">
               <RunSection />
               <AgentsSection />
               <ConfigSection />
