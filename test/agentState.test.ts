@@ -1,0 +1,48 @@
+/**
+ * Agent toggle persistence (src/adapter/agentState.ts): read-modify-write of
+ * the project guildhall.jsonc agents toggles. Comments/formatting are lost
+ * on rewrite (documented tradeoff); malformed files are left untouched.
+ */
+import { existsSync, mkdtempSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { projectConfigPath, writeAgentToggle } from '../src/adapter/agentState.ts';
+
+function tempRoot(): string {
+  return mkdtempSync(join(tmpdir(), 'guildhall-agentstate-'));
+}
+
+describe('writeAgentToggle', () => {
+  it('creates the project config with just the toggle when absent', async () => {
+    const root = tempRoot();
+    const config = await writeAgentToggle(root, 'construct', false);
+    expect(config.agents.construct).toBe(false);
+    expect(config.agents.scout).toBe(true);
+    const path = projectConfigPath(root);
+    expect(existsSync(path)).toBe(true);
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ agents: { construct: false } });
+  });
+
+  it('preserves other config keys when flipping a toggle', async () => {
+    const root = tempRoot();
+    const path = projectConfigPath(root);
+    mkdirSync(join(root, '.opencode'), { recursive: true });
+    writeFileSync(path, '{ "cue": "gq", "agents": { "scout": false } }', 'utf8');
+    const config = await writeAgentToggle(root, 'scout', true);
+    expect(config.cue).toBe('gq');
+    expect(config.agents.scout).toBe(true);
+    const raw = JSON.parse(readFileSync(path, 'utf8')) as { cue?: string; agents?: unknown };
+    expect(raw.cue).toBe('gq');
+    expect(raw.agents).toEqual({ scout: true });
+  });
+
+  it('throws on a malformed config and leaves the file untouched', async () => {
+    const root = tempRoot();
+    const path = projectConfigPath(root);
+    mkdirSync(join(root, '.opencode'), { recursive: true });
+    writeFileSync(path, '{invalid json', 'utf8');
+    await expect(writeAgentToggle(root, 'scout', false)).rejects.toThrow();
+    expect(readFileSync(path, 'utf8')).toBe('{invalid json');
+  });
+});

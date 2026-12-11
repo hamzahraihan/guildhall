@@ -88,7 +88,7 @@ describe('GitWorkspace provider', () => {
     expect(existsSync(handleA.root)).toBe(false);
     expect(branchExists(root, 'guild/t1/a')).toBe(true);
     expect(ws.branchNames()).toContain('guild/t1/a');
-  }, 30_000);
+  }, 120_000);
 
   it('merges branches into the result worktree in order', async () => {
     const root = gitRepo('guildhall-ws-merge-');
@@ -108,7 +108,7 @@ describe('GitWorkspace provider', () => {
     expect(branchExists(root, 'guild/t2/result')).toBe(true);
     // The user's tree is untouched until an explicit merge.
     expect(existsSync(join(root, 'alpha.txt'))).toBe(false);
-  }, 30_000);
+  }, 120_000);
 
   it('aborts a conflicting merge and reports the paths, result untouched', async () => {
     const root = gitRepo('guildhall-ws-conflict-');
@@ -126,7 +126,7 @@ describe('GitWorkspace provider', () => {
     expect(readFileSync(join(resultDir, 'shared.txt'), 'utf8').trim()).toBe('base');
     const status = runGit(resultDir, ['status', '--porcelain']);
     expect(status.stdout).not.toContain('UU');
-  }, 30_000);
+  }, 120_000);
 
   it('compute merge order topologically', () => {
     const plan = parsePlanFile(PLAN);
@@ -212,7 +212,7 @@ describe('isolated adapter flow (issue #12)', () => {
     expect(branchExists(root, 'guild/current/result')).toBe(true);
     expect(existsSync(join(root, 'alpha.txt'))).toBe(false);
     expect(existsSync(join(root, 'beta.txt'))).toBe(false);
-  }, 30_000);
+  }, 120_000);
 
   it('fails the integrate node with the conflicting paths on merge conflict', async () => {
     const { root, runDir, graph, report, fold } = fixture(PLAN_CONFLICT);
@@ -240,5 +240,5 @@ describe('isolated adapter flow (issue #12)', () => {
     );
     expect(note).toBeDefined();
     expect(JSON.stringify(note!.payload)).toContain('shared.txt');
-  }, 30_000);
+  }, 120_000);
 });

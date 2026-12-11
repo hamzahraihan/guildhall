@@ -26,7 +26,14 @@ describe('guildhall config defaults', () => {
     expect(config.doneAllowlist).toEqual([...DEFAULT_DONE_ALLOWLIST]);
     expect(config.ledger.snapshotEvery).toBe(500);
     expect(config.paths).toEqual({ plansDir: '.guild/plans', runsDir: '.guild/runs' });
-    expect(config.agents).toEqual({ cartographer: false, arbiter: false });
+    expect(config.agents).toEqual({
+      guildmaster: true,
+      scout: true,
+      construct: true,
+      reviewer: true,
+      arbiter: false,
+      cartographer: false,
+    });
     expect(config.integrations).toEqual({ sandbox: 'auto', workspace: 'auto' });
     expect(config.shell).toBeUndefined();
     expect(config.tiers.fast.models).toEqual([]);
@@ -221,10 +228,34 @@ describe('merge precedence', () => {
       },
     ]);
     expect(config.shell).toBe('pwsh');
-    expect(config.agents).toEqual({ cartographer: false, arbiter: true });
+    expect(config.agents).toEqual({
+      guildmaster: true,
+      scout: true,
+      construct: true,
+      reviewer: true,
+      arbiter: true,
+      cartographer: false,
+    });
     expect(config.paths).toEqual({ plansDir: 'plans', runsDir: 'runs' });
     expect(config.ledger.snapshotEvery).toBe(42);
     expect(config.doneAllowlist).toEqual(['customcheck *']);
+  });
+
+  it('agent toggles default on except arbiter/cartographer and reject wrong types', () => {
+    const off = resolveGuildhallConfig([
+      { source: 'c.jsonc', text: '{ "agents": { "scout": false, "construct": false } }' },
+    ]).config;
+    expect(off.agents).toEqual({
+      guildmaster: true,
+      scout: false,
+      construct: false,
+      reviewer: true,
+      arbiter: false,
+      cartographer: false,
+    });
+    expect(() =>
+      resolveGuildhallConfig([{ source: 'c.jsonc', text: '{ "agents": { "guildmaster": "no" } }' }]),
+    ).toThrow(/agents\.guildmaster/);
   });
 });
 

@@ -160,6 +160,55 @@ describe('adapter tools', () => {
     ]);
   });
 
+  it('applies agent toggle changes live via config poll and agent reload', async () => {
+    const { root } = fixture();
+    const updates: string[] = [];
+    let reloads = 0;
+    let transformCallback: ((editor: { update(id: string, fn: (agent: Record<string, unknown>) => void): void }) => void) | undefined;
+    const editor = {
+      update: (id: string, fn: (agent: Record<string, unknown>) => void) => {
+        const agent: Record<string, unknown> = {};
+        fn(agent);
+        updates.push(`${id}:hidden=${String(agent.hidden)}`);
+      },
+    };
+    const context = {
+      app: { version: '2.4.3' },
+      options: { runId: 'poll', agentPollMs: 15 },
+      location: { directory: root },
+      agent: {
+        transform: (callback: (editor: { update(id: string, fn: (agent: Record<string, unknown>) => void): void }) => void) => {
+          transformCallback = callback;
+          callback(editor);
+          return { dispose() {} };
+        },
+        reload: async () => {
+          reloads += 1;
+          // The host re-applies registered transforms on reload.
+          transformCallback?.(editor);
+        },
+      },
+      command: { transform: () => ({ dispose() {} }) },
+      session: { hook: () => ({ dispose() {} }) },
+      tool: { transform: () => ({ dispose() {} }), hook: () => ({ dispose() {} }) },
+      shell: { hook: () => ({ dispose() {} }) },
+    };
+    const cleanup = (await plugin.setup(context as never)) as (() => void) | undefined;
+    try {
+      expect(updates.some((u) => u === 'construct:hidden=false')).toBe(true);
+      const configPath = join(root, '.opencode', 'guildhall.jsonc');
+      writeFileSync(configPath, '{ "integrations": { "sandbox": "off" }, "agents": { "construct": false } }', 'utf8');
+      const deadline = Date.now() + 3000;
+      while (Date.now() < deadline && !updates.includes('construct:hidden=true')) {
+        await new Promise((resolve) => setTimeout(resolve, 15));
+      }
+      expect(updates).toContain('construct:hidden=true');
+      expect(reloads).toBeGreaterThanOrEqual(1);
+    } finally {
+      cleanup?.();
+    }
+  });
+
   it('runs a diamond-free two-node plan end to end', async () => {
     const { deps, changed } = fixture();
     const graph = tool(deps, 'guild_graph');

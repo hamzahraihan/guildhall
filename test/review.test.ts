@@ -245,4 +245,22 @@ nodes:
     expect(parsed?.nodeId).toBe('a');
     expect(parsed?.tier).toBe('deep');
   });
+
+  it('settles done without review when reviewer and arbiter are both disabled', async () => {
+    const { config } = resolveGuildhallConfig([
+      { source: 'test.jsonc', text: '{ "agents": { "reviewer": false } }' },
+    ]);
+    const { deps, changed } = fixture(PLAN, { guildhallConfig: config });
+    const { outcome } = await flagNode(deps, changed);
+    expect(outcome.output).toContain('review unavailable');
+    expect(outcome.output).toContain('node a: done');
+    const run = fold(deps);
+    expect(run.nodes.a!.state.state).toBe('done');
+    const store = LedgerStore.open({ dir: deps.runDir, runId: deps.runId, now: () => 0 });
+    const notes = store
+      .readAll()
+      .filter((event) => event.type === 'note_added')
+      .map((event) => (event.payload as { text?: string }).text ?? '');
+    expect(notes.some((text) => text.includes('review unavailable'))).toBe(true);
+  });
 });
