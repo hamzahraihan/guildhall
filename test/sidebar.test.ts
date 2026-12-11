@@ -510,6 +510,45 @@ describe('resolveSidebarPalette', () => {
     expect(resolveSidebarPalette({})).toEqual({});
     expect(resolveSidebarPalette({ text: { base: null }, border: null })).toEqual({});
     expect(resolveSidebarPalette('nope')).toEqual({});
+    expect(resolveSidebarPalette(undefined)).not.toHaveProperty('hover');
+  });
+
+  it('passes a usable theme hover color through unfiltered', () => {
+    expect(resolveSidebarPalette({ ...theme, hover: '#112233' }).hover).toBe('#112233');
+    const hoverValue = { r: 17, g: 34, b: 51, a: 0.5 };
+    expect(resolveSidebarPalette({ ...theme, hover: hoverValue }).hover).toEqual(hoverValue);
+    expect(resolveSidebarPalette({ ...theme, hover: 'rgba(17, 34, 51, 0.5)' }).hover).toBe(
+      'rgba(17, 34, 51, 0.5)',
+    );
+  });
+
+  it('blends background/text 82/18 when there is no usable hover color', () => {
+    // #101014 over #e8e8f0: 16*.82+232*.18=54.88->55 (37), 20*.82+240*.18=59.6->60 (3c).
+    expect(resolveSidebarPalette(theme).hover).toBe('#37373c');
+    // Zero-alpha and unparseable hover values fall back to the blend.
+    expect(resolveSidebarPalette({ ...theme, hover: 'rgba(1, 2, 3, 0)' }).hover).toBe('#37373c');
+    expect(resolveSidebarPalette({ ...theme, hover: '#01020300' }).hover).toBe('#37373c');
+    expect(resolveSidebarPalette({ ...theme, hover: 'not-a-color' }).hover).toBe('#37373c');
+    // Blend also works from default-role inputs.
+    expect(
+      resolveSidebarPalette({
+        background: { default: '#000000' },
+        text: { default: '#cfcfda' },
+      }).hover,
+    ).toBe('#252527');
+  });
+
+  it('omits hover when the blend inputs are unparseable', () => {
+    const palette = resolveSidebarPalette({
+      hover: 'not-a-color',
+      background: { base: 'nope' },
+      text: { base: 'nah' },
+    });
+    expect(palette.hover).toBeUndefined();
+    expect(palette).not.toHaveProperty('hover');
+    expect(
+      resolveSidebarPalette({ background: { base: '#101014' } }).hover,
+    ).toBeUndefined();
   });
 });
 
@@ -683,12 +722,117 @@ describe('setupSidebar', () => {
       cleanup?.();
     }
   }, 30_000);
+
+  // Hover paint (slim's decorated rows): agent and session rows paint the
+  // palette hover color while hovered and clear on mouse-out; the header
+  // row never paints. Painted rows are found by walking the render tree
+  // for the hover backgroundColor at the row's screen line.
+  it('paints hover on agent/session rows only, and clears on mouse-out', async () => {
+    const root = tempWorkspace();
+    const theme = { background: { base: '#101014' }, text: { base: '#e8e8f0' } };
+    // Blend of the theme above: #37373c, as an RGBA string on the node.
+    const hoverRgba = 'rgba(0.22, 0.22, 0.24, 1.00)';
+    expect(resolveSidebarPalette(theme).hover).toBe('#37373c');
+    const { ctx, claim } = makeSessionCtx({
+      sessions: [
+        { id: 'ses_root', agent: 'guildmaster', title: 'root' },
+        {
+          id: 'ses_a',
+          agent: 'construct',
+          parentID: 'ses_root',
+          title: 'build the thing',
+          time: { updated: Date.now() },
+        },
+      ],
+      family: ['ses_root', 'ses_a'],
+      theme,
+    });
+    (ctx as unknown as { location: unknown }).location = { directory: root };
+    let cleanup: (() => void) | undefined;
+    let setup: Awaited<ReturnType<typeof testRender>> | undefined;
+    try {
+      cleanup = setupSidebar(ctx);
+      try {
+        setup = await testRender(
+          () => claim()!.render({ sessionID: 'ses_root' }) as JSX.Element,
+          { width: 40, height: 40 },
+        );
+      } catch (error) {
+        // No native FFI on this machine: the renderer cannot start at all.
+        if (/ffi|native|zig|dlopen|shared library/i.test(String(error))) {
+          console.warn('hover test skipped: native renderer unavailable', error);
+          return;
+        }
+        throw error;
+      }
+      const paintedLines = (): number[] => {
+        const lines: number[] = [];
+        const walk = (node: unknown): void => {
+          if (node === null || typeof node !== 'object') return;
+          const record = node as Record<string, unknown>;
+          if (String(record['backgroundColor']) === hoverRgba) {
+            lines.push(Number(record['screenY']));
+          }
+          const children =
+            typeof record['getChildren'] === 'function'
+              ? (record['getChildren'] as () => unknown[])()
+              : [];
+          for (const child of children) walk(child);
+        };
+        walk(setup!.renderer.root);
+        return lines;
+      };
+      const settle = async (): Promise<void> => {
+        await setup!.flush();
+        await setup!.renderOnce();
+        await setup!.flush();
+      };
+      await settle();
+      expect(paintedLines()).toEqual([]);
+
+      // Hover the construct row (frame line 6): only it paints.
+      await setup.mockMouse.moveTo(2, 6);
+      await settle();
+      expect(paintedLines()).toEqual([6]);
+
+      // Expand construct (mouse already on the row), then hover its
+      // session row (line 7): session paints, the agent row does not.
+      await setup.mockMouse.click(2, 6);
+      await settle();
+      expect(setup.captureCharFrame()).toContain('build the thing');
+      await setup.mockMouse.moveTo(2, 7);
+      await settle();
+      expect(paintedLines()).toEqual([7]);
+      await setup.mockMouse.moveTo(2, 6);
+      await settle();
+      expect(paintedLines()).toEqual([6]);
+
+      // Move to another agent row: paint follows, previous row clears.
+      await setup.mockMouse.moveTo(2, 4);
+      await settle();
+      expect(paintedLines()).toEqual([4]);
+
+      // Mouse-out to a non-interactive config row clears the paint.
+      await setup.mockMouse.moveTo(2, 10);
+      await settle();
+      expect(paintedLines()).toEqual([]);
+
+      // The header row never paints (slim's paintHover: false).
+      await setup.mockMouse.moveTo(2, 1);
+      await settle();
+      expect(paintedLines()).toEqual([]);
+    } finally {
+      if (setup !== undefined) await setup.dispose().catch(() => undefined);
+      cleanup?.();
+    }
+  }, 30_000);
 });
 
 type NavigateCall = { readonly type: string; readonly sessionID: string };
 
 function makeSessionCtx(options: {
   readonly sessions: unknown[];
+  readonly theme?: unknown;
   readonly family?: readonly string[];
   readonly status?: (sessionID: string) => string;
   readonly withFamily?: boolean;
@@ -741,7 +885,11 @@ function makeSessionCtx(options: {
       },
     };
   }
-  const ctx = { data: { session }, ui } as unknown as SidebarContextLike;
+  const ctx = {
+    data: { session },
+    ui,
+    ...(options.theme !== undefined ? { theme: options.theme } : {}),
+  } as unknown as SidebarContextLike;
   return { ctx, navigated, focused, claim: () => capturedClaim };
 }
 
