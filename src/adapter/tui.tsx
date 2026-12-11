@@ -18,8 +18,8 @@
  *
  * Theme: `Plugin.Context.theme` is a host-provided ResolvedTheme. Colors
  * are derived exactly as slim derives them (`hue.interactive[200]` accent,
- * `border.base ?? border.default`, `text.base ?? text.default`, feedback
- * groups) and passed through unfiltered - the host hands back non-string
+ * `text.base ?? text.default`, feedback groups) and passed through
+ * unfiltered - the host hands back non-string
  * color values (RGBA instances) that opentui accepts directly, so only
  * null/undefined are rejected. Unreadable roles stay undefined and the
  * host's default rendering applies.
@@ -203,7 +203,6 @@ export type SidebarColor = ColorInput;
 export interface SidebarPalette {
   readonly accent?: SidebarColor;
   readonly background?: SidebarColor;
-  readonly border?: SidebarColor;
   readonly text?: SidebarColor;
   readonly textMuted?: SidebarColor;
   readonly success?: SidebarColor;
@@ -333,9 +332,6 @@ export function resolveSidebarPalette(rawTheme: unknown): SidebarPalette {
   const background = asSidebarColor(
     firstDefined(dig(rawTheme, 'background.base'), dig(rawTheme, 'background.default')),
   );
-  const border = asSidebarColor(
-    firstDefined(dig(rawTheme, 'border.base'), dig(rawTheme, 'border.default')),
-  );
   const text = asSidebarColor(
     firstDefined(dig(rawTheme, 'text.base'), dig(rawTheme, 'text.default')),
   );
@@ -355,7 +351,6 @@ export function resolveSidebarPalette(rawTheme: unknown): SidebarPalette {
   const palette: SidebarPalette = {
     ...(accent !== undefined ? { accent } : {}),
     ...(background !== undefined ? { background } : {}),
-    ...(border !== undefined ? { border } : {}),
     ...(text !== undefined ? { text } : {}),
     ...(textMuted !== undefined ? { textMuted } : {}),
     ...(success !== undefined ? { success } : {}),
@@ -599,8 +594,15 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
   // Slim's preset-row pattern: the muted label keeps a fixed width and never
   // truncates; the value ellipsizes at the end only. Labels longer than the
   // 6-cell column (Degraded) widen the column rather than clipping.
-  const LabelValueRow = (props: { label: string; value: string; tone?: SidebarTone }) => (
-    <box width="100%" flexDirection="row" marginTop={1} columnGap={1}>
+  // Rhythm: rows inside a group sit tight (`marginTop` 0); only the first row
+  // of a group carries the gap above it, and section groups carry more.
+  const LabelValueRow = (props: {
+    label: string;
+    value: string;
+    tone?: SidebarTone;
+    marginTop?: number;
+  }) => (
+    <box width="100%" flexDirection="row" marginTop={props.marginTop ?? 0} columnGap={1}>
       <text
         {...fgProp('muted')}
         width={Math.max(6, props.label.length)}
@@ -625,22 +627,42 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
   const RunSection = () => {
     const runData = data().run;
     if (runData.kind === 'none') {
-      return <LabelValueRow label="Run" value="no active run" tone="muted" />;
+      return <LabelValueRow label="Run" value="no active run" tone="muted" marginTop={1} />;
     }
     if (runData.kind === 'unreadable') {
-      return <LabelValueRow label="Run" value="run state unreadable" tone="warning" />;
+      return <LabelValueRow label="Run" value="run state unreadable" tone="warning" marginTop={1} />;
     }
     const { run } = runData;
     const counts =
       `${run.done}/${run.total} done` + (run.working > 0 ? ` · ${run.working} working` : '');
+    // The state word leads the value (semantic tone: active success, stopped
+    // error, finished settled muted) and never truncates; a long run id or
+    // counts ellipsize at the end instead of eating the state word.
+    const stateTone: SidebarTone =
+      run.state === 'active' ? 'success' : run.state === 'stopped' ? 'error' : 'muted';
     return (
       <box flexDirection="column">
-        <LabelValueRow label="Run" value={`${run.runId} · ${counts} · ${run.state}`} />
+        <box width="100%" flexDirection="row" marginTop={1} columnGap={1}>
+          <text {...fgProp('muted')} width={6} flexShrink={0} wrapMode="none">
+            Run
+          </text>
+          <box flexDirection="row" flexShrink={1}>
+            <text {...fgProp(stateTone)} wrapMode="none" flexShrink={0}>
+              {run.state}
+            </text>
+            <text {...fgProp('muted')} wrapMode="none" flexShrink={0}>
+              {' · '}
+            </text>
+            <text {...fgProp('default')} wrapMode="none" truncate={true} flexShrink={1}>
+              {`${run.runId} · ${counts}`}
+            </text>
+          </box>
+        </box>
         {run.degradations.length > 0 ? (
           <LabelValueRow label="Degraded" value={run.degradations.join(', ')} tone="warning" />
         ) : null}
         {run.resultBranch !== undefined ? (
-          <LabelValueRow label="Result" value={run.resultBranch} tone="accent" />
+          <LabelValueRow label="Result" value={run.resultBranch} tone="muted" />
         ) : null}
       </box>
     );
@@ -650,7 +672,7 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
     const sessionsData = agentSessions();
     const expanded = expandedAgent();
     return (
-      <box flexDirection="column" marginTop={1}>
+      <box flexDirection="column" marginTop={2}>
         {GUILDHALL_AGENT_IDS.map((agentId) => {
           const group = sessionsData.groups.get(agentId) ?? [];
           const count = sessionsData.available ? group.length : 0;
@@ -750,7 +772,7 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
   const ConfigSection = () => {
     const config = data().config;
     return (
-      <box flexDirection="column">
+      <box flexDirection="column" marginTop={2}>
         {config.kind === 'error' ? (
           <LabelValueRow label="Config" value={config.message} tone="error" />
         ) : (

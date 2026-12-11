@@ -139,7 +139,7 @@ export function formatRunSidebarRows(run: RunState): SidebarRow[] {
     rows.push({ label: 'degraded', value, tone: 'warning', line: `degraded: ${value}` });
   }
   if (summary.resultBranch !== undefined) {
-    rows.push({ label: 'result', value: summary.resultBranch, tone: 'accent', line: `result: ${summary.resultBranch}` });
+    rows.push({ label: 'result', value: summary.resultBranch, tone: 'muted', line: `result: ${summary.resultBranch}` });
   }
   return rows;
 }
