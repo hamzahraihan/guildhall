@@ -1,0 +1,147 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-11T01:11:44.463Z",
+  "title": "Design System: Guildhall",
+  "extensions": {
+    "colorMeta": {
+      "accent": {
+        "role": "primary",
+        "displayName": "Seal Accent",
+        "canonical": "oklch(65% 0.18 265)",
+        "tonalRamp": ["oklch(15% 0.08 265)", "oklch(30% 0.13 265)", "oklch(45% 0.17 265)", "oklch(60% 0.18 265)", "oklch(72% 0.14 265)", "oklch(82% 0.09 265)", "oklch(89% 0.05 265)", "oklch(95% 0.02 265)"]
+      },
+      "background": {
+        "role": "neutral",
+        "displayName": "Page Ground",
+        "canonical": "oklch(22% 0.01 260)",
+        "tonalRamp": ["oklch(15% 0.006 260)", "oklch(30% 0.009 260)", "oklch(45% 0.01 260)", "oklch(60% 0.01 260)", "oklch(72% 0.009 260)", "oklch(82% 0.008 260)", "oklch(89% 0.006 260)", "oklch(95% 0.004 260)"]
+      },
+      "text": {
+        "role": "neutral",
+        "displayName": "Ledger Ink",
+        "canonical": "oklch(88% 0.005 260)",
+        "tonalRamp": ["oklch(15% 0.003 260)", "oklch(30% 0.004 260)", "oklch(45% 0.005 260)", "oklch(60% 0.005 260)", "oklch(72% 0.005 260)", "oklch(82% 0.005 260)", "oklch(89% 0.004 260)", "oklch(95% 0.003 260)"]
+      },
+      "text-muted": {
+        "role": "neutral",
+        "displayName": "Faded Ink",
+        "canonical": "oklch(65% 0.008 260)",
+        "tonalRamp": ["oklch(15% 0.004 260)", "oklch(30% 0.006 260)", "oklch(45% 0.008 260)", "oklch(60% 0.008 260)", "oklch(72% 0.007 260)", "oklch(82% 0.006 260)", "oklch(89% 0.005 260)", "oklch(95% 0.003 260)"]
+      },
+      "success": {
+        "role": "semantic",
+        "displayName": "Approval Stamp",
+        "canonical": "oklch(70% 0.14 155)",
+        "tonalRamp": ["oklch(15% 0.05 155)", "oklch(30% 0.09 155)", "oklch(45% 0.13 155)", "oklch(60% 0.15 155)", "oklch(72% 0.12 155)", "oklch(82% 0.08 155)", "oklch(89% 0.045 155)", "oklch(95% 0.02 155)"]
+      },
+      "warning": {
+        "role": "semantic",
+        "displayName": "Caution Stamp",
+        "canonical": "oklch(78% 0.15 85)",
+        "tonalRamp": ["oklch(15% 0.05 85)", "oklch(30% 0.09 85)", "oklch(45% 0.13 85)", "oklch(60% 0.15 85)", "oklch(72% 0.12 85)", "oklch(82% 0.08 85)", "oklch(89% 0.045 85)", "oklch(95% 0.02 85)"]
+      },
+      "error": {
+        "role": "semantic",
+        "displayName": "Fault Stamp",
+        "canonical": "oklch(65% 0.19 25)",
+        "tonalRamp": ["oklch(15% 0.07 25)", "oklch(30% 0.12 25)", "oklch(45% 0.17 25)", "oklch(60% 0.19 25)", "oklch(72% 0.15 25)", "oklch(82% 0.1 25)", "oklch(89% 0.055 25)", "oklch(95% 0.025 25)"]
+      },
+      "info": {
+        "role": "semantic",
+        "displayName": "Note Stamp",
+        "canonical": "oklch(70% 0.12 215)",
+        "tonalRamp": ["oklch(15% 0.045 215)", "oklch(30% 0.08 215)", "oklch(45% 0.11 215)", "oklch(60% 0.12 215)", "oklch(72% 0.1 215)", "oklch(82% 0.07 215)", "oklch(89% 0.04 215)", "oklch(95% 0.018 215)"]
+      },
+      "on-accent": {
+        "role": "neutral",
+        "displayName": "Seal Ink",
+        "canonical": "oklch(98% 0.01 260)",
+        "tonalRamp": ["oklch(15% 0.004 260)", "oklch(30% 0.006 260)", "oklch(45% 0.008 260)", "oklch(60% 0.009 260)", "oklch(72% 0.01 260)", "oklch(82% 0.01 260)", "oklch(89% 0.01 260)", "oklch(95% 0.008 260)"]
+      }
+    },
+    "typographyMeta": {
+      "state": { "displayName": "State", "purpose": "Run state word only; leads its row, never truncates." },
+      "label": { "displayName": "Label", "purpose": "Fixed-width account names in faded ink." },
+      "value": { "displayName": "Value", "purpose": "Facts, names, and counts in ledger ink." }
+    },
+    "shadows": [],
+    "motion": [],
+    "breakpoints": [
+      { "name": "sidebar-compact", "value": "~32 terminal cells" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Sidebar Panel",
+      "kind": "custom",
+      "refersTo": "sidebar-panel",
+      "description": "The borderless ledger column: padding on three sides, none left, flat by rule.",
+      "html": "<div class=\"ds-sidebar-panel\"><div class=\"ds-panel-row\"><span class=\"ds-label\">Run</span><span class=\"ds-value\">current</span></div></div>",
+      "css": ".ds-sidebar-panel { background: oklch(22% 0.01 260); color: oklch(88% 0.005 260); font-family: monospace; font-size: 13px; line-height: 1.4; padding: 8px 8px 8px 0; border: none; border-radius: 0; } .ds-panel-row { display: flex; gap: 8px; align-items: baseline; } .ds-panel-row:hover { background: oklch(30% 0.009 260); }"
+    },
+    {
+      "name": "Name Chip",
+      "kind": "chip",
+      "refersTo": "name-chip",
+      "description": "The single accent element: the Guildhall seal in the header, with computed contrast ink.",
+      "html": "<span class=\"ds-name-chip\">Guildhall</span>",
+      "css": ".ds-name-chip { background: oklch(65% 0.18 265); color: oklch(98% 0.01 260); font-family: monospace; font-size: 13px; padding: 1px 8px 1px 2px; border-radius: 0; } .ds-name-chip:hover { background: oklch(72% 0.14 265); } .ds-name-chip:focus-visible { outline: 1px solid oklch(88% 0.005 260); outline-offset: 1px; }"
+    },
+    {
+      "name": "Label-Value Row",
+      "kind": "custom",
+      "refersTo": "label-value-row",
+      "description": "Muted fixed-width label plus one truncating value; the page's recurring row.",
+      "html": "<div class=\"ds-label-value-row\"><span class=\"ds-row-label\">Tiers</span><span class=\"ds-row-value\">fast muse · standard muse · deep muse</span></div>",
+      "css": ".ds-label-value-row { display: flex; gap: 8px; align-items: baseline; font-family: monospace; font-size: 13px; } .ds-row-label { color: oklch(65% 0.008 260); width: 48px; flex-shrink: 0; } .ds-row-value { color: oklch(88% 0.005 260); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 1; }"
+    },
+    {
+      "name": "Agent Row",
+      "kind": "nav",
+      "refersTo": "agent-row",
+      "description": "Compact agent row with status dot and session count; click expands sessions in place.",
+      "html": "<button class=\"ds-agent-row\" type=\"button\"><span class=\"ds-agent-dot\"></span><span class=\"ds-agent-name\">construct</span><span class=\"ds-agent-count\">▸3</span></button>",
+      "css": ".ds-agent-row { display: flex; gap: 6px; align-items: baseline; width: 100%; background: transparent; border: none; color: oklch(88% 0.005 260); font-family: monospace; font-size: 13px; text-align: left; padding: 0; cursor: pointer; } .ds-agent-dot { width: 7px; height: 7px; border-radius: 0; background: oklch(70% 0.14 155); flex-shrink: 0; } .ds-agent-name { flex-shrink: 0; } .ds-agent-count { color: oklch(65% 0.008 260); } .ds-agent-row:hover { background: oklch(30% 0.009 260); } .ds-agent-row:focus-visible { outline: 1px solid oklch(65% 0.008 260); outline-offset: 1px; }"
+    },
+    {
+      "name": "Session Row",
+      "kind": "nav",
+      "refersTo": "session-row",
+      "description": "Indented session entry under its agent; click opens the session view.",
+      "html": "<button class=\"ds-session-row\" type=\"button\"><span class=\"ds-session-dot\"></span><span class=\"ds-session-title\">Wire the report gate</span><span class=\"ds-session-age\">2m</span></button>",
+      "css": ".ds-session-row { display: flex; gap: 6px; align-items: baseline; width: 100%; padding: 0 0 0 16px; background: transparent; border: none; color: oklch(88% 0.005 260); font-family: monospace; font-size: 13px; text-align: left; cursor: pointer; } .ds-session-dot { width: 7px; height: 7px; border-radius: 0; background: oklch(65% 0.008 260); flex-shrink: 0; } .ds-session-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 1; } .ds-session-age { color: oklch(65% 0.008 260); flex-shrink: 0; } .ds-session-row:hover { background: oklch(30% 0.009 260); } .ds-session-row:focus-visible { outline: 1px solid oklch(65% 0.008 260); outline-offset: 1px; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Ledger Page",
+    "overview": "Guildhall's interface is a page from a working ledger: brief, terse, and accountable. It sits inside OpenCode's sidebar, borrows the host theme wholesale, and spends its own design on order — what is running, what is waiting, and what configuration governs both. Nothing on the page claims progress the ledger cannot show.\n\nThe voice is quiet and evidence-first. Labels name the account, values carry the fact, and color appears only where it changes a decision: a run's state, a degraded mode, a fault. Decoration, marketing chrome, and bright dashboard furniture are anti-references; the page would rather leave a cell empty than fill it with noise.",
+    "keyCharacteristics": [
+      "Ledger-true: every displayed fact comes from the run ledger or the resolved configuration; nothing is decorative or estimated into existence.",
+      "Host-borrowed color: all colors resolve from the OpenCode theme at runtime; Guildhall owns no palette of its own.",
+      "State before detail: run state leads its row; labels and state words are never sacrificed to fit.",
+      "Expand in place: agents reveal their sessions where they stand; navigation happens only on an explicit click."
+    ],
+    "rules": [
+      { "name": "The Ink and Signal Stamps Rule", "body": "Neutrals carry the page; semantic colors are stamps reserved for state — approval, caution, fault, note — and never for decoration, emphasis, or branding beyond the seal.", "section": "colors" },
+      { "name": "The Seal Rule", "body": "The accent appears only on the name chip. If a second accent-colored element appears anywhere else, it is a defect.", "section": "colors" },
+      { "name": "The Host Type Rule", "body": "Guildhall defines no font tokens beyond inheritance from the host terminal. Hierarchy comes from role, color, and position — never from size, weight, or family changes.", "section": "typography" },
+      { "name": "The Never-Ellipsize-the-Label Rule", "body": "Labels and state words are structural and always fully visible; only the value that follows them may truncate.", "section": "layout" },
+      { "name": "The Expand-in-Place Rule", "body": "Clicking an agent expands its sessions directly beneath it, one agent at a time. Context is never lost to a navigation or a modal.", "section": "layout" },
+      { "name": "The Flat Page Rule", "body": "Depth is expressed by spacing and ink weight only. No borders, shadows, or raised surfaces are added to the panel at any level.", "section": "elevation" },
+      { "name": "The Square Corner Rule", "body": "Nothing on the page is rounded and nothing is outlined. Squareness is the shape language.", "section": "shapes" },
+      { "name": "The State-First Rule", "body": "In the Run row the state word leads and never truncates; identifiers and counts yield width before state ever does.", "section": "components" }
+    ],
+    "dos": [
+      "Do let semantic stamps carry state (active, degraded, stopped, error) and keep everything else in ledger ink or faded ink.",
+      "Do keep labels and state words fully visible; truncate only the value that follows them.",
+      "Do expand agent sessions in place, one agent at a time, and open a session only on an explicit click.",
+      "Do degrade silently to host defaults when a theme value or host API is unreadable."
+    ],
+    "donts": [
+      "Don't add borders, shadows, rounded chrome, or decorative color to the panel.",
+      "Don't let model identifiers or values push labels or state words off the page.",
+      "Don't claim progress, health, or savings the ledger or host data cannot show.",
+      "Don't invent theme fields; resolve defensively and fall back to host rendering."
+    ]
+  }
+}
