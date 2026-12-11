@@ -82,9 +82,10 @@ describe('formatConfigSidebarLines', () => {
     expect(lines.join('\n')).toContain('tiers: default');
     expect(lines.join('\n')).not.toContain('fast -');
     expect(lines.join('\n')).toContain('caps: 24 nodes · 2 attempts');
-    // Shared state shares its suffix, so both rows fit beside the label.
+    // Shared state shares its suffix, so the env row fits beside the label.
     expect(lines.join('\n')).toContain('sandbox · workspace auto');
-    expect(lines).toContain('arbiter · cartographer off');
+    // Agent on/off state belongs to the interactive AGENTS section, not config rows.
+    expect(lines.join('\n')).not.toContain('arbiter');
     expect(lines).toContain('cue: quest');
   });
 
@@ -108,7 +109,7 @@ describe('formatConfigSidebarLines', () => {
     expect(text).not.toContain('fast -');
     expect(text).toContain('caps: 8 nodes · 3 attempts · 5000 tok');
     expect(text).toContain('sandbox off · workspace auto');
-    expect(text).toContain('arbiter on · cartographer off');
+    expect(text).not.toContain('arbiter');
     expect(text).toContain('cue: gq');
   });
 });
@@ -221,7 +222,7 @@ describe('structured sidebar rows', () => {
   it('exposes config label/value rows with tones and legacy lines', () => {
     const { config } = resolveGuildhallConfig([]);
     const rows = formatConfigSidebarRows(config);
-    expect(rows.map((row) => row.label)).toEqual(['tiers', 'caps', 'env', 'agents', 'cue']);
+    expect(rows.map((row) => row.label)).toEqual(['tiers', 'caps', 'env', 'cue']);
     expect(rows.every((row) => row.tone === 'default')).toBe(true);
     expect(rows.map((row) => row.line)).toEqual(formatConfigSidebarLines(config).slice(1));
     expect(rows[2]?.line).toBe('sandbox · workspace auto');
@@ -239,7 +240,7 @@ describe('structured sidebar rows', () => {
     ]);
     const rows = formatConfigSidebarRows(config);
     expect(rows.find((row) => row.label === 'env')?.value).toBe('sandbox off · workspace auto');
-    expect(rows.find((row) => row.label === 'agents')?.value).toBe('arbiter · cartographer on');
+    expect(rows.find((row) => row.label === 'agents')).toBeUndefined();
   });
 
   it('summarizes a run with state, counts, progress, degradations and branch', () => {

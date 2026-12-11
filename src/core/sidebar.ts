@@ -72,19 +72,16 @@ function tierBit(config: GuildhallConfig, tier: Tier): string {
   return models.length > 1 ? `${tier} ${first} +${models.length - 1}` : `${tier} ${first}`;
 }
 
-function onOff(value: boolean): string {
-  return value ? 'on' : 'off';
-}
-
 /**
- * Structured config rows for the sidebar widget (tiers, caps, integrations, agents, cue).
+ * Structured config rows for the sidebar widget (tiers, caps, integrations, cue).
  *
  * Values are shortened at the source so the default configuration fits the
  * ~34-cell sidebar on one line (label 6 + gap 1 leaves ~27 cells): tiers
  * with no chain model are hidden (`default` when none are configured), and
- * pairs sharing one state share the suffix (`sandbox · workspace auto`,
- * `arbiter · cartographer off`). Longer configured values wrap in the TUI
- * rather than ellipsizing mid-phrase.
+ * pairs sharing one state share the suffix (`sandbox · workspace auto`).
+ * Longer configured values wrap in the TUI rather than ellipsizing
+ * mid-phrase. Agent on/off state lives in the interactive AGENTS section,
+ * so the config rows carry no agents row.
  */
 export function formatConfigSidebarRows(config: GuildhallConfig): SidebarRow[] {
   const caps = config.caps;
@@ -101,16 +98,10 @@ export function formatConfigSidebarRows(config: GuildhallConfig): SidebarRow[] {
     sandbox === workspace
       ? `sandbox · workspace ${sandbox}`
       : `sandbox ${sandbox} · workspace ${workspace}`;
-  const { arbiter, cartographer } = config.agents;
-  const agentsValue =
-    arbiter === cartographer
-      ? `arbiter · cartographer ${onOff(arbiter)}`
-      : `arbiter ${onOff(arbiter)} · cartographer ${onOff(cartographer)}`;
   return [
     { label: 'tiers', value: tiersValue, tone: 'default', line: `tiers: ${tiersValue}` },
     { label: 'caps', value: capsValue, tone: 'default', line: `caps: ${capsValue}` },
     { label: 'env', value: envValue, tone: 'default', line: envValue },
-    { label: 'agents', value: agentsValue, tone: 'default', line: agentsValue },
     { label: 'cue', value: config.cue, tone: 'default', line: `cue: ${config.cue}` },
   ];
 }
