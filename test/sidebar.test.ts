@@ -346,33 +346,89 @@ describe('collectSidebarData', () => {
 });
 
 describe('resolveSidebarPalette', () => {
-  it('reads the nested slim theme shape', () => {
-    const palette = resolveSidebarPalette({
-      text: { base: '#eeeeee', muted: '#888888', feedback: { success: { base: '#22cc66' } } },
-      border: { base: '#333333' },
-      hue: { interactive: { 200: '#aabbcc' } },
-    });
-    expect(palette.text).toBe('#eeeeee');
-    expect(palette.muted).toBe('#888888');
-    expect(palette.success).toBe('#22cc66');
-    expect(palette.border).toBe('#333333');
-    expect(palette.accent).toBe('#aabbcc');
-    expect(palette.onAccent).toBe('#111111');
+  // Realistic nested ResolvedTheme, as slim's v2ThemeView reads it.
+  const theme = {
+    hue: { interactive: { 200: '#7c5cff' } },
+    background: { base: '#101014', default: '#000000' },
+    border: { base: '#2a2a35', default: '#1c1c24' },
+    text: {
+      base: '#e8e8f0',
+      default: '#cfcfda',
+      muted: '#8a8a99',
+      subdued: '#6a6a79',
+      feedback: {
+        success: { base: '#3fb96f' },
+        warning: { base: '#e8c33c' },
+        error: { base: '#e5534b' },
+        info: { base: '#4c9be8' },
+      },
+    },
+  };
+
+  it('derives every role exactly as slim does', () => {
+    const palette = resolveSidebarPalette(theme);
+    expect(palette.accent).toBe('#7c5cff');
+    expect(palette.background).toBe('#101014');
+    expect(palette.border).toBe('#2a2a35');
+    expect(palette.text).toBe('#e8e8f0');
+    expect(palette.textMuted).toBe('#8a8a99');
+    expect(palette.success).toBe('#3fb96f');
+    expect(palette.warning).toBe('#e8c33c');
+    expect(palette.error).toBe('#e5534b');
+    expect(palette.info).toBe('#4c9be8');
+    // Dark-ish accent: the light theme text reads on the chip.
+    expect(palette.onAccent).toBe('#e8e8f0');
   });
 
-  it('reads flat oh-my-openagent style names and theme.current nesting', () => {
+  it('falls back to slim defaults when base values are missing', () => {
     const palette = resolveSidebarPalette({
-      current: { textMuted: '#888888', borderSubtle: '#222222', success: '#00aa00', accent: '#112233' },
+      background: { default: '#000000' },
+      border: { default: '#1c1c24' },
+      text: { default: '#cfcfda', subdued: '#6a6a79' },
+      success: '#00aa00',
+      warning: '#aa8800',
     });
-    expect(palette.muted).toBe('#888888');
-    expect(palette.border).toBe('#222222');
+    expect(palette.background).toBe('#000000');
+    expect(palette.border).toBe('#1c1c24');
+    expect(palette.text).toBe('#cfcfda');
+    expect(palette.textMuted).toBe('#6a6a79');
     expect(palette.success).toBe('#00aa00');
-    expect(palette.onAccent).toBe('#ffffff');
+    expect(palette.warning).toBe('#aa8800');
+    expect(palette.accent).toBeUndefined();
+    expect(palette.error).toBeUndefined();
+    expect(palette.info).toBeUndefined();
   });
 
-  it('degrades to no colors for missing or non-string values', () => {
+  it('passes a non-string accent through unfiltered (the missing-chip bug)', () => {
+    const accentValue = { r: 124, g: 92, b: 255 };
+    const palette = resolveSidebarPalette({
+      ...theme,
+      hue: { interactive: { 200: accentValue } },
+    });
+    expect(palette.accent).toEqual(accentValue);
+    expect(palette.onAccent).toBe('#e8e8f0');
+  });
+
+  it('picks black text on a light accent and white on a dark accent', () => {
+    const light = resolveSidebarPalette({
+      hue: { interactive: { 200: '#f2f2f2' } },
+      background: { base: '#101014' },
+      text: { base: '#e8e8f0' },
+    });
+    expect(light.onAccent).toBe('#101014');
+    const dark = resolveSidebarPalette({
+      hue: { interactive: { 200: '#101018' } },
+      background: { base: '#101014' },
+      text: { base: '#3a3a44' },
+    });
+    expect(dark.onAccent).toBe('#ffffff');
+  });
+
+  it('degrades to no colors for a missing or empty theme', () => {
     expect(resolveSidebarPalette(undefined)).toEqual({});
-    expect(resolveSidebarPalette({ text: { base: 42 }, border: null })).toEqual({});
+    expect(resolveSidebarPalette(null)).toEqual({});
+    expect(resolveSidebarPalette({})).toEqual({});
+    expect(resolveSidebarPalette({ text: { base: null }, border: null })).toEqual({});
     expect(resolveSidebarPalette('nope')).toEqual({});
   });
 });
