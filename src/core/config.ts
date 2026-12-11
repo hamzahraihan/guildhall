@@ -9,6 +9,16 @@
  *
  * Malformed JSONC, wrong types and out-of-range values are ConfigErrors
  * naming the file and key. Unknown keys are warnings, never failures.
+ *
+ * Presets: a top-level `presets` map of named partial configs plus a
+ * top-level `preset` selector naming the active one (a programmatic
+ * override may be passed to resolveGuildhallConfig instead). A preset
+ * entry follows the same sections as the base config and may carry
+ * `extends: "<other preset>"`. Resolution order, lowest first: built-in
+ * defaults, global file, project file, the active preset's extends
+ * ancestors (root first), then the active preset itself — merged with
+ * the same deep-merge rule as files (records merge, scalars and arrays
+ * replace). With no preset selected, resolution is unchanged.
  */
 import { DEFAULT_CAPS, type Caps } from './caps.ts';
 import { DEFAULT_DONE_ALLOWLIST } from './done-policy.ts';
@@ -45,6 +55,10 @@ export interface GuildhallConfig {
   readonly ledger: { readonly snapshotEvery: number };
   /** `auto`, `off`, or a provider name. Providers land in issues #12/#13. */
   readonly integrations: { readonly sandbox: string; readonly workspace: string };
+  /** Active preset name (top-level `preset` or a programmatic override); absent when none is selected. */
+  readonly preset?: string;
+  /** Defined preset names (the `presets` map keys), sorted; empty when no preset is defined. */
+  readonly presets: readonly string[];
 }
 
 export class ConfigError extends Error {
@@ -66,6 +80,14 @@ export interface ConfigSource {
   readonly text: string;
 }
 
+export interface ResolveGuildhallConfigOptions {
+  /**
+   * Name of the preset to activate, overriding any top-level `preset`
+   * selector in the files. Unknown names are ConfigErrors naming `preset`.
+   */
+  readonly preset?: string;
+}
+
 const TOP_LEVEL_KEYS = new Set([
   'tiers',
   'shell',
@@ -76,6 +98,22 @@ const TOP_LEVEL_KEYS = new Set([
   'paths',
   'ledger',
   'integrations',
+  'preset',
+  'presets',
+]);
+
+/** Keys allowed inside one `presets.<name>` entry: the base sections plus `extends`. */
+const PRESET_ENTRY_KEYS = new Set([
+  'tiers',
+  'shell',
+  'cue',
+  'caps',
+  'doneAllowlist',
+  'agents',
+  'paths',
+  'ledger',
+  'integrations',
+  'extends',
 ]);
 
 type Raw = Record<string, unknown>;
@@ -335,65 +373,71 @@ function validateTier(
 }
 
 /**
- * Validate one parsed file's value and return a cleaned raw config holding
- * only known keys with checked types. Unknown keys become warnings.
+ * Validate the config-body sections (tiers, caps, agents, ...) of one
+ * object — a whole file at the top level (prefix '') or one preset entry
+ * (prefix `presets.<name>`) — appending issues and warnings that name the
+ * full key path, and return a cleaned raw holding only known keys with
+ * checked types. The caller decides the allowed key set and throws.
  */
-function validateRaw(value: unknown, source: string): { raw: Raw; warnings: string[] } {
-  const issues: string[] = [];
-  const warnings: string[] = [];
-  if (!isRecord(value)) {
-    throw new ConfigError(source, [`expected a top-level object, got ${describe(value)}`]);
-  }
-  warnUnknownKeys(value, TOP_LEVEL_KEYS, '', source, warnings);
+function validateConfigBody(
+  value: Raw,
+  source: string,
+  issues: string[],
+  warnings: string[],
+  pathPrefix: string,
+  allowedKeys: ReadonlySet<string>,
+): Raw {
+  warnUnknownKeys(value, allowedKeys, pathPrefix, source, warnings);
   const raw: Raw = {};
+  const p = (key: string): string => (pathPrefix ? `${pathPrefix}.${key}` : key);
 
-  const tiers = expectSection(value, 'tiers', 'tiers', issues);
+  const tiers = expectSection(value, 'tiers', p('tiers'), issues);
   if (tiers) {
-    warnUnknownKeys(tiers, new Set<string>(TIER_NAMES), 'tiers', source, warnings);
+    warnUnknownKeys(tiers, new Set<string>(TIER_NAMES), p('tiers'), source, warnings);
     const cleanTiers: Raw = {};
     for (const name of TIER_NAMES) {
       if (tiers[name] !== undefined) {
-        const parsedTier = validateTier(tiers[name], `tiers.${name}`, source, issues, warnings);
+        const parsedTier = validateTier(tiers[name], `${p('tiers')}.${name}`, source, issues, warnings);
         if (parsedTier !== undefined) cleanTiers[name] = parsedTier;
       }
     }
     raw['tiers'] = cleanTiers;
   }
 
-  const shell = expectString(value, 'shell', 'shell', issues);
+  const shell = expectString(value, 'shell', p('shell'), issues);
   if (shell !== undefined) raw['shell'] = shell;
 
-  const cue = expectString(value, 'cue', 'cue', issues);
+  const cue = expectString(value, 'cue', p('cue'), issues);
   if (cue !== undefined) {
     if (/\s/.test(cue)) {
-      issues.push(`cue: expected a single word without whitespace, got ${JSON.stringify(cue)}`);
+      issues.push(`${p('cue')}: expected a single word without whitespace, got ${JSON.stringify(cue)}`);
     } else {
       raw['cue'] = cue;
     }
   }
 
-  const caps = expectSection(value, 'caps', 'caps', issues);
+  const caps = expectSection(value, 'caps', p('caps'), issues);
   if (caps) {
-    warnUnknownKeys(caps, new Set(['maxNodes', 'maxAttempts', 'maxTokens']), 'caps', source, warnings);
+    warnUnknownKeys(caps, new Set(['maxNodes', 'maxAttempts', 'maxTokens']), p('caps'), source, warnings);
     const cleanCaps: Raw = {};
     for (const key of ['maxNodes', 'maxAttempts', 'maxTokens']) {
-      const parsed = positiveInt(caps, key, `caps.${key}`, issues);
+      const parsed = positiveInt(caps, key, `${p('caps')}.${key}`, issues);
       if (parsed !== undefined) cleanCaps[key] = parsed;
     }
     raw['caps'] = cleanCaps;
   }
 
   if (value['doneAllowlist'] !== undefined) {
-    const allowlist = stringArray(value['doneAllowlist'], 'doneAllowlist', issues, false);
+    const allowlist = stringArray(value['doneAllowlist'], p('doneAllowlist'), issues, false);
     if (allowlist !== undefined) raw['doneAllowlist'] = allowlist;
   }
 
-  const agents = expectSection(value, 'agents', 'agents', issues);
+  const agents = expectSection(value, 'agents', p('agents'), issues);
   if (agents) {
     warnUnknownKeys(
       agents,
       new Set(['guildmaster', 'scout', 'construct', 'reviewer', 'cartographer', 'arbiter']),
-      'agents',
+      p('agents'),
       source,
       warnings,
     );
@@ -404,52 +448,101 @@ function validateRaw(value: unknown, source: string): { raw: Raw; warnings: stri
       if (typeof entry === 'boolean') {
         cleanAgents[key] = entry;
       } else if (isRecord(entry)) {
-        warnUnknownKeys(entry, new Set(['enabled', 'model']), `agents.${key}`, source, warnings);
+        warnUnknownKeys(entry, new Set(['enabled', 'model']), `${p('agents')}.${key}`, source, warnings);
         const clean: Raw = {};
-        const enabled = expectBoolean(entry, 'enabled', `agents.${key}.enabled`, issues);
+        const enabled = expectBoolean(entry, 'enabled', `${p('agents')}.${key}.enabled`, issues);
         if (enabled !== undefined) clean['enabled'] = enabled;
         if (entry['model'] !== undefined) {
           if (typeof entry['model'] === 'string' && entry['model'].trim() !== '') {
             clean['model'] = entry['model'];
           } else {
-            issues.push(`agents.${key}.model: expected a non-empty model string`);
+            issues.push(`${p('agents')}.${key}.model: expected a non-empty model string`);
           }
         }
         cleanAgents[key] = clean;
       } else {
-        issues.push(`agents.${key}: expected a boolean or an {enabled, model} object`);
+        issues.push(`${p('agents')}.${key}: expected a boolean or an {enabled, model} object`);
       }
     }
     raw['agents'] = cleanAgents;
   }
 
-  const paths = expectSection(value, 'paths', 'paths', issues);
+  const paths = expectSection(value, 'paths', p('paths'), issues);
   if (paths) {
-    warnUnknownKeys(paths, new Set(['plansDir', 'runsDir']), 'paths', source, warnings);
+    warnUnknownKeys(paths, new Set(['plansDir', 'runsDir']), p('paths'), source, warnings);
     const cleanPaths: Raw = {};
     for (const key of ['plansDir', 'runsDir']) {
-      const parsed = expectString(paths, key, `paths.${key}`, issues);
+      const parsed = expectString(paths, key, `${p('paths')}.${key}`, issues);
       if (parsed !== undefined) cleanPaths[key] = parsed;
     }
     raw['paths'] = cleanPaths;
   }
 
-  const ledger = expectSection(value, 'ledger', 'ledger', issues);
+  const ledger = expectSection(value, 'ledger', p('ledger'), issues);
   if (ledger) {
-    warnUnknownKeys(ledger, new Set(['snapshotEvery']), 'ledger', source, warnings);
-    const parsed = positiveInt(ledger, 'snapshotEvery', 'ledger.snapshotEvery', issues);
+    warnUnknownKeys(ledger, new Set(['snapshotEvery']), p('ledger'), source, warnings);
+    const parsed = positiveInt(ledger, 'snapshotEvery', `${p('ledger')}.snapshotEvery`, issues);
     if (parsed !== undefined) raw['ledger'] = { snapshotEvery: parsed };
   }
 
-  const integrations = expectSection(value, 'integrations', 'integrations', issues);
+  const integrations = expectSection(value, 'integrations', p('integrations'), issues);
   if (integrations) {
-    warnUnknownKeys(integrations, new Set(['sandbox', 'workspace']), 'integrations', source, warnings);
+    warnUnknownKeys(integrations, new Set(['sandbox', 'workspace']), p('integrations'), source, warnings);
     const cleanIntegrations: Raw = {};
     for (const key of ['sandbox', 'workspace']) {
-      const parsed = expectString(integrations, key, `integrations.${key}`, issues);
+      const parsed = expectString(integrations, key, `${p('integrations')}.${key}`, issues);
       if (parsed !== undefined) cleanIntegrations[key] = parsed;
     }
     raw['integrations'] = cleanIntegrations;
+  }
+
+  return raw;
+}
+
+/**
+ * Validate one parsed file's value and return a cleaned raw config holding
+ * only known keys with checked types. Unknown keys become warnings. On top
+ * of the config-body sections this validates the `preset` selector and
+ * each `presets.<name>` entry (a config body with prefix `presets.<name>`,
+ * plus its `extends`); extends references and cycles are checked later,
+ * once every file has merged, in resolvePresetOverlay.
+ */
+function validateRaw(value: unknown, source: string): { raw: Raw; warnings: string[] } {
+  const issues: string[] = [];
+  const warnings: string[] = [];
+  if (!isRecord(value)) {
+    throw new ConfigError(source, [`expected a top-level object, got ${describe(value)}`]);
+  }
+  const raw = validateConfigBody(value, source, issues, warnings, '', TOP_LEVEL_KEYS);
+
+  const preset = expectString(value, 'preset', 'preset', issues);
+  if (preset !== undefined) raw['preset'] = preset;
+
+  const presets = expectSection(value, 'presets', 'presets', issues);
+  if (presets) {
+    const cleanPresets: Raw = {};
+    for (const name of Object.keys(presets)) {
+      if (name.trim() === '') {
+        issues.push('presets: preset names must be non-empty strings');
+        continue;
+      }
+      const path = `presets.${name}`;
+      const entry = presets[name];
+      if (!isRecord(entry)) {
+        issues.push(`${path}: expected an object, got ${describe(entry)}`);
+        continue;
+      }
+      const cleanEntry = validateConfigBody(entry, source, issues, warnings, path, PRESET_ENTRY_KEYS);
+      if (entry['extends'] !== undefined) {
+        if (typeof entry['extends'] === 'string' && entry['extends'].trim() !== '') {
+          cleanEntry['extends'] = entry['extends'];
+        } else {
+          issues.push(`${path}.extends: expected a non-empty preset name, got ${describe(entry['extends'])}`);
+        }
+      }
+      cleanPresets[name] = cleanEntry;
+    }
+    raw['presets'] = cleanPresets;
   }
 
   if (issues.length > 0) throw new ConfigError(source, issues);
@@ -466,7 +559,96 @@ function mergeRaw(base: Raw, overlay: Raw): Raw {
   return out;
 }
 
-function resolve(merged: Raw): GuildhallConfig {
+/**
+ * Validate the merged `presets` graph and fold the active preset's
+ * extends chain into one overlay raw, ancestors first (root first, the
+ * active preset last), using the same merge rule as files. Unknown
+ * `extends` references anywhere in the map and extends cycles are
+ * ConfigErrors naming the offending `presets.<name>.extends` key; an
+ * unknown active name names `preset`. `source` labels the error (merged
+ * configs have no single file, so the closest — last — source is used).
+ * Returns the effective raw (base without `preset`/`presets`, overlaid
+ * with the chain) plus the active name and the sorted defined names.
+ * With no active preset the base is returned untouched.
+ */
+function resolvePresetOverlay(
+  merged: Raw,
+  activePreset: string | undefined,
+  source: string,
+): { effective: Raw; preset: string | undefined; presetNames: readonly string[] } {
+  const presetsRaw = isRecord(merged['presets']) ? merged['presets'] : {};
+  const presetNames = Object.keys(presetsRaw).sort();
+  const issues: string[] = [];
+
+  if (activePreset !== undefined && activePreset.trim() === '') {
+    issues.push('preset: expected a non-empty preset name');
+  } else if (activePreset !== undefined && !Object.hasOwn(presetsRaw, activePreset)) {
+    issues.push(`preset: unknown preset ${JSON.stringify(activePreset)}`);
+  }
+
+  const extendsOf = (name: string): string | undefined => {
+    const entry = presetsRaw[name];
+    return isRecord(entry) && typeof entry['extends'] === 'string' ? entry['extends'] : undefined;
+  };
+  for (const name of Object.keys(presetsRaw)) {
+    const target = extendsOf(name);
+    if (target !== undefined && !Object.hasOwn(presetsRaw, target)) {
+      issues.push(`presets.${name}.extends: unknown preset ${JSON.stringify(target)}`);
+    }
+  }
+
+  // DFS over extends edges; each cycle is reported once, naming the
+  // extends key that closes it.
+  const marks = new Map<string, 'visiting' | 'done'>();
+  const stack: string[] = [];
+  const visit = (name: string): void => {
+    marks.set(name, 'visiting');
+    stack.push(name);
+    const target = extendsOf(name);
+    if (target !== undefined && Object.hasOwn(presetsRaw, target)) {
+      if (marks.get(target) === 'visiting') {
+        const cycle = [...stack.slice(stack.indexOf(target)), target];
+        issues.push(`presets.${name}.extends: preset extends cycle detected: ${cycle.join(' -> ')}`);
+      } else if (!marks.has(target)) {
+        visit(target);
+      }
+    }
+    stack.pop();
+    marks.set(name, 'done');
+  };
+  for (const name of Object.keys(presetsRaw)) {
+    if (!marks.has(name)) visit(name);
+  }
+
+  if (issues.length > 0) throw new ConfigError(source, issues);
+
+  const { preset: _selector, presets: _map, ...base } = merged;
+  if (activePreset === undefined) {
+    return { effective: base, preset: undefined, presetNames };
+  }
+
+  // Walk the chain from the active preset up, then fold root-first so
+  // closer descendants win; `extends` itself is not a config key.
+  const chain: string[] = [];
+  let current: string | undefined = activePreset;
+  while (current !== undefined) {
+    chain.push(current);
+    current = extendsOf(current);
+  }
+  let overlay: Raw = {};
+  for (const name of chain.reverse()) {
+    const entry = presetsRaw[name];
+    if (!isRecord(entry)) continue;
+    const { extends: _extends, ...entryBody } = entry;
+    overlay = mergeRaw(overlay, entryBody);
+  }
+  return { effective: mergeRaw(base, overlay), preset: activePreset, presetNames };
+}
+
+function resolve(
+  merged: Raw,
+  presetMeta: { preset: string | undefined; presetNames: readonly string[] },
+): GuildhallConfig {
   const tiersRaw = isRecord(merged['tiers']) ? merged['tiers'] : {};
   const tiers = {} as Record<Tier, TierChain>;
   for (const name of TIER_NAMES) {
@@ -523,6 +705,8 @@ function resolve(merged: Raw): GuildhallConfig {
     paths: GuildhallConfig['paths'];
     ledger: GuildhallConfig['ledger'];
     integrations: GuildhallConfig['integrations'];
+    preset?: string;
+    presets: readonly string[];
   } = {
     tiers,
     cue: (merged['cue'] as string | undefined) ?? 'quest',
@@ -548,17 +732,24 @@ function resolve(merged: Raw): GuildhallConfig {
       sandbox: (integrationsRaw['sandbox'] as string | undefined) ?? 'auto',
       workspace: (integrationsRaw['workspace'] as string | undefined) ?? 'auto',
     },
+    presets: [...presetMeta.presetNames],
   };
   if (typeof merged['shell'] === 'string') config.shell = merged['shell'];
+  if (presetMeta.preset !== undefined) config.preset = presetMeta.preset;
   return config;
 }
 
 /**
  * Resolve the effective config from file texts in increasing precedence
- * order (global first, project last). Throws ConfigError on the first
+ * order (global first, project last), then merge the active preset (the
+ * `preset` selector, or `options.preset` when given — a bare string is
+ * accepted too) over the merged base. Throws ConfigError on the first
  * malformed or invalid file; unknown keys accumulate as warnings.
  */
-export function resolveGuildhallConfig(sources: readonly ConfigSource[]): {
+export function resolveGuildhallConfig(
+  sources: readonly ConfigSource[],
+  options?: ResolveGuildhallConfigOptions | string,
+): {
   readonly config: GuildhallConfig;
   readonly warnings: readonly string[];
 } {
@@ -569,5 +760,10 @@ export function resolveGuildhallConfig(sources: readonly ConfigSource[]): {
     warnings.push(...fileWarnings);
     merged = mergeRaw(merged, raw);
   }
-  return { config: resolve(merged), warnings };
+  const requested = typeof options === 'string' ? options : options?.preset;
+  const activePreset =
+    requested ?? (typeof merged['preset'] === 'string' ? merged['preset'] : undefined);
+  const sourceLabel = sources[sources.length - 1]?.source ?? 'guildhall config';
+  const { effective, preset, presetNames } = resolvePresetOverlay(merged, activePreset, sourceLabel);
+  return { config: resolve(effective, { preset, presetNames }), warnings };
 }

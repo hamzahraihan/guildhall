@@ -85,7 +85,26 @@ Cue `quest` at the start of a prompt (configurable). A plain word `quest` later 
 
 - Files: project `.opencode/guildhall.jsonc`, then global `~/.config/opencode/guildhall.jsonc`, then defaults. Closer files override.
 - Contents: tier chains (`tiers: { fast: [...], standard: [...], deep: [...] }`, ordered fallback per tier with backoff), `shell`, agent toggles (`agents: { cartographer: false, arbiter: false }`), cue words, caps, `done` allowlist, paths, ledger snapshot interval, integration toggles (`integrations.sandbox`, `integrations.workspace`: `auto` (default), `off`, or a provider name).
-- Validated at load with a clear error message. Unknown keys are warnings.
+- Presets: a top-level `presets` map of named profiles plus a top-level `preset` selector naming the active one. Each entry is a partial config using the same sections as the base — tier chains, per-agent model pins and toggles (`agents.<id>` in boolean or `{enabled, model}` form), the `done` allowlist, caps, and (following the same merge rules) `shell`, `cue`, `paths`, `ledger` and `integrations` — plus an optional `extends: "<another preset>"`. Example:
+  ```jsonc
+  {
+    "preset": "deep-free",
+    "presets": {
+      "base": {
+        "caps": { "maxAttempts": 3 },
+        "tiers": { "deep": ["free-model-a"] },
+        "agents": { "construct": { "model": "opencode/big-pickle" } }
+      },
+      "deep-free": {
+        "extends": "base",
+        "caps": { "maxNodes": 8 },
+        "doneAllowlist": ["npm run test"]
+      }
+    }
+  }
+  ```
+  Resolution order, lowest first: built-in defaults, global file, project file, the active preset's `extends` ancestors (root first), then the active preset itself. Merging follows the file rule throughout: records merge deeply, scalars and arrays are replaced wholesale — so a preset `tiers.deep: { models: [...] }` keeps a base `backoffMs`, while a preset tier array replaces the base chain. The merged result is the same effective config shape as without presets; it additionally exposes `preset` (the active name, absent when none is selected) and `presets` (the defined names, sorted). With no preset selected, resolution is exactly as before presets existed. Programmatic callers may pass a preset name to the resolver instead of the file selector; it wins over the file.
+- Validated at load with a clear error message naming the offending key. Unknown keys are warnings. Preset validation rejects an unknown active `preset`, an `extends` naming an undefined preset (`presets.<name>.extends`), `extends` cycles (including self-extends), and bad values inside any preset entry (named `presets.<name>.<key>`, e.g. `presets.cheap.caps.maxNodes`). Extends targets resolve against the merged map, so a preset defined in the global file may be extended by one in the project file.
 - Agents register at plugin load, so toggling one needs a restart.
 
 ## 10. Platform and dependencies

@@ -297,6 +297,233 @@ describe('merge precedence', () => {
   });
 });
 
+describe('presets', () => {
+  it('resolves exactly as before when no preset is active', () => {
+    const base = {
+      cue: 'basecue',
+      caps: { maxNodes: 11, maxTokens: 4000 },
+      tiers: { fast: ['base-fast'] },
+      doneAllowlist: ['basecheck *'],
+      agents: { arbiter: true },
+    };
+    const without = resolveGuildhallConfig([{ source: 'c.jsonc', text: JSON.stringify(base) }]).config;
+    const withInactive = resolveGuildhallConfig([
+      {
+        source: 'c.jsonc',
+        text: JSON.stringify({ ...base, presets: { cheap: { caps: { maxNodes: 1 } } } }),
+      },
+    ]).config;
+    expect(withInactive.preset).toBeUndefined();
+    expect(withInactive.presets).toEqual(['cheap']);
+    // Identical to the no-presets-at-all resolution apart from the listing.
+    expect({ ...withInactive, presets: [] }).toEqual(without);
+    expect(without.presets).toEqual([]);
+  });
+
+  it('lists defined preset names sorted, and resolves defaults with an empty presets map', () => {
+    const { config } = resolveGuildhallConfig([
+      { source: 'c.jsonc', text: '{ "presets": { "zeta": {}, "alpha": {} } }' },
+    ]);
+    expect(config.presets).toEqual(['alpha', 'zeta']);
+    expect(config.preset).toBeUndefined();
+    const empty = resolveGuildhallConfig([{ source: 'c.jsonc', text: '{ "presets": {} }' }]).config;
+    expect(empty.presets).toEqual([]);
+    expect(empty.caps).toEqual({ maxNodes: 24, maxAttempts: 2 });
+  });
+
+  it('merges the active preset over the base: caps, tiers, agents, doneAllowlist', () => {
+    const { config } = resolveGuildhallConfig([
+      {
+        source: 'c.jsonc',
+        text: `{
+          "preset": "cheap",
+          "cue": "basecue",
+          "caps": { "maxNodes": 10, "maxAttempts": 2, "maxTokens": 9000 },
+          "tiers": { "fast": ["base-fast"], "deep": { "models": ["base-deep"], "backoffMs": [100] } },
+          "doneAllowlist": ["basecheck *"],
+          "agents": { "construct": { "model": "base-model", "enabled": true }, "arbiter": false },
+          "presets": {
+            "cheap": {
+              "caps": { "maxNodes": 3 },
+              "tiers": { "fast": ["preset-fast"], "deep": { "models": ["preset-deep"] } },
+              "doneAllowlist": ["presetcheck *"],
+              "agents": { "construct": { "model": "preset-model" }, "arbiter": true }
+            }
+          }
+        }`,
+      },
+    ]);
+    expect(config.preset).toBe('cheap');
+    expect(config.presets).toEqual(['cheap']);
+    expect(config.cue).toBe('basecue'); // untouched by the preset
+    expect(config.caps).toEqual({ maxNodes: 3, maxAttempts: 2, maxTokens: 9000 });
+    expect(config.tiers.fast.models).toEqual(['preset-fast']); // arrays replace wholesale
+    expect(config.tiers.deep).toEqual({ models: ['preset-deep'], backoffMs: [100] }); // records merge deeply
+    expect(config.doneAllowlist).toEqual(['presetcheck *']);
+    expect(config.agentModels.construct).toBe('preset-model');
+    expect(config.agents.construct).toBe(true); // enabled inherited from the base object form
+    expect(config.agents.arbiter).toBe(true);
+  });
+
+  it('a boolean agent entry in a preset replaces the base object form wholesale', () => {
+    const { config } = resolveGuildhallConfig([
+      {
+        source: 'c.jsonc',
+        text: '{ "preset": "off", "agents": { "construct": { "model": "base-model", "enabled": true } }, "presets": { "off": { "agents": { "construct": false } } } }',
+      },
+    ]);
+    expect(config.agents.construct).toBe(false);
+    expect(config.agentModels).toEqual({});
+  });
+
+  it('follows extends chains root-first: closer presets win, ancestors fill the rest', () => {
+    const { config } = resolveGuildhallConfig([
+      {
+        source: 'c.jsonc',
+        text: `{
+          "preset": "leaf",
+          "caps": { "maxNodes": 100, "maxTokens": 1000 },
+          "doneAllowlist": ["base *"],
+          "tiers": { "standard": ["base-std"] },
+          "presets": {
+            "root": {
+              "caps": { "maxNodes": 50, "maxAttempts": 5 },
+              "doneAllowlist": ["root *"],
+              "tiers": { "standard": ["root-std"] },
+              "agents": { "scout": false }
+            },
+            "mid": { "extends": "root", "caps": { "maxNodes": 20 }, "tiers": { "standard": ["mid-std"] } },
+            "leaf": { "extends": "mid", "caps": { "maxAttempts": 9 }, "agents": { "construct": { "model": "leaf-model" } } }
+          }
+        }`,
+      },
+    ]);
+    expect(config.preset).toBe('leaf');
+    expect(config.presets).toEqual(['leaf', 'mid', 'root']);
+    expect(config.caps).toEqual({ maxNodes: 20, maxAttempts: 9, maxTokens: 1000 });
+    expect(config.doneAllowlist).toEqual(['root *']);
+    expect(config.tiers.standard.models).toEqual(['mid-std']);
+    expect(config.agents.scout).toBe(false);
+    expect(config.agentModels.construct).toBe('leaf-model');
+  });
+
+  it('a programmatic preset override wins over the file selector', () => {
+    const sources = [
+      {
+        source: 'c.jsonc',
+        text: '{ "preset": "filepreset", "presets": { "filepreset": { "caps": { "maxNodes": 1 } }, "other": { "caps": { "maxNodes": 6 } } } }',
+      },
+    ];
+    const viaOptions = resolveGuildhallConfig(sources, { preset: 'other' }).config;
+    expect(viaOptions.preset).toBe('other');
+    expect(viaOptions.caps.maxNodes).toBe(6);
+    const viaString = resolveGuildhallConfig(sources, 'other').config;
+    expect(viaString.preset).toBe('other');
+    expect(viaString.caps.maxNodes).toBe(6);
+    // Without the override the file selector applies.
+    expect(resolveGuildhallConfig(sources).config.caps.maxNodes).toBe(1);
+  });
+
+  it('resolves extends across merged files: preset defined globally, derived locally', () => {
+    const { config } = resolveGuildhallConfig([
+      {
+        source: 'global.jsonc',
+        text: '{ "presets": { "base": { "caps": { "maxAttempts": 7 }, "tiers": { "fast": ["global-fast"] } } } }',
+      },
+      {
+        source: 'project.jsonc',
+        text: '{ "preset": "derived", "presets": { "derived": { "extends": "base", "caps": { "maxNodes": 4 } } } }',
+      },
+    ]);
+    expect(config.preset).toBe('derived');
+    expect(config.presets).toEqual(['base', 'derived']);
+    expect(config.caps).toEqual({ maxNodes: 4, maxAttempts: 7 });
+    expect(config.tiers.fast.models).toEqual(['global-fast']);
+  });
+
+  it('rejects unknown preset references, naming the offending key', () => {
+    expect(() =>
+      resolveGuildhallConfig([{ source: 'c.jsonc', text: '{ "preset": "nope", "presets": { "cheap": {} } }' }]),
+    ).toThrow(/preset: unknown preset "nope"/);
+    expect(() => resolveGuildhallConfig([], { preset: 'nope' })).toThrow(/preset: unknown preset "nope"/);
+    expect(() =>
+      resolveGuildhallConfig([
+        { source: 'c.jsonc', text: '{ "preset": "child", "presets": { "child": { "extends": "ghost" } } }' },
+      ]),
+    ).toThrow(/presets\.child\.extends: unknown preset "ghost"/);
+    expect(() =>
+      resolveGuildhallConfig([{ source: 'c.jsonc', text: '{ "presets": { "child": { "extends": 7 } } }' }]),
+    ).toThrow(/presets\.child\.extends/);
+  });
+
+  it('rejects extends cycles, naming the extends key that closes the cycle', () => {
+    expect(() =>
+      resolveGuildhallConfig([
+        { source: 'c.jsonc', text: '{ "preset": "a", "presets": { "a": { "extends": "a" } } }' },
+      ]),
+    ).toThrow(/presets\.a\.extends: preset extends cycle detected: a -> a/);
+    expect(() =>
+      resolveGuildhallConfig([
+        {
+          source: 'c.jsonc',
+          text: '{ "preset": "a", "presets": { "a": { "extends": "b" }, "b": { "extends": "a" } } }',
+        },
+      ]),
+    ).toThrow(/presets\.b\.extends: preset extends cycle detected: a -> b -> a/);
+    expect(() =>
+      resolveGuildhallConfig([
+        {
+          source: 'c.jsonc',
+          text: '{ "preset": "a", "presets": { "a": { "extends": "b" }, "b": { "extends": "c" }, "c": { "extends": "b" } } }',
+        },
+      ]),
+    ).toThrow(/cycle detected: b -> c -> b/);
+  });
+
+  it('rejects bad values inside a preset, naming the preset-prefixed key', () => {
+    expect(() =>
+      resolveGuildhallConfig([
+        { source: 'c.jsonc', text: '{ "presets": { "cheap": { "caps": { "maxNodes": -1 } } } }' },
+      ]),
+    ).toThrow(/presets\.cheap\.caps\.maxNodes/);
+    expect(() =>
+      resolveGuildhallConfig([
+        { source: 'c.jsonc', text: '{ "presets": { "cheap": { "agents": { "construct": { "model": "" } } } } }' },
+      ]),
+    ).toThrow(/presets\.cheap\.agents\.construct\.model/);
+    expect(() =>
+      resolveGuildhallConfig([
+        { source: 'c.jsonc', text: '{ "presets": { "cheap": { "tiers": { "fast": [] } } } }' },
+      ]),
+    ).toThrow(/presets\.cheap\.tiers\.fast/);
+    expect(() =>
+      resolveGuildhallConfig([{ source: 'c.jsonc', text: '{ "presets": { "cheap": { "doneAllowlist": [] } } }' }]),
+    ).toThrow(/presets\.cheap\.doneAllowlist/);
+    expect(() =>
+      resolveGuildhallConfig([{ source: 'c.jsonc', text: '{ "preset": 7, "presets": {} }' }]),
+    ).toThrow(/preset/);
+  });
+
+  it('rejects non-object presets maps and entries, naming the key', () => {
+    expect(() => resolveGuildhallConfig([{ source: 'c.jsonc', text: '{ "presets": [] }' }])).toThrow(/presets/);
+    expect(() =>
+      resolveGuildhallConfig([{ source: 'c.jsonc', text: '{ "presets": { "cheap": "fast" } }' }]),
+    ).toThrow(/presets\.cheap/);
+  });
+
+  it('warns on unknown keys inside a preset with the preset-prefixed path', () => {
+    const { config, warnings } = resolveGuildhallConfig([
+      {
+        source: 'c.jsonc',
+        text: '{ "preset": "cheap", "presets": { "cheap": { "bogus": 1, "caps": { "maxNodes": 2, "warp": true } } } }',
+      },
+    ]);
+    expect(config.caps.maxNodes).toBe(2);
+    expect(warnings.some((warning) => warning.includes('"presets.cheap.bogus"'))).toBe(true);
+    expect(warnings.some((warning) => warning.includes('"presets.cheap.caps.warp"'))).toBe(true);
+  });
+});
+
 describe('adapter file discovery', () => {
   it('prefers the project file over the global file and reports sources', () => {
     const root = tempDir('guildhall-config-root-');
