@@ -427,12 +427,15 @@ describe('collectSidebarData', () => {
     const data = collectSidebarData({ workspaceRoot: root, homeDir: join(root, 'home') });
     expect(data.run).toEqual({ kind: 'none' });
     expect(data.config.kind).toBe('ready');
-    // Agent enabled state: main four default on, arbiter/cartographer off.
+    // Agent enabled state: guildmaster/scout/construct/designer/observer/
+    // reviewer default on, arbiter/cartographer off.
     expect(data.agents).toEqual({
       guildmaster: true,
       cartographer: false,
       scout: true,
       construct: true,
+      designer: true,
+      observer: true,
       reviewer: true,
       arbiter: false,
     });

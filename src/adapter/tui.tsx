@@ -71,7 +71,8 @@ export interface SidebarData {
   readonly run: SidebarRunData;
   /**
    * Enabled state per toggleable agent, from the same resolved config the
-   * rows above were formatted from (main four default on, arbiter off;
+   * rows above were formatted from (guildmaster/scout/construct/designer/
+   * observer/reviewer default on, arbiter/cartographer off;
    * those defaults again when the config failed to load).
    */
   readonly agents: Readonly<Record<string, boolean>>;
@@ -89,6 +90,8 @@ function sidebarAgentEnabled(config: GuildhallConfig | undefined): Record<string
     cartographer: config?.agents.cartographer ?? false,
     scout: config?.agents.scout ?? true,
     construct: config?.agents.construct ?? true,
+    designer: config?.agents.designer ?? true,
+    observer: config?.agents.observer ?? true,
     reviewer: config?.agents.reviewer ?? true,
     arbiter: config?.agents.arbiter ?? false,
   };

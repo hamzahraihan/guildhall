@@ -12,7 +12,9 @@ describe('cold-start token budget', () => {
       'arbiter',
       'cartographer',
       'construct',
+      'designer',
       'guildmaster',
+      'observer',
       'reviewer',
       'scout',
     ]);

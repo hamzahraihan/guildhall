@@ -39,17 +39,19 @@ export interface GuildhallConfig {
   readonly cue: string;
   readonly caps: Caps;
   readonly doneAllowlist: readonly string[];
-  /** Agent toggles. guildmaster/scout/construct/reviewer default on; arbiter and cartographer default off (spec section 9). */
+  /** Agent toggles. guildmaster/scout/construct/designer/observer/reviewer default on; arbiter and cartographer default off (spec section 9). */
   readonly agents: {
     readonly guildmaster: boolean;
     readonly scout: boolean;
     readonly construct: boolean;
+    readonly designer: boolean;
+    readonly observer: boolean;
     readonly reviewer: boolean;
     readonly arbiter: boolean;
     readonly cartographer: boolean;
   };
   /** Per-agent model pins (`"provider/model"` or `"provider/model#variant"`) from the `{enabled, model}` object form under `agents.<id>`. Absent = host/default model. */
-  readonly agentModels: Partial<Record<'guildmaster' | 'cartographer' | 'scout' | 'construct' | 'reviewer' | 'arbiter', string>>;
+  readonly agentModels: Partial<Record<'guildmaster' | 'cartographer' | 'scout' | 'construct' | 'designer' | 'observer' | 'reviewer' | 'arbiter', string>>;
   /** Per-agent skill grants (config `skills`): which skill names each agent may load. */
   readonly skills: SkillGrants;
   /** Plan and run directories, relative to the workspace root unless absolute. */
@@ -483,13 +485,13 @@ function validateConfigBody(
   if (agents) {
     warnUnknownKeys(
       agents,
-      new Set(['guildmaster', 'scout', 'construct', 'reviewer', 'cartographer', 'arbiter']),
+      new Set(['guildmaster', 'scout', 'construct', 'designer', 'observer', 'reviewer', 'cartographer', 'arbiter']),
       p('agents'),
       source,
       warnings,
     );
     const cleanAgents: Raw = {};
-    for (const key of ['guildmaster', 'scout', 'construct', 'reviewer', 'cartographer', 'arbiter']) {
+    for (const key of ['guildmaster', 'scout', 'construct', 'designer', 'observer', 'reviewer', 'cartographer', 'arbiter']) {
       const entry = agents[key];
       if (entry === undefined) continue;
       if (typeof entry === 'boolean') {
@@ -744,7 +746,7 @@ function resolve(
   };
   const agentModelPins = (): GuildhallConfig['agentModels'] => {
     const pins: Record<string, string> = {};
-    for (const key of ['guildmaster', 'scout', 'construct', 'reviewer', 'cartographer', 'arbiter']) {
+    for (const key of ['guildmaster', 'scout', 'construct', 'designer', 'observer', 'reviewer', 'cartographer', 'arbiter']) {
       const entry = agentsRaw[key];
       if (isRecord(entry) && typeof entry['model'] === 'string' && entry['model'] !== '') pins[key] = entry['model'];
     }
@@ -790,6 +792,8 @@ function resolve(
       guildmaster: agentEnabled('guildmaster', true),
       scout: agentEnabled('scout', true),
       construct: agentEnabled('construct', true),
+      designer: agentEnabled('designer', true),
+      observer: agentEnabled('observer', true),
       reviewer: agentEnabled('reviewer', true),
       arbiter: agentEnabled('arbiter', false),
       cartographer: agentEnabled('cartographer', false),

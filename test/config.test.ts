@@ -30,6 +30,8 @@ describe('guildhall config defaults', () => {
       guildmaster: true,
       scout: true,
       construct: true,
+      designer: true,
+      observer: true,
       reviewer: true,
       arbiter: false,
       cartographer: false,
@@ -232,6 +234,8 @@ describe('merge precedence', () => {
       guildmaster: true,
       scout: true,
       construct: true,
+      designer: true,
+      observer: true,
       reviewer: true,
       arbiter: true,
       cartographer: false,
@@ -243,12 +247,14 @@ describe('merge precedence', () => {
 
   it('agent toggles default on except arbiter/cartographer and reject wrong types', () => {
     const off = resolveGuildhallConfig([
-      { source: 'c.jsonc', text: '{ "agents": { "scout": false, "construct": false } }' },
+      { source: 'c.jsonc', text: '{ "agents": { "scout": false, "construct": false, "designer": false, "observer": false } }' },
     ]).config;
     expect(off.agents).toEqual({
       guildmaster: true,
       scout: false,
       construct: false,
+      designer: false,
+      observer: false,
       reviewer: true,
       arbiter: false,
       cartographer: false,
@@ -262,10 +268,10 @@ describe('merge precedence', () => {
     const { config } = resolveGuildhallConfig([
       {
         source: 'c.jsonc',
-        text: '{ "agents": { "construct": { "model": "opencode/big-pickle" }, "scout": false, "arbiter": { "enabled": true, "model": "anthropic/claude-x#high" } } }',
+        text: '{ "agents": { "construct": { "model": "opencode/big-pickle" }, "scout": false, "observer": { "model": "opencode/big-pickle" }, "arbiter": { "enabled": true, "model": "anthropic/claude-x#high" } } }',
       },
     ]);
-    expect(config.agentModels).toEqual({ construct: 'opencode/big-pickle', arbiter: 'anthropic/claude-x#high' });
+    expect(config.agentModels).toEqual({ construct: 'opencode/big-pickle', observer: 'opencode/big-pickle', arbiter: 'anthropic/claude-x#high' });
     expect(config.agents.construct).toBe(true); // object without enabled keeps default-on
     expect(config.agents.arbiter).toBe(true);
     expect(config.agents.scout).toBe(false);
