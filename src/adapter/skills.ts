@@ -1,0 +1,400 @@
+/**
+ * Bundled-skill registration with the host skill domain.
+ *
+ * The plugin ships three skills (`skills/<name>/SKILL.md` in a local
+ * checkout) and registers them through `context.skill.transform` so agents
+ * can load them on demand. Two overrides keep user skills in charge:
+ *
+ * - Shadowing: a skill already known to the host editor, or found in a user
+ *   skill directory (`~/.config/opencode/skills` or the project's
+ *   `.opencode/skills`), shadows the bundled skill of the same name. The
+ *   bundled copy is then not registered at all.
+ * - Grants: `guildhall.jsonc` `skills.<agent>` lists (core/config.ts) say
+ *   which skills each agent may load. The host skill registry is global and
+ *   its agent schema has no per-agent skill field (docs/m0-contract.md), so
+ *   grants take effect at registration time: a bundled skill granted to no
+ *   enabled agent is not registered. User-dir skills are discovered by the
+ *   host itself and are not governed by these grants.
+ *
+ * Skill bodies load on demand; only name + description enter cold start.
+ * `skillDescriptionTokens` charges exactly that surface with the same fixed
+ * tokenizer as the cold-start gate, and `measureColdstartWithSkills` adds it
+ * on top of `measureColdstart()` (which still charges skills 0) so the
+ * 3,000-token budget cannot pass on uncharged descriptions.
+ */
+import { existsSync, readdirSync, readFileSync, type Dirent } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { countTokens } from 'gpt-tokenizer';
+import { SKILL_GRANT_AGENTS, type SkillGrantAgent, type SkillGrants } from '../core/config.ts';
+import { COLDSTART_BUDGET_TOKENS, measureColdstart, type ColdstartBreakdown } from './coldstart.ts';
+
+/** Bundled skill names, in registration order. */
+export const BUNDLED_SKILL_NAMES = ['interview', 'to-graph', 'handoff'] as const;
+export type BundledSkillName = (typeof BUNDLED_SKILL_NAMES)[number];
+
+/** A skill as the host's Skill.Info sees it (branded ids cast at the seam). */
+export interface BundledSkill {
+  readonly id: string;
+  readonly name: string;
+  readonly description: string;
+  readonly path: string;
+  readonly content: string;
+}
+
+/** Minimal structural view of the host SkillEditor (adapter/plugin skill.d.ts). */
+export interface SkillEditorLike {
+  list?: () => readonly { readonly id?: string; readonly name?: string }[];
+  get?: (id: string) => unknown;
+  add: (skill: BundledSkill) => void;
+  remove?: (id: string) => void;
+}
+
+export interface SkillFrontmatter {
+  readonly name?: string;
+  readonly description?: string;
+}
+
+/**
+ * Embedded copies of the bundled SKILL.md files. A local checkout (the demo
+ * path: plugin loaded from this repo) has `skills/` next to `src/`, and disk
+ * content wins when present; the embedded copies keep registration working
+ * from a packaged install whose file list ships no `skills/` directory.
+ * test/skills.test.ts asserts the copies match the on-disk files.
+ */
+const EMBEDDED_SKILLS: Record<BundledSkillName, { description: string; content: string }> = {
+  interview: {
+    description:
+      'Plan work with the user by interviewing them in rounds before writing anything.',
+    content: [
+      '---',
+      'name: interview',
+      'description: Plan work with the user by interviewing them in rounds before writing anything.',
+      '---',
+      '',
+      '# Interview',
+      '',
+      'Turn a vague request into a plan the user has agreed to.',
+      '',
+      '1. Map the request as a design tree: every decision branches into the decisions that hang off it.',
+      '2. The frontier is every decision whose prerequisites are already settled. Ask the whole frontier in one round, numbered, each with your recommended answer, so "yes" accepts it.',
+      '3. Do your own fact-finding: when a question needs a fact from the repo or the environment, look it up (or dispatch a subagent) instead of asking the user.',
+      '4. Wait for answers, fold them into the tree, recompute the frontier, ask the next round. A question that depends on one still open belongs to a later round.',
+      '5. Stop when the frontier is empty. Then write the plan file and read it back for a final gap check before implementing.',
+      '',
+      'Prefer concrete options over open questions. Flag every assumption the user has silently accepted.',
+      '',
+    ].join('\n'),
+  },
+  'to-graph': {
+    description:
+      'Turn a settled plan into a validated guild-graph YAML block with nodes, deps, write sets and done commands.',
+    content: [
+      '---',
+      'name: to-graph',
+      'description: Turn a settled plan into a validated guild-graph YAML block with nodes, deps, write sets and done commands.',
+      '---',
+      '',
+      '# To graph',
+      '',
+      'Write the plan as one ```guild-graph fenced block (YAML) and validate it before running anything.',
+      '',
+      'Node rules:',
+      '',
+      '- One node per independently verifiable unit of work. If two changes cannot be checked separately, they are one node.',
+      '- `role: scout` first for anything unknown: find the files, tests and commands the work touches. Scouts write nothing and need no done command.',
+      '- `role: construct` nodes make the change. Keep each `writes` set as narrow as the work allows: overlapping sets serialize, and the `**` default serializes everything.',
+      '- `role: integrate` merges the branches of its direct dependencies. Use it only when the plan created branches.',
+      '- `dependsOn` only for real data dependencies (the later node needs the earlier node\'s output), never just to order work.',
+      '- `done` must be a command the allowlist accepts: a package script (`npm run test`), `vitest`, `tsc`, `eslint`, `pytest`, `go test`, `cargo test`, and so on. Prefer the narrowest check that proves the node.',
+      '- List the specs and contracts a node must not change under `protected`.',
+      '- Ids are stable: dependents and ledger history refer to them, and they are never reused.',
+      '- Default `maxAttempts` is 2 (one retry). Raise it only for flaky external work.',
+      '',
+      'Before handing the plan over: check for cycles, check that every `done` command is allowlisted, and warn the user if any construct node still has the default write set. The simulator (`npm run sim -- <plan.md>`) runs the graph without model calls.',
+      '',
+    ].join('\n'),
+  },
+  handoff: {
+    description:
+      'Write a compact handoff note so a fresh session can continue the work exactly where it stopped.',
+    content: [
+      '---',
+      'name: handoff',
+      'description: Write a compact handoff note so a fresh session can continue the work exactly where it stopped.',
+      '---',
+      '',
+      '# Handoff',
+      '',
+      'Write `.guild/handoff.md` (or the path the user gives) with these sections, each a few lines at most:',
+      '',
+      '- **Goal**: the request in one sentence, plus what counts as finished.',
+      '- **State**: what is done and verified, and how (exact commands and their results). What is in progress, and where.',
+      '- **Decisions**: choices already made and their reasons, so the next session does not relitigate them.',
+      '- **Files**: paths that matter, with one line each on why. Reference paths, not pasted contents.',
+      '- **Open questions**: what is unresolved, with your recommended answer for each.',
+      '- **Next step**: the single next action.',
+      '',
+      'Keep it short and factual. Reports and long outputs belong in files the note points to, not in the note.',
+      '',
+    ].join('\n'),
+  },
+};
+
+/** Default bundled-skills directory: `<package-root>/skills` from src/ or dist/. */
+export const DEFAULT_BUNDLED_SKILLS_DIR = fileURLToPath(new URL('../../skills', import.meta.url));
+
+/** Parse the `name`/`description` frontmatter scalars out of a SKILL.md text. */
+export function parseSkillFrontmatter(text: string): SkillFrontmatter {
+  const withoutBom = text.startsWith('\uFEFF') ? text.slice(1) : text;
+  const block = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---/.exec(withoutBom);
+  if (!block) return {};
+  const out: { name?: string; description?: string } = {};
+  for (const line of block[1]!.split(/\r?\n/)) {
+    const match = /^(name|description)\s*:\s*(.+?)\s*$/.exec(line);
+    if (!match) continue;
+    let value = match[2]!;
+    if (
+      value.length >= 2 &&
+      ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'")))
+    ) {
+      value = value.slice(1, -1);
+    }
+    if (value !== '') out[match[1] as 'name' | 'description'] = value;
+  }
+  return out;
+}
+
+/**
+ * Load the bundled skills from `skillsDir` (default: the checkout's
+ * `skills/`). Disk content wins per skill; a missing or unreadable file
+ * falls back to the embedded copy, so registration never silently drops a
+ * bundled skill because of how the package was installed.
+ */
+export function loadBundledSkills(options: { skillsDir?: string } = {}): BundledSkill[] {
+  const dir = options.skillsDir ?? DEFAULT_BUNDLED_SKILLS_DIR;
+  return BUNDLED_SKILL_NAMES.map((name) => {
+    const path = join(dir, name, 'SKILL.md');
+    const embedded = EMBEDDED_SKILLS[name];
+    try {
+      if (existsSync(path)) {
+        const content = readFileSync(path, 'utf8');
+        const frontmatter = parseSkillFrontmatter(content);
+        return {
+          id: name,
+          name,
+          description: frontmatter.description ?? embedded.description,
+          path,
+          content,
+        };
+      }
+    } catch {
+      // Fall through to the embedded copy below.
+    }
+    return { id: name, name, description: embedded.description, path, content: embedded.content };
+  });
+}
+
+/**
+ * The user skill directories that shadow bundled skills: the global
+ * `~/.config/opencode/skills` and the project `.opencode/skills`.
+ */
+export function defaultUserSkillDirectories(options: {
+  homeDir?: string;
+  workspaceRoot: string;
+}): string[] {
+  const home = options.homeDir ?? homedir();
+  const dirs = [join(home, '.config', 'opencode', 'skills')];
+  if (options.workspaceRoot !== '') {
+    dirs.push(join(options.workspaceRoot, '.opencode', 'skills'));
+  }
+  return dirs;
+}
+
+/**
+ * Skill names a user directory provides: `<name>/SKILL.md` subdirectories
+ * (frontmatter name wins, else the directory name) and loose `*.md` files
+ * (frontmatter name wins, else the file basename). Missing or unreadable
+ * directories contribute nothing.
+ */
+export function discoverUserSkillNames(options: { directories: readonly string[] }): Set<string> {
+  const names = new Set<string>();
+  for (const directory of options.directories) {
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(directory, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      try {
+        if (entry.isDirectory()) {
+          const skillFile = join(directory, entry.name, 'SKILL.md');
+          if (!existsSync(skillFile)) continue;
+          const frontmatter = parseSkillFrontmatter(readFileSync(skillFile, 'utf8'));
+          names.add(frontmatter.name ?? entry.name);
+        } else if (entry.isFile() && entry.name.endsWith('.md')) {
+          const frontmatter = parseSkillFrontmatter(
+            readFileSync(join(directory, entry.name), 'utf8'),
+          );
+          names.add(frontmatter.name ?? entry.name.slice(0, -'.md'.length));
+        }
+      } catch {
+        // One unreadable entry must not hide the rest of the directory.
+      }
+    }
+  }
+  return names;
+}
+
+/** The granted skill names for one agent (empty for unknown agents). */
+export function skillsForAgent(grants: SkillGrants, agent: string): readonly string[] {
+  if (!(SKILL_GRANT_AGENTS as readonly string[]).includes(agent)) return [];
+  return grants[agent as SkillGrantAgent];
+}
+
+/**
+ * Union of granted skill names. With `enabledAgents`, only those agents'
+ * grants count (a disabled agent cannot keep a bundled skill registered);
+ * without it, every agent in the grants table counts.
+ */
+export function grantedSkillNames(
+  grants: SkillGrants,
+  enabledAgents?: readonly string[],
+): Set<string> {
+  const agents =
+    enabledAgents === undefined
+      ? SKILL_GRANT_AGENTS
+      : SKILL_GRANT_AGENTS.filter((agent) => enabledAgents.includes(agent));
+  const names = new Set<string>();
+  for (const agent of agents) {
+    for (const name of grants[agent]) names.add(name);
+  }
+  return names;
+}
+
+export interface ResolveBundledSkillsOptions {
+  readonly bundled?: readonly BundledSkill[];
+  /** Names already provided by the user/host; bundled copies lose to these. */
+  readonly existingSkillNames?: ReadonlySet<string> | readonly string[];
+  /** When given, only bundled skills in this set may register. */
+  readonly grantedSkillNames?: ReadonlySet<string> | readonly string[];
+}
+
+export interface ResolvedBundledSkills {
+  readonly register: BundledSkill[];
+  /** Bundled skills skipped because a user/host skill shadows them. */
+  readonly shadowed: string[];
+  /** Bundled skills skipped because no enabled agent is granted them. */
+  readonly ungranted: string[];
+}
+
+/**
+ * Pure registration decision: shadowed (by name, or by an existing id)
+ * first, then ungranted, then register. Idempotent by construction when
+ * the caller folds already-registered names into `existingSkillNames`.
+ */
+export function resolveBundledSkillsToRegister(options: ResolveBundledSkillsOptions = {}): ResolvedBundledSkills {
+  const bundled = options.bundled ?? loadBundledSkills();
+  const existing = new Set(options.existingSkillNames ?? []);
+  const granted =
+    options.grantedSkillNames === undefined ? undefined : new Set(options.grantedSkillNames);
+  const register: BundledSkill[] = [];
+  const shadowed: string[] = [];
+  const ungranted: string[] = [];
+  for (const skill of bundled) {
+    if (existing.has(skill.name) || existing.has(skill.id)) {
+      shadowed.push(skill.name);
+    } else if (granted !== undefined && !granted.has(skill.name)) {
+      ungranted.push(skill.name);
+    } else {
+      register.push(skill);
+    }
+  }
+  return { register, shadowed, ungranted };
+}
+
+export interface RegisterBundledSkillsResult {
+  readonly registered: string[];
+  readonly shadowed: string[];
+  readonly ungranted: string[];
+}
+
+/**
+ * Register the bundled skills that survive shadowing and grants with the
+ * host skill editor. Names the editor already lists (host-discovered user
+ * skills, or skills from an earlier transform pass) shadow bundled copies,
+ * which also makes repeat calls idempotent.
+ */
+export function registerBundledSkills(
+  editor: SkillEditorLike,
+  options: ResolveBundledSkillsOptions = {},
+): RegisterBundledSkillsResult {
+  const existing = new Set<string>(options.existingSkillNames ?? []);
+  try {
+    for (const skill of editor.list?.() ?? []) {
+      if (skill.name) existing.add(skill.name);
+      if (skill.id) existing.add(skill.id);
+    }
+  } catch {
+    // A host editor that cannot list still gets the bundled skills; the
+    // user-directory names passed in options keep shadowing intact.
+  }
+  const resolved = resolveBundledSkillsToRegister({ ...options, existingSkillNames: existing });
+  for (const skill of resolved.register) {
+    // Our plain strings satisfy the host's branded Skill.Info at runtime.
+    editor.add(skill as never);
+  }
+  return {
+    registered: resolved.register.map((skill) => skill.name),
+    shadowed: resolved.shadowed,
+    ungranted: resolved.ungranted,
+  };
+}
+
+/** Tokens one registered skill charges at cold start: its name + description. */
+export function skillDescriptionTokens(skill: Pick<BundledSkill, 'name' | 'description'>): number {
+  return countTokens(skill.name) + countTokens(skill.description);
+}
+
+/** Per-skill cold-start charge (name + description), keyed by skill name. */
+export function skillTokenBreakdown(
+  skills: readonly Pick<BundledSkill, 'name' | 'description'>[],
+): Record<string, number> {
+  const breakdown: Record<string, number> = {};
+  for (const skill of skills) breakdown[skill.name] = skillDescriptionTokens(skill);
+  return breakdown;
+}
+
+/** Total cold-start tokens the given skills' names + descriptions cost. */
+export function countSkillDescriptionTokens(
+  skills: readonly Pick<BundledSkill, 'name' | 'description'>[],
+): number {
+  return Object.values(skillTokenBreakdown(skills)).reduce((sum, n) => sum + n, 0);
+}
+
+export interface ColdstartWithSkills {
+  /** Per-skill name+description charge for the skills that would register. */
+  readonly skills: Readonly<Record<string, number>>;
+  readonly skillsTotal: number;
+  /** The base gate breakdown (its `skills` field still charges 0). */
+  readonly coldstart: ColdstartBreakdown;
+  /** Honest total: base gate + the real skill-description charge. */
+  readonly total: number;
+  readonly withinBudget: boolean;
+}
+
+/**
+ * The cold-start gate with skill descriptions charged honestly: the base
+ * counter plus name+description tokens for exactly the bundled skills that
+ * would register under the given shadowing/grants (defaults: all bundled).
+ */
+export function measureColdstartWithSkills(options: ResolveBundledSkillsOptions = {}): ColdstartWithSkills {
+  const resolved = resolveBundledSkillsToRegister(options);
+  const skills = skillTokenBreakdown(resolved.register);
+  const skillsTotal = Object.values(skills).reduce((sum, n) => sum + n, 0);
+  const coldstart = measureColdstart();
+  const total = coldstart.total + skillsTotal;
+  return { skills, skillsTotal, coldstart, total, withinBudget: total <= COLDSTART_BUDGET_TOKENS };
+}

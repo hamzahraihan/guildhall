@@ -40,12 +40,57 @@ export interface GuildhallConfig {
   };
   /** Per-agent model pins (`"provider/model"` or `"provider/model#variant"`) from the `{enabled, model}` object form under `agents.<id>`. Absent = host/default model. */
   readonly agentModels: Partial<Record<'guildmaster' | 'cartographer' | 'scout' | 'construct' | 'reviewer' | 'arbiter', string>>;
+  /** Per-agent skill grants (config `skills`): which skill names each agent may load. */
+  readonly skills: SkillGrants;
   /** Plan and run directories, relative to the workspace root unless absolute. */
   readonly paths: { readonly plansDir: string; readonly runsDir: string };
   readonly ledger: { readonly snapshotEvery: number };
   /** `auto`, `off`, or a provider name. Providers land in issues #12/#13. */
   readonly integrations: { readonly sandbox: string; readonly workspace: string };
 }
+
+/** Agents that can carry skill grants (config `skills.<agent>`). */
+export type SkillGrantAgent =
+  | 'guildmaster'
+  | 'scout'
+  | 'construct'
+  | 'reviewer'
+  | 'arbiter'
+  | 'cartographer';
+
+export const SKILL_GRANT_AGENTS: readonly SkillGrantAgent[] = [
+  'guildmaster',
+  'scout',
+  'construct',
+  'reviewer',
+  'arbiter',
+  'cartographer',
+];
+
+/** Per-agent skill grants: skill names each agent is allowed to load. */
+export interface SkillGrants {
+  readonly guildmaster: readonly string[];
+  readonly scout: readonly string[];
+  readonly construct: readonly string[];
+  readonly reviewer: readonly string[];
+  readonly arbiter: readonly string[];
+  readonly cartographer: readonly string[];
+}
+
+/**
+ * Defaults matching the agent skill table (AGENTS.md): the Guildmaster gets
+ * the bundled interview/to-graph/handoff skills, the opt-in Cartographer
+ * interview/to-graph, Construct keeps tdd/verify and the opt-in Arbiter
+ * verify; Scout and the built-in Reviewer get none.
+ */
+export const DEFAULT_SKILL_GRANTS: SkillGrants = {
+  guildmaster: ['interview', 'to-graph', 'handoff'],
+  scout: [],
+  construct: ['tdd', 'verify'],
+  reviewer: [],
+  arbiter: ['verify'],
+  cartographer: ['interview', 'to-graph'],
+};
 
 export class ConfigError extends Error {
   readonly source: string;
@@ -73,6 +118,7 @@ const TOP_LEVEL_KEYS = new Set([
   'caps',
   'doneAllowlist',
   'agents',
+  'skills',
   'paths',
   'ledger',
   'integrations',
@@ -423,6 +469,19 @@ function validateRaw(value: unknown, source: string): { raw: Raw; warnings: stri
     raw['agents'] = cleanAgents;
   }
 
+  const skills = expectSection(value, 'skills', 'skills', issues);
+  if (skills) {
+    warnUnknownKeys(skills, new Set<string>(SKILL_GRANT_AGENTS), 'skills', source, warnings);
+    const cleanSkills: Raw = {};
+    for (const key of SKILL_GRANT_AGENTS) {
+      if (skills[key] === undefined) continue;
+      // An empty array is a real grant (agent gets no skills), unlike tiers.
+      const granted = stringArray(skills[key], `skills.${key}`, issues, true);
+      if (granted !== undefined) cleanSkills[key] = granted;
+    }
+    raw['skills'] = cleanSkills;
+  }
+
   const paths = expectSection(value, 'paths', 'paths', issues);
   if (paths) {
     warnUnknownKeys(paths, new Set(['plansDir', 'runsDir']), 'paths', source, warnings);
@@ -508,6 +567,19 @@ function resolve(merged: Raw): GuildhallConfig {
     }
     return pins;
   };
+  const skillsRaw = isRecord(merged['skills']) ? merged['skills'] : {};
+  const skillGrants = (): SkillGrants => {
+    const grants = {} as Record<SkillGrantAgent, readonly string[]>;
+    for (const key of SKILL_GRANT_AGENTS) {
+      const entry = skillsRaw[key];
+      // Configured arrays replace wholesale (per-agent); absent keys keep
+      // the table defaults. Duplicate names collapse, order preserved.
+      grants[key] = Array.isArray(entry)
+        ? [...new Set(entry as string[])]
+        : [...DEFAULT_SKILL_GRANTS[key]];
+    }
+    return grants;
+  };
   const pathsRaw = isRecord(merged['paths']) ? merged['paths'] : {};
   const ledgerRaw = isRecord(merged['ledger']) ? merged['ledger'] : {};
   const integrationsRaw = isRecord(merged['integrations']) ? merged['integrations'] : {};
@@ -520,6 +592,7 @@ function resolve(merged: Raw): GuildhallConfig {
     doneAllowlist: readonly string[];
     agents: GuildhallConfig['agents'];
     agentModels: GuildhallConfig['agentModels'];
+    skills: SkillGrants;
     paths: GuildhallConfig['paths'];
     ledger: GuildhallConfig['ledger'];
     integrations: GuildhallConfig['integrations'];
@@ -537,6 +610,7 @@ function resolve(merged: Raw): GuildhallConfig {
       cartographer: agentEnabled('cartographer', false),
     },
     agentModels: agentModelPins(),
+    skills: skillGrants(),
     paths: {
       plansDir: (pathsRaw['plansDir'] as string | undefined) ?? '.guild/plans',
       runsDir: (pathsRaw['runsDir'] as string | undefined) ?? '.guild/runs',
