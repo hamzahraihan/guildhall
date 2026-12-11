@@ -213,6 +213,8 @@ export interface SidebarPalette {
   readonly warning?: SidebarColor;
   readonly error?: SidebarColor;
   readonly info?: SidebarColor;
+  /** Interactive-row hover paint (see `resolveHoverColor`); absent = no paint. */
+  readonly hover?: SidebarColor;
   /** Readable foreground on the accent chip (see `getContrastForeground`). */
   readonly onAccent?: SidebarColor;
 }
@@ -250,17 +252,45 @@ function asSidebarColor(value: unknown): SidebarColor | undefined {
   return value === null || value === undefined ? undefined : (value as SidebarColor);
 }
 
-/** Weighted 0-1 luminance of a hex/rgb()/RGBA-ish color; undefined when unparseable. */
-function colorLuminance(value: unknown): number | undefined {
+interface ParsedColor {
+  /** 0-1 float channels. */
+  readonly r: number;
+  readonly g: number;
+  readonly b: number;
+  /** 0-1 alpha; 1 when the value carries none. */
+  readonly a: number;
+}
+
+/**
+ * Parse a hex/rgb()/RGBA-ish host color into normalized 0-1 channels (alpha
+ * defaulting to 1); undefined when the value is not safely parseable. RGBA
+ * instances expose numeric r/g/b (and optional a) getters - channels are
+ * 0-1 floats or 0-255 ints, told apart by magnitude, as before.
+ */
+function parseColorComponents(value: unknown): ParsedColor | undefined {
   try {
     let r: number | undefined;
     let g: number | undefined;
     let b: number | undefined;
+    let a = 1;
     if (typeof value === 'string') {
-      const hex6 = /^#([0-9a-fA-F]{6})$/.exec(value.trim());
-      const hex3 = hex6 === null ? /^#([0-9a-fA-F]{3})$/.exec(value.trim()) : null;
-      const rgb = /^rgba?\(\s*(\d+)\s*[, ]\s*(\d+)\s*[, ]\s*(\d+)/.exec(value.trim());
-      if (hex6 !== null) {
+      const trimmed = value.trim();
+      const hex8 = /^#([0-9a-fA-F]{8})$/.exec(trimmed);
+      const hex6 = hex8 === null ? /^#([0-9a-fA-F]{6})$/.exec(trimmed) : null;
+      const hex3 =
+        hex8 === null && hex6 === null ? /^#([0-9a-fA-F]{3})$/.exec(trimmed) : null;
+      const rgb =
+        hex8 === null && hex6 === null && hex3 === null
+          ? /^rgba?\(\s*(\d+)\s*[, ]\s*(\d+)\s*[, ]\s*(\d+)(?:\s*[,/]\s*([\d.]+)\s*)?\)?$/.exec(
+              trimmed,
+            )
+          : null;
+      if (hex8 !== null) {
+        r = Number.parseInt(hex8[1]!.slice(0, 2), 16);
+        g = Number.parseInt(hex8[1]!.slice(2, 4), 16);
+        b = Number.parseInt(hex8[1]!.slice(4, 6), 16);
+        a = Number.parseInt(hex8[1]!.slice(6, 8), 16) / 255;
+      } else if (hex6 !== null) {
         r = Number.parseInt(hex6[1]!.slice(0, 2), 16);
         g = Number.parseInt(hex6[1]!.slice(2, 4), 16);
         b = Number.parseInt(hex6[1]!.slice(4, 6), 16);
@@ -272,22 +302,71 @@ function colorLuminance(value: unknown): number | undefined {
         r = Number(rgb[1]);
         g = Number(rgb[2]);
         b = Number(rgb[3]);
+        if (rgb[4] !== undefined) {
+          const alpha = Number(rgb[4]);
+          a = alpha > 1 ? alpha / 255 : alpha;
+        }
       }
     } else if (Array.isArray(value) && value.length >= 3) {
-      if (value.slice(0, 3).every((cell) => typeof cell === 'number')) {
+      if (value.slice(0, 4).every((cell) => typeof cell === 'number')) {
         [r, g, b] = value as [number, number, number];
+        const alphaCell = value[3];
+        if (typeof alphaCell === 'number') a = alphaCell > 1 ? alphaCell / 255 : alphaCell;
       }
     } else if (isRecord(value)) {
-      // RGBA instances expose numeric r/g/b getters (0-1 floats or 0-255 ints).
       if (typeof value['r'] === 'number' && typeof value['g'] === 'number' && typeof value['b'] === 'number') {
         r = value['r'];
         g = value['g'];
         b = value['b'];
+        const alphaCell = value['a'];
+        if (typeof alphaCell === 'number') a = alphaCell > 1 ? alphaCell / 255 : alphaCell;
       }
     }
     if (r === undefined || g === undefined || b === undefined) return undefined;
     const scale = Math.max(r, g, b) > 1 ? 255 : 1;
-    return (0.299 * r + 0.587 * g + 0.114 * b) / scale;
+    const clamp01 = (channel: number): number => Math.min(1, Math.max(0, channel / scale));
+    return { r: clamp01(r), g: clamp01(g), b: clamp01(b), a: Math.min(1, Math.max(0, a)) };
+  } catch {
+    return undefined;
+  }
+}
+
+/** Weighted 0-1 luminance of a hex/rgb()/RGBA-ish color; undefined when unparseable. */
+function colorLuminance(value: unknown): number | undefined {
+  const parsed = parseColorComponents(value);
+  return parsed === undefined ? undefined : 0.299 * parsed.r + 0.587 * parsed.g + 0.114 * parsed.b;
+}
+
+function channelToHex(channel: number): string {
+  const scaled = Math.min(255, Math.max(0, Math.round(channel * 255)));
+  return scaled.toString(16).padStart(2, '0');
+}
+
+/**
+ * Interactive-row hover background, mirroring slim's
+ * `resolveHoverBackground`: the theme's own `hover` color when it is usable
+ * (parseable with alpha > 0), else the background/text blend
+ * (`bg * 0.82 + text * 0.18`, alpha 1, rendered as hex). Unlike slim's
+ * `#111111`/`#ffffff` defaults, a blend whose inputs are not both parseable
+ * degrades to undefined - no paint - rather than a guessed color. The
+ * `hover` value itself passes through unfiltered when usable. Never throws.
+ */
+function resolveHoverColor(
+  rawHover: unknown,
+  background: SidebarColor | undefined,
+  text: SidebarColor | undefined,
+): SidebarColor | undefined {
+  try {
+    if (rawHover !== null && rawHover !== undefined) {
+      const parsedHover = parseColorComponents(rawHover);
+      if (parsedHover !== undefined && parsedHover.a > 0) return asSidebarColor(rawHover);
+    }
+    const bg = background !== undefined ? parseColorComponents(background) : undefined;
+    const fg = text !== undefined ? parseColorComponents(text) : undefined;
+    if (bg === undefined || fg === undefined) return undefined;
+    const blend = (bgChannel: number, fgChannel: number): string =>
+      channelToHex(bgChannel * 0.82 + fgChannel * 0.18);
+    return `#${blend(bg.r, fg.r)}${blend(bg.g, fg.g)}${blend(bg.b, fg.b)}`;
   } catch {
     return undefined;
   }
@@ -357,6 +436,7 @@ export function resolveSidebarPalette(rawTheme: unknown): SidebarPalette {
   const info = asSidebarColor(dig(rawTheme, 'text.feedback.info.base'));
   const onAccent =
     accent !== undefined ? getContrastForeground(accent, text, background) : undefined;
+  const hover = resolveHoverColor(dig(rawTheme, 'hover'), background, text);
   const palette: SidebarPalette = {
     ...(accent !== undefined ? { accent } : {}),
     ...(background !== undefined ? { background } : {}),
@@ -366,6 +446,7 @@ export function resolveSidebarPalette(rawTheme: unknown): SidebarPalette {
     ...(warning !== undefined ? { warning } : {}),
     ...(error !== undefined ? { error } : {}),
     ...(info !== undefined ? { info } : {}),
+    ...(hover !== undefined ? { hover } : {}),
     ...(onAccent !== undefined ? { onAccent } : {}),
   };
   return palette;
@@ -581,6 +662,11 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
     collectAgentSessions(ctx),
   );
   const [expandedAgent, setExpandedAgent] = createSignal<string | undefined>(undefined);
+  // Hover paint key for interactive rows (`agent:<id>` / `session:<id>`),
+  // slim's decorated-row hover in signal form: mouse-over sets the row's
+  // key, mouse-out clears it only while it still names that row. The
+  // header row is deliberately excluded (slim's `paintHover: false`).
+  const [hovered, setHovered] = createSignal<string | undefined>(undefined);
   // Latest session the slot rendered for; the poll scopes sessions to its family.
   let currentSessionID: string | undefined;
   const refreshSessions = (): void => {
@@ -633,6 +719,21 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
   const isPrimaryActivation = (event: unknown): boolean => {
     const button = isRecord(event) ? event['button'] : undefined;
     return button === undefined || button === 0;
+  };
+
+  // Hover paint for an interactive row, read at render/accessor time:
+  // the palette hover color while this row's key is hovered, else no prop.
+  const hoverPaint = (
+    active: boolean,
+  ): { backgroundColor: SidebarColor } | Record<string, never> => {
+    const hover = palette().hover;
+    return active && hover !== undefined ? { backgroundColor: hover } : {};
+  };
+  const enterHover = (key: string): void => {
+    setHovered(key);
+  };
+  const leaveHover = (key: string): void => {
+    if (hovered() === key) setHovered(undefined);
   };
 
   // Slim's preset-row pattern: the muted label keeps a fixed width and never
@@ -765,29 +866,41 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
       agentSessions().runningIDs.has(props.session.id)
         ? palette().success
         : palette().textMuted;
+    const hoverKey = `session:${props.session.id}`;
+    const isHovered = (): boolean => hovered() === hoverKey;
+    // The row box is created by an accessor so a hover change recreates it
+    // with (or without) the paint prop - a plain prop expression would be
+    // evaluated once under the plain jsx runtime.
     return (
-      <box
-        width="100%"
-        flexDirection="row"
-        paddingLeft={2}
-        onMouseUp={(event: unknown) => {
-          if (!isPrimaryActivation(event)) return;
-          openSession(ctx, props.session.id);
-        }}
-      >
-        <text {...fgColor(sessionDot())} width={2} flexShrink={0} wrapMode="none">
-          {'● '}
-        </text>
-        <text {...fgProp('default')} wrapMode="none" truncate={true} flexShrink={1}>
-          {props.session.title?.trim() ? props.session.title : props.session.id}
-        </text>
-        {() =>
-          sessionAge().length > 0 ? (
-            <text {...fgProp('muted')} marginLeft={1} flexShrink={0} wrapMode="none">
-              {sessionAge()}
+      <box flexDirection="column">
+        {() => (
+          <box
+            width="100%"
+            flexDirection="row"
+            paddingLeft={2}
+            {...hoverPaint(isHovered())}
+            onMouseOver={() => enterHover(hoverKey)}
+            onMouseOut={() => leaveHover(hoverKey)}
+            onMouseUp={(event: unknown) => {
+              if (!isPrimaryActivation(event)) return;
+              openSession(ctx, props.session.id);
+            }}
+          >
+            <text {...fgColor(sessionDot())} width={2} flexShrink={0} wrapMode="none">
+              {'● '}
             </text>
-          ) : null
-        }
+            <text {...fgProp('default')} wrapMode="none" truncate={true} flexShrink={1}>
+              {props.session.title?.trim() ? props.session.title : props.session.id}
+            </text>
+            {() =>
+              sessionAge().length > 0 ? (
+                <text {...fgProp('muted')} marginLeft={1} flexShrink={0} wrapMode="none">
+                  {sessionAge()}
+                </text>
+              ) : null
+            }
+          </box>
+        )}
       </box>
     );
   };
@@ -811,12 +924,18 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
     };
     const modelLabel = (): string | undefined =>
       agentSessions().available ? latestAgentModelLabel(group()) : undefined;
+    const hoverKey = `agent:${props.agentId}`;
+    const isHovered = (): boolean => hovered() === hoverKey;
     return (
       <box flexDirection="column">
+        {() => (
         <box
           width="100%"
           flexDirection="row"
           justifyContent="space-between"
+          {...hoverPaint(isHovered())}
+          onMouseOver={() => enterHover(hoverKey)}
+          onMouseOut={() => leaveHover(hoverKey)}
           onMouseUp={(event: unknown) => {
             if (!isPrimaryActivation(event)) return;
             if (agentSessions().available) {
@@ -854,6 +973,7 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
             ) : null
           }
         </box>
+        )}
         {() =>
           isOpen() ? (
           <box flexDirection="column">
