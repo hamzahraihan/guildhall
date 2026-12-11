@@ -25,6 +25,7 @@ import {
   openStore,
   resolveRunDeps,
   stopRun,
+  type GuildToast,
   type GuildToolDeps,
 } from './tools.ts';
 import { QuestSessions, installQuestCommand, installQuestHook } from './quest.ts';
@@ -116,6 +117,32 @@ export interface GuildhallOptions {
   agentPollMs?: number;
   /** Home directory for user-skill discovery (~/.config/opencode/skills). Defaults to os.homedir(). */
   homeDir?: string;
+  /**
+   * Lifecycle toasts (run finished/failed/stopped, timed-out node, review
+   * pending). Defaults on; `false` shows nothing. Toasts are guarded: a
+   * host without a toast surface, or a failing one, stays silent and never
+   * blocks ledger writes.
+   */
+  notifications?: boolean;
+}
+
+/**
+ * Find a host toast surface on the plugin context, if the host offers one.
+ * The verified TUI shape is `ui.toast.show` (see docs/m0-contract.md); a
+ * flattened `toast.show` / `tui.toast.show` is probed defensively too.
+ * Returns undefined on hosts with no such surface — callers stay silent.
+ */
+function hostToastSurface(context: unknown): { show(toast: GuildToast): unknown } | undefined {
+  const pick = (value: unknown): { show(toast: GuildToast): unknown } | undefined => {
+    if (!value || typeof value !== 'object') return undefined;
+    const show = (value as { show?: unknown }).show;
+    return typeof show === 'function' ? (value as { show(toast: GuildToast): unknown }) : undefined;
+  };
+  if (!context || typeof context !== 'object') return undefined;
+  const root = context as Record<string, unknown>;
+  const ui = root['ui'] as Record<string, unknown> | undefined;
+  const tui = root['tui'] as Record<string, unknown> | undefined;
+  return pick(ui?.['toast']) ?? pick(root['toast']) ?? pick(tui?.['toast']);
 }
 
 export default Plugin.define({
@@ -185,6 +212,10 @@ export default Plugin.define({
     const agentboxSandbox =
       agentbox?.confinesFs ? createAgentboxSandbox({ detection: agentbox }) : undefined;
     const sandboxedFlag = options.sandboxed ?? (agentboxSandbox?.confinesFs ?? false);
+    // Lifecycle toasts (default on): probe the host once for a toast
+    // surface. Absent surface = silent no-op; the tools' guarded caller
+    // also swallows any throw/rejection from `show`.
+    const toastSurface = hostToastSurface(context);
     let toolsStateRef: ReturnType<typeof createToolsState> | undefined;
     const toolDeps: GuildToolDeps = {
       workspaceRoot,
@@ -220,6 +251,14 @@ export default Plugin.define({
         : {}),
       snapshotEvery: config.ledger.snapshotEvery,
       guildhallConfig: config,
+      notifications: options.notifications ?? true,
+      ...(toastSurface
+        ? {
+            notify: async (toast: GuildToast) => {
+              await toastSurface.show(toast);
+            },
+          }
+        : {}),
       plansDir,
       runsDir,
       serialize,
