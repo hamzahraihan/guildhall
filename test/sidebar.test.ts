@@ -369,7 +369,8 @@ describe('resolveSidebarPalette', () => {
     const palette = resolveSidebarPalette(theme);
     expect(palette.accent).toBe('#7c5cff');
     expect(palette.background).toBe('#101014');
-    expect(palette.border).toBe('#2a2a35');
+    // The panel renders borderless, so no border role is derived at all.
+    expect(palette).not.toHaveProperty('border');
     expect(palette.text).toBe('#e8e8f0');
     expect(palette.textMuted).toBe('#8a8a99');
     expect(palette.success).toBe('#3fb96f');
@@ -389,7 +390,7 @@ describe('resolveSidebarPalette', () => {
       warning: '#aa8800',
     });
     expect(palette.background).toBe('#000000');
-    expect(palette.border).toBe('#1c1c24');
+    expect(palette).not.toHaveProperty('border');
     expect(palette.text).toBe('#cfcfda');
     expect(palette.textMuted).toBe('#6a6a79');
     expect(palette.success).toBe('#00aa00');
