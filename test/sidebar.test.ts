@@ -399,9 +399,10 @@ describe('collectSidebarData', () => {
     const data = collectSidebarData({ workspaceRoot: root, homeDir: join(root, 'home') });
     expect(data.run).toEqual({ kind: 'none' });
     expect(data.config.kind).toBe('ready');
-    // Agent enabled state: main four default on, arbiter off.
+    // Agent enabled state: main four default on, arbiter/cartographer off.
     expect(data.agents).toEqual({
       guildmaster: true,
+      cartographer: false,
       scout: true,
       construct: true,
       reviewer: true,
@@ -414,11 +415,12 @@ describe('collectSidebarData', () => {
     mkdirSync(join(root, '.opencode'), { recursive: true });
     writeFileSync(
       join(root, '.opencode', 'guildhall.jsonc'),
-      JSON.stringify({ agents: { construct: false, arbiter: true } }),
+      JSON.stringify({ agents: { construct: false, arbiter: true, cartographer: true } }),
     );
     const data = collectSidebarData({ workspaceRoot: root, homeDir: join(root, 'home') });
     expect(data.agents.construct).toBe(false);
     expect(data.agents.arbiter).toBe(true);
+    expect(data.agents.cartographer).toBe(true);
     expect(data.agents.scout).toBe(true);
   });
 
@@ -698,9 +700,9 @@ describe('setupSidebar', () => {
       expect(frame).toContain('▸2');
       expect(frame).toContain('muse-x');
 
-      // The construct row is frame line 6 (padding, header, gap, Run,
+      // The construct row is frame line 7 (padding, header, gap, Run,
       // guildmaster, scout, construct). A right click must not expand.
-      await setup.mockMouse.click(2, 6, 2);
+      await setup.mockMouse.click(2, 7, 2);
       await setup.flush();
       await setup.renderOnce();
       frame = setup.captureCharFrame();
@@ -710,7 +712,7 @@ describe('setupSidebar', () => {
 
       // Primary click expands in place (handler from the FIRST mount,
       // reading post-poll state) and lists both sessions.
-      await setup.mockMouse.click(2, 6);
+      await setup.mockMouse.click(2, 7);
       await setup.flush();
       await setup.renderOnce();
       await setup.flush();
@@ -719,12 +721,12 @@ describe('setupSidebar', () => {
       expect(frame).toContain('build the thing');
       expect(frame).toContain('older build');
 
-      // Session rows (line 8: the State toggle row took line 7): right
+      // Session rows (line 9: the State toggle row took line 8): right
       // click ignored, primary click navigates.
-      await setup.mockMouse.click(2, 8, 2);
+      await setup.mockMouse.click(2, 9, 2);
       await setup.flush();
       expect(navigated).toEqual([]);
-      await setup.mockMouse.click(2, 8);
+      await setup.mockMouse.click(2, 9);
       await setup.flush();
       expect(navigated).toEqual([{ type: 'session', sessionID: 'ses_a' }]);
 
@@ -814,30 +816,30 @@ describe('setupSidebar', () => {
       await settle();
       expect(paintedLines()).toEqual([]);
 
-      // Hover the construct row (frame line 6): only it paints.
-      await setup.mockMouse.moveTo(2, 6);
+      // Hover the construct row (frame line 7): only it paints.
+      await setup.mockMouse.moveTo(2, 7);
       await settle();
-      expect(paintedLines()).toEqual([6]);
+      expect(paintedLines()).toEqual([7]);
 
       // Expand construct (mouse already on the row), then hover its
-      // session row (line 8; the State toggle row is line 7): session
+      // session row (line 9; the State toggle row is line 8): session
       // paints, the agent row does not.
-      await setup.mockMouse.click(2, 6);
+      await setup.mockMouse.click(2, 7);
       await settle();
       expect(setup.captureCharFrame()).toContain('build the thing');
-      await setup.mockMouse.moveTo(2, 8);
+      await setup.mockMouse.moveTo(2, 9);
       await settle();
-      expect(paintedLines()).toEqual([8]);
-      await setup.mockMouse.moveTo(2, 6);
+      expect(paintedLines()).toEqual([9]);
+      await setup.mockMouse.moveTo(2, 7);
       await settle();
-      expect(paintedLines()).toEqual([6]);
+      expect(paintedLines()).toEqual([7]);
 
       // Move to another agent row: paint follows, previous row clears.
       await setup.mockMouse.moveTo(2, 4);
       await settle();
       expect(paintedLines()).toEqual([4]);
 
-      // Mouse-out to a non-interactive config row (Caps, line 12) clears.
+      // Mouse-out to a non-interactive config row (Tiers, line 12) clears.
       await setup.mockMouse.moveTo(2, 12);
       await settle();
       expect(paintedLines()).toEqual([]);
@@ -925,48 +927,118 @@ describe('setupSidebar', () => {
       };
 
       await settle();
-      // Expand construct (line 6); its State row is line 7, above sessions.
-      await setup.mockMouse.moveTo(2, 6);
+      // Expand construct (line 7); its State row is line 8, above sessions.
+      await setup.mockMouse.moveTo(2, 7);
       await settle();
-      await setup.mockMouse.click(2, 6);
+      await setup.mockMouse.click(2, 7);
       await settle();
       expect(setup.captureCharFrame()).toContain('build the thing');
       expect(stateLine()).toContain('on');
       expect(existsSync(configPath)).toBe(false);
 
       // Right-click on State: no write.
-      await setup.mockMouse.click(2, 7, 2);
+      await setup.mockMouse.click(2, 8, 2);
       await settle();
       expect(existsSync(configPath)).toBe(false);
 
       // Primary click: writes agents.construct=false, row shows off.
-      await setup.mockMouse.click(2, 7);
+      await setup.mockMouse.click(2, 8);
       await waitForAgents({ construct: false });
       expect(stateLine()).toContain('off');
       // The agent row itself stays listed while disabled.
       expect(setup.captureCharFrame()).toContain('construct');
 
       // Click again: flips back to true in the file, row shows on.
-      await setup.mockMouse.click(2, 7);
+      await setup.mockMouse.click(2, 8);
       await waitForAgents({ construct: true });
       expect(stateLine()).toContain('on');
 
       // Disable once more, collapse and re-expand: the disabled agent is
       // still expandable and its State row re-enables it.
-      await setup.mockMouse.click(2, 7);
+      await setup.mockMouse.click(2, 8);
       await waitForAgents({ construct: false });
-      await setup.mockMouse.moveTo(2, 6);
-      await settle();
-      await setup.mockMouse.click(2, 6);
-      await settle();
-      expect(stateLine()).toBe('');
-      await setup.mockMouse.click(2, 6);
-      await settle();
-      expect(stateLine()).toContain('off');
       await setup.mockMouse.moveTo(2, 7);
       await settle();
       await setup.mockMouse.click(2, 7);
+      await settle();
+      expect(stateLine()).toBe('');
+      await setup.mockMouse.click(2, 7);
+      await settle();
+      expect(stateLine()).toContain('off');
+      await setup.mockMouse.moveTo(2, 8);
+      await settle();
+      await setup.mockMouse.click(2, 8);
       await waitForAgents({ construct: true });
+      expect(stateLine()).toContain('on');
+    } finally {
+      if (setup !== undefined) await setup.dispose().catch(() => undefined);
+      cleanup?.();
+    }
+  }, 30_000);
+
+  // Cartographer (opt-in, default off): still listed muted in AGENTS,
+  // expandable, State row starts `off` and clicking it enables the agent
+  // in the project config.
+  it('lists cartographer disabled by default and enables it from its State row', async () => {
+    const root = tempWorkspace();
+    const configPath = projectConfigPath(root);
+    const { ctx, claim } = makeSessionCtx({
+      sessions: [{ id: 'ses_root', agent: 'guildmaster', title: 'root' }],
+      family: ['ses_root'],
+    });
+    (ctx as unknown as { location: unknown }).location = { directory: root };
+    let cleanup: (() => void) | undefined;
+    let setup: Awaited<ReturnType<typeof testRender>> | undefined;
+    try {
+      cleanup = setupSidebar(ctx);
+      try {
+        setup = await testRender(
+          () => claim()!.render({ sessionID: 'ses_root' }) as JSX.Element,
+          { width: 40, height: 40 },
+        );
+      } catch (error) {
+        if (/ffi|native|zig|dlopen|shared library/i.test(String(error))) {
+          console.warn('cartographer test skipped: native renderer unavailable', error);
+          return;
+        }
+        throw error;
+      }
+      const settle = async (): Promise<void> => {
+        await setup!.flush();
+        await setup!.renderOnce();
+        await setup!.flush();
+      };
+      const stateLine = (): string =>
+        setup!
+          .captureCharFrame()
+          .split('\n')
+          .find((line) => line.includes('State')) ?? '';
+      await settle();
+      // Cartographer row is frame line 5 (right after guildmaster).
+      expect(setup.captureCharFrame()).toContain('cartographer');
+      await setup.mockMouse.moveTo(2, 5);
+      await settle();
+      await setup.mockMouse.click(2, 5);
+      await settle();
+      // Disabled by default: expandable, State row reads off (line 6).
+      expect(stateLine()).toContain('off');
+      expect(existsSync(configPath)).toBe(false);
+
+      await setup.mockMouse.moveTo(2, 6);
+      await settle();
+      await setup.mockMouse.click(2, 6);
+      await setup.waitFor(
+        () => {
+          try {
+            const parsed: unknown = JSON.parse(readFileSync(configPath, 'utf8'));
+            return (parsed as { agents?: { cartographer?: unknown } }).agents?.cartographer === true;
+          } catch {
+            return false;
+          }
+        },
+        { maxPasses: 50 },
+      );
+      await settle();
       expect(stateLine()).toContain('on');
     } finally {
       if (setup !== undefined) await setup.dispose().catch(() => undefined);
@@ -1017,15 +1089,15 @@ describe('setupSidebar', () => {
         await setup!.flush();
       };
       await settle();
-      await setup.mockMouse.moveTo(2, 6);
-      await settle();
-      await setup.mockMouse.click(2, 6);
-      await settle();
-      expect(setup.captureCharFrame()).toContain('State');
-
       await setup.mockMouse.moveTo(2, 7);
       await settle();
       await setup.mockMouse.click(2, 7);
+      await settle();
+      expect(setup.captureCharFrame()).toContain('State');
+
+      await setup.mockMouse.moveTo(2, 8);
+      await settle();
+      await setup.mockMouse.click(2, 8);
       await setup.waitFor(() => toasts.length > 0, { maxPasses: 50 });
       await settle();
       expect(toasts).toHaveLength(1);

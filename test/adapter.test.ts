@@ -160,6 +160,45 @@ describe('adapter tools', () => {
     ]);
   });
 
+  it('registers cartographer (primary) only when agents.cartographer is enabled', async () => {
+    const { root } = fixture();
+    writeFileSync(
+      join(root, '.opencode', 'guildhall.jsonc'),
+      '{ "integrations": { "sandbox": "off" }, "agents": { "cartographer": true } }',
+      'utf8',
+    );
+    const updated: string[] = [];
+    const context = {
+      app: { version: '2.4.3' },
+      options: { runId: 'agents-cartographer' },
+      location: { directory: root },
+      agent: {
+        transform: (callback: (editor: { update(id: string, fn: (agent: Record<string, unknown>) => void): void }) => void) => {
+          callback({
+            update: (id, fn) => {
+              const agent: Record<string, unknown> = {};
+              fn(agent);
+              updated.push(`${id}:${agent.mode as string}`);
+            },
+          });
+          return { dispose() {} };
+        },
+      },
+      command: { transform: () => ({ dispose() {} }) },
+      session: { hook: () => ({ dispose() {} }) },
+      tool: { transform: () => ({ dispose() {} }), hook: () => ({ dispose() {} }) },
+      shell: { hook: () => ({ dispose() {} }) },
+    };
+    await plugin.setup(context as never);
+    expect(updated.sort()).toEqual([
+      'cartographer:primary',
+      'construct:subagent',
+      'guildmaster:primary',
+      'reviewer:subagent',
+      'scout:subagent',
+    ]);
+  });
+
   it('applies agent toggle changes live via config poll and agent reload', async () => {
     const { root } = fixture();
     const updates: string[] = [];

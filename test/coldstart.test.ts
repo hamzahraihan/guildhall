@@ -5,10 +5,12 @@ describe('cold-start token budget', () => {
   const breakdown = measureColdstart();
 
   it('counts all registered agents and both tools', () => {
-    // Includes the opt-in Arbiter: the counter charges every registered
-    // agent conservatively, whether or not this config enables it.
+    // Includes the opt-in Arbiter and Cartographer: the counter charges
+    // every registered agent conservatively, whether or not this config
+    // enables it.
     expect(Object.keys(breakdown.agents).sort()).toEqual([
       'arbiter',
+      'cartographer',
       'construct',
       'guildmaster',
       'reviewer',
