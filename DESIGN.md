@@ -28,8 +28,8 @@ spacing:
   panel-y: "1 cell"
   panel-right: "1 cell"
   panel-left: "0"
-  section-gap: "2 cells"
-  row-gap: "1 cell"
+  section-gap: "0 (tight; no blank lines between sections)"
+  row-gap: "1 cell (header to first row only)"
   tight-row-gap: "0"
   label-width: "6 cells"
   session-indent: "2 cells"
@@ -103,15 +103,15 @@ Guildhall sets no typeface, size, or weight of its own; the host terminal suppli
 
 - **State** leads the Run row, in the run's semantic stamp color, and never truncates.
 - **Label** is fixed-width `6 cells` (wider only for `Degraded`), always in faded ink, always fully visible.
-- **Value** is ledger ink with wrapping disabled: it truncates at the panel edge rather than wrapping or pushing its label.
+- **Value** is ledger ink: config values wrap at word boundaries rather than ellipsizing mid-phrase or pushing their label; only the run row's tail truncates.
 
 **The Host Type Rule.** Guildhall defines no font tokens beyond inheritance from the host terminal. Hierarchy comes from role, color, and position — never from size, weight, or family changes.
 
 ## 4. Layout
 
-The panel is a single column: header, then the Run account, then agents, then configuration. Section gaps are `2 cells`; rows inside a section are tight (`0`) unless the row opens a section (`1 cell` under the header). Session rows indent `2 cells` beneath their agent.
+The panel is a single column: header, then the Run account, then agents, then configuration. Sections sit tight with no blank lines between them (`0`); the only gap is `1 cell` between the header and the first row. Session rows indent `2 cells` beneath their agent.
 
-Values ellipsize at the end of the panel; labels and state words do not. A long run id shortens before the state word ever does, and model identifiers are shortened at the source rather than clipped mid-word by layout.
+Config values never ellipsize mid-phrase: they are shortened at the source (unconfigured tiers hidden, shared states sharing one suffix) and wrap at word boundaries when longer configured values still overflow. Labels and state words never truncate; only the run row's tail after the state word may shorten. Model identifiers are shortened at the source rather than clipped mid-word by layout.
 
 **The Never-Ellipsize-the-Label Rule.** Labels and state words are structural and always fully visible; only the value that follows them may truncate.
 
@@ -119,7 +119,7 @@ Values ellipsize at the end of the panel; labels and state words do not. A long 
 
 ## 5. Elevation & Depth
 
-The page is flat. There is no border, no shadow, and no layered surface; separation comes from spacing (section gaps of `2 cells`), faded-ink labels, and the single accent seal in the header.
+The page is flat. There is no border, no shadow, and no layered surface; separation comes from spacing (tight rows, one gap under the header), faded-ink labels, and the single accent seal in the header.
 
 **The Flat Page Rule.** Depth is expressed by spacing and ink weight only. No borders, shadows, or raised surfaces are added to the panel at any level.
 
@@ -135,7 +135,7 @@ Corners are square (`rounded.panel: 0`) and the panel has no outline. The regist
 - **Panel Header**: chevron (`▼` open / `▶` closed, `2 cells` wide), the Guildhall seal chip (accent ground, computed contrast ink), and the version at right in faded ink. The whole row toggles collapse.
 - **Label-Value Row**: the workhorse. Faded-ink label fixed at `6 cells`, gap of `1 cell`, then a truncating value. Run, Tiers, Caps, Env, Agents, Cue, Degraded, and Result all use it.
 - **Run State Row**: state word first in its stamp color (`active` approval, `stopped` fault, `finished` faded), then run id and counts (`D/T done · W working`) in ink and faded ink. The state segment is `flexShrink 0`; only the tail truncates.
-- **Agent Row**: compact single row — status dot (approval while running, faded otherwise), name, and `▸n` session count. Clicking toggles its session list; at most one agent is open.
+- **Agent Row**: compact single row — small status dot (approval while running, info `✦` with session history, faded `•` idle), name and `▸n`/`▾n` session count at left, the newest session's short model name right-aligned when the host reports one. Clicking toggles its session list; at most one agent is open.
 - **Session Row**: indented `2 cells`, status dot, truncating title, faded relative age. Clicking opens that session's view (`ui.router.navigate`, tab-focus fallback).
 
 **The State-First Rule.** In the Run row the state word leads and never truncates; identifiers and counts yield width before state ever does.
