@@ -8,12 +8,56 @@ import { detectQuestCue } from '../core/cue.ts';
 import { questPrompt } from '../core/quest.ts';
 import type { Injector } from './inject.ts';
 
+/**
+ * Hard bound for the quest-session set: sessions are few in a host process,
+ * so 32 concurrent marks is generous. `mark` evicts the oldest mark past
+ * the cap, so the set is finite even when no eviction point ever fires
+ * (a cued session that never seeds a run and is never deleted).
+ */
+export const MAX_QUEST_SESSIONS = 32;
+
 /** Sessions that started a quest in this host process. */
 export class QuestSessions {
   readonly #quest = new Set<string>();
+  readonly #maxSessions: number;
 
+  constructor(maxSessions: number = MAX_QUEST_SESSIONS) {
+    this.#maxSessions = maxSessions > 0 ? Math.floor(maxSessions) : MAX_QUEST_SESSIONS;
+  }
+
+  /**
+   * Mark a session (the prompt/command hooks call this on every cue, so a
+   * released session that cues again re-marks here). Re-marking refreshes
+   * the session's position: the cap evicts the least recently marked.
+   *
+   * Cap-pressure note: evicting a mark whose run has not seeded yet loses
+   * quest seeding for that session's first graph call — the one bounded
+   * degradation, accepted so the set stays finite. Once a run has seeded,
+   * the ledger's own `quest` flag carries the done-command refusal (see
+   * the consumer audit in plugin.ts), so later eviction changes nothing.
+   */
   mark(sessionID: string): void {
+    this.#quest.delete(sessionID);
     this.#quest.add(sessionID);
+    while (this.#quest.size > this.#maxSessions) {
+      const oldest = this.#quest.keys().next().value;
+      if (oldest === undefined) break;
+      this.#quest.delete(oldest);
+    }
+  }
+
+  /** Drop one session's mark. Callers must use only the provably safe eviction points wired in plugin.ts. */
+  release(sessionID: string): void {
+    this.#quest.delete(sessionID);
+  }
+
+  /** Drop every mark (host/process teardown paths have no per-session signal). */
+  clear(): void {
+    this.#quest.clear();
+  }
+
+  get size(): number {
+    return this.#quest.size;
   }
 
   isQuest(sessionID: string | undefined): boolean {

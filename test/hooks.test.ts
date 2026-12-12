@@ -9,10 +9,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import plugin from '../src/adapter/plugin.ts';
+import plugin, { MAX_COMPACTED_SESSIONS, markCompactedSession } from '../src/adapter/plugin.ts';
 import { createInjector, type PromptFn } from '../src/adapter/inject.ts';
 import { InjectionGate } from '../src/core/gate.ts';
 import { TOOL_OUTPUT_LIMIT_BYTES, truncateOversizedOutput } from '../src/core/notes.ts';
+import { LedgerStore } from '../src/core/ledger/store.ts';
 import type { GuildTool } from '../src/adapter/tools.ts';
 
 const byteLength = (text: string) => new TextEncoder().encode(text).length;
@@ -131,9 +132,23 @@ async function setupHost() {
   const added = new Map<string, GuildTool>();
   const commands = new Map<string, { name: string; execute: (invocation: never) => Promise<void> }>();
   const prompts: Array<{ sessionID: string; text: string; delivery: string }> = [];
+  // Pushable event stream: the plugin's session.deleted subscription
+  // consumes it live, so tests push events after setup. An idle stream
+  // simply stays pending (no timers/handles held).
+  const eventQueue: unknown[] = [];
+  let wakeEvent: (() => void) | undefined;
   async function* eventStream(): AsyncGenerator<unknown> {
-    yield* [];
+    for (;;) {
+      while (eventQueue.length > 0) yield eventQueue.shift();
+      await new Promise<void>((resolve) => {
+        wakeEvent = resolve;
+      });
+    }
   }
+  const pushEvent = (event: unknown) => {
+    eventQueue.push(event);
+    wakeEvent?.();
+  };
   const context = {
     app: { version: '2.4.3' },
     options: {},
@@ -181,6 +196,7 @@ async function setupHost() {
   await plugin.setup(context as never);
 
   const graph = added.get('guild_graph')!;
+  const report = added.get('guild_report')!;
   const before = toolHooks.get('execute.before')!;
   const after = toolHooks.get('execute.after')!;
   const runDir = join(root, '.guild', 'runs', 'current');
@@ -210,8 +226,26 @@ async function setupHost() {
     } as never);
   };
 
-  return { root, graph, before, after, commands, prompts, runDir, runSessionHooks, dispatchWorker };
+  return { root, graph, report, before, after, commands, prompts, runDir, runSessionHooks, dispatchWorker, pushEvent };
 }
+
+describe('compacted-session bound', () => {
+  it('evicts the oldest mark past the cap, and re-marking refreshes position', () => {
+    const compacted = new Set<string>();
+    for (let i = 0; i < MAX_COMPACTED_SESSIONS + 1; i += 1) markCompactedSession(compacted, `ses_${i}`);
+    expect(compacted.size).toBe(MAX_COMPACTED_SESSIONS);
+    expect(compacted.has('ses_0')).toBe(false);
+    expect(compacted.has(`ses_${MAX_COMPACTED_SESSIONS}`)).toBe(true);
+
+    // Refresh order on a full set: re-marking the oldest makes it newest,
+    // so the next overflow evicts the second-oldest instead.
+    const full = new Set<string>(Array.from({ length: MAX_COMPACTED_SESSIONS }, (_, i) => `s${i}`));
+    markCompactedSession(full, 's0');
+    markCompactedSession(full, 'newest');
+    expect(full.has('s0')).toBe(true);
+    expect(full.has('s1')).toBe(false);
+  });
+});
 
 describe('launch hooks through the plugin (issue #11)', () => {
   it('prompts command templates through the gate into the host session', { timeout: 30_000 }, async () => {
@@ -330,5 +364,93 @@ describe('launch hooks through the plugin (issue #11)', () => {
     const again = promptEvent('and now?');
     await host.runSessionHooks('prompt', again);
     expect(again.prompt.text).toBe('and now?');
+  });
+
+  it('under cap pressure drops only the oldest compaction pointer', { timeout: 30_000 }, async () => {
+    const host = await setupHost();
+    await host.graph.execute({ action: 'next' }, { sessionID: 'gm' });
+    for (let i = 0; i < MAX_COMPACTED_SESSIONS + 1; i += 1) {
+      await host.runSessionHooks('model.request', { kind: 'compaction', sessionID: `ses_${i}`, agent: 'guildmaster' });
+    }
+    // ses_0 was evicted by the cap: its prompt is untouched (only the
+    // one-line pointer is lost; the run itself is unaffected).
+    const evicted = { sessionID: 'ses_0', prompt: { text: 'continue' }, delivery: 'queue' };
+    await host.runSessionHooks('prompt', evicted);
+    expect(evicted.prompt.text).toBe('continue');
+    // The newest mark still fires exactly one pointer line.
+    const kept = { sessionID: `ses_${MAX_COMPACTED_SESSIONS}`, prompt: { text: 'continue' }, delivery: 'queue' };
+    await host.runSessionHooks('prompt', kept);
+    expect(kept.prompt.text).toContain('Guildhall pointer:');
+    const spent = { sessionID: `ses_${MAX_COMPACTED_SESSIONS}`, prompt: { text: 'again' }, delivery: 'queue' };
+    await host.runSessionHooks('prompt', spent);
+    expect(spent.prompt.text).toBe('again');
+  });
+
+  it('evicts a compacted mark on session.deleted, and a later compaction re-arms it', { timeout: 30_000 }, async () => {
+    const host = await setupHost();
+    const promptOn = async (text: string) => {
+      const event = { sessionID: 'gm', prompt: { text }, delivery: 'queue' };
+      await host.runSessionHooks('prompt', event);
+      return event.prompt.text;
+    };
+    await host.graph.execute({ action: 'next' }, { sessionID: 'gm' });
+    await host.runSessionHooks('model.request', { kind: 'compaction', sessionID: 'gm', agent: 'guildmaster' });
+    host.pushEvent({ type: 'session.deleted', data: { sessionID: 'gm' } });
+    // Let the plugin's event subscription consume the deletion.
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(await promptOn('where was I')).toBe('where was I');
+    // A fresh compaction for the same id arms the pointer again.
+    await host.runSessionHooks('model.request', { kind: 'compaction', sessionID: 'gm', agent: 'guildmaster' });
+    expect(await promptOn('where was I')).toContain('Guildhall pointer:');
+  });
+
+  it('releases the quest mark once the quest run finishes (guild_graph after-hook)', { timeout: 30_000 }, async () => {
+    const host = await setupHost();
+    const fold = (runId: string) =>
+      LedgerStore.open({ dir: join(host.root, '.guild', 'runs', runId), runId, now: () => 0 }).fold();
+
+    // Cue quest in gm and seed the current run as a quest run.
+    const cued = { sessionID: 'gm', prompt: { text: 'quest create alpha.txt' }, delivery: 'queue' };
+    await host.runSessionHooks('prompt', cued);
+    expect(cued.prompt.text).toContain('Quest (cue');
+    await host.graph.execute({ action: 'next' }, { sessionID: 'gm' });
+    expect(fold('current').quest).toBe(true);
+
+    // Finish node a (done gate, then the required review approval),
+    // then advance so the run settles. dispatchWorker hands out the brief
+    // (snapshotting the harness's own untracked files as baseline) and
+    // binds the worker session, exactly like the truncation tests above.
+    await host.dispatchWorker('ses_worker');
+    writeFileSync(join(host.root, 'alpha.txt'), 'alpha\n', 'utf8');
+    await host.report.execute({ nodeId: 'a', status: 'done', summary: 'created alpha' }, { sessionID: 'ses_worker' });
+    if (fold('current').nodes.a!.state.state === 'verifying') {
+      const reviewed = await host.graph.execute(
+        { action: 'review', nodeId: 'a', verdict: 'approve', summary: 'reviewed' },
+        { sessionID: 'gm' },
+      );
+      expect(reviewed.output).toContain('review approved');
+    }
+    await host.graph.execute({ action: 'next' }, { sessionID: 'gm' });
+    expect(fold('current').finished).toBe(true);
+
+    // The host after-hook for that completed guild_graph call is the
+    // release point: the settled ledger still carries run.quest, but the
+    // live mark must be gone.
+    await host.after({
+      tool: 'guild_graph',
+      id: 'g1',
+      sessionID: 'gm',
+      agent: 'guildmaster',
+      messageID: 'm1',
+      input: { action: 'next' },
+      status: 'completed',
+      result: { output: 'run finished' },
+    } as never);
+
+    // Observable consequence: a fresh named run seeded by gm without a
+    // new cue is no longer seeded as a quest run.
+    writeFileSync(join(host.root, '.guild', 'plans', 'second.md'), PLAN, 'utf8');
+    await host.graph.execute({ action: 'next', plan: 'second' }, { sessionID: 'gm' });
+    expect(fold('second').quest).toBeUndefined();
   });
 });
