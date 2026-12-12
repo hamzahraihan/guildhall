@@ -184,42 +184,7 @@ function releaseDoneBindings(baseDeps: GuildToolDeps, tracker: TierDispatchTrack
   }
 }
 
-/**
- * Quest-mark release when the call's own run has settled. Consumer audit
- * (every `questSessions.isQuest` user, via toolDeps.quest): tools.ts
- * `guild_graph` reads the mark OR `peekQuestRun` (the ledger `quest` flag);
- * `guild_report` reads the mark OR `peekQuestRun`, then carries
- * `run.quest ?? questRun` into executeDone's policy decision; the shell
- * gate reads the mark OR `run.quest === true`. Worker sessions are never
- * cue-marked, so once a run seeds (`run_started` with `quest: true`) the
- * ledger flag alone carries every refusal. After the ledger records the
- * run finished/stopped, no report for it can reach a done decision again
- * (terminal nodes reject reports; a stopped run discards them before the
- * done command runs), and later graph calls still see `peekQuestRun`.
- * Releasing here is therefore invisible; a session that cues a new quest
- * re-marks through the existing prompt/command hooks. Pre-finish marks
- * (including pre-seed) are retained — the cap in QuestSessions bounds
- * those. Best-effort: eviction never throws into the tool path.
- */
-function releaseFinishedQuestSession(
-  baseDeps: GuildToolDeps,
-  questSessions: QuestSessions,
-  sessionID: string,
-  planName: string | undefined,
-): void {
-  try {
-    if (!questSessions.isQuest(sessionID)) return;
-    const deps = resolveRunDeps(baseDeps, planName ? { plan: planName } : {});
-    if (!existsSync(deps.runDir)) return;
-    const run = openStore(deps).fold();
-    if (run.finished || run.stopped) questSessions.release(sessionID);
-  } catch {
-    // Best-effort, like releaseDoneBindings: a missed release only keeps
-    // the mark until session.deleted or the cap evicts it.
-  }
-}
-
-/**
+{}/**
  * Best-effort final-reply text from a host session payload (a
  * `session.get` result or a completion event): any of the string fields a
  * host may carry the reply under. Unrecognised shapes yield undefined —
@@ -996,20 +961,12 @@ export default Plugin.define({
           ) {
             releaseDoneBindings(toolDeps, tracker);
           }
-          // Quest-mark release at the provably safe point: this guild_graph
-          // call has completed, so its own run's ledger state is settled —
-          // release the caller's mark only when that run (the call's plan,
-          // defaulting to the current run) is finished/stopped. See the
-          // consumer audit on releaseFinishedQuestSession.
-          if (event.status === 'completed' && event.tool === 'guild_graph' && questSessions.isQuest(event.sessionID)) {
-            const input = event.input as { plan?: unknown } | null;
-            releaseFinishedQuestSession(
-              toolDeps,
-              questSessions,
-              event.sessionID,
-              typeof input?.plan === 'string' ? input.plan : undefined,
-            );
-          }
+          // No quest-mark release on a completed guild_graph call: the
+          // call's run being finished/stopped says nothing about a mark
+          // this session took by cueing a NEW quest that has not seeded
+          // yet (peekQuestRun cannot distinguish that mark). Quest marks
+          // leave only via session.deleted (below) or the QuestSessions
+          // cap, both of which bound the set finitely.
           return;
         }
         if (event.status === 'completed') {

@@ -155,9 +155,10 @@ nodes:
 
   it('still refuses from an unmarked worker session after the mark is released post-seed', async () => {
     // The safety proof behind plugin.ts releasing the mark at
-    // session.deleted / run-finished: once the run seeded its ledger
-    // quest flag, workers (never cue-marked) are refused via run.quest,
-    // with or without the live mark.
+    // session.deleted (the only wired release; no completed-tool-call
+    // path releases a mark): once the run seeded its ledger quest flag,
+    // workers (never cue-marked) are refused via run.quest, with or
+    // without the live mark.
     const sessions = new QuestSessions();
     sessions.mark('gm');
     const { graph, report, fold } = fixture(sessions);

@@ -33,8 +33,8 @@ export class QuestSessions {
    * Cap-pressure note: evicting a mark whose run has not seeded yet loses
    * quest seeding for that session's first graph call — the one bounded
    * degradation, accepted so the set stays finite. Once a run has seeded,
-   * the ledger's own `quest` flag carries the done-command refusal (see
-   * the consumer audit in plugin.ts), so later eviction changes nothing.
+   * the ledger's own `quest` flag carries the done-command refusal
+   * (tools.ts reads mark OR ledger flag), so later eviction changes nothing.
    */
   mark(sessionID: string): void {
     this.#quest.delete(sessionID);
@@ -46,7 +46,13 @@ export class QuestSessions {
     }
   }
 
-  /** Drop one session's mark. Callers must use only the provably safe eviction points wired in plugin.ts. */
+  /**
+   * Drop one session's mark. The only wired caller is plugin.ts's
+   * `session.deleted` subscription: a deleted session can never cue,
+   * seed, dispatch or report again, so no refusal decision can read its
+   * mark. No completed-tool-call path releases a mark (a finished OLD run
+   * must not drop a fresh pre-seed mark); the cap bounds the rest.
+   */
   release(sessionID: string): void {
     this.#quest.delete(sessionID);
   }

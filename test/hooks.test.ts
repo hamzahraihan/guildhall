@@ -404,22 +404,18 @@ describe('launch hooks through the plugin (issue #11)', () => {
     expect(await promptOn('where was I')).toContain('Guildhall pointer:');
   });
 
-  it('releases the quest mark once the quest run finishes (guild_graph after-hook)', { timeout: 30_000 }, async () => {
+  it('keeps a fresh quest cue marked across a completed status call on a finished run (Arbiter regression)', { timeout: 30_000 }, async () => {
     const host = await setupHost();
     const fold = (runId: string) =>
       LedgerStore.open({ dir: join(host.root, '.guild', 'runs', runId), runId, now: () => 0 }).fold();
 
-    // Cue quest in gm and seed the current run as a quest run.
+    // Seed the current run as a quest run and finish it: this is the OLD
+    // finished run a later status call will be aimed at.
     const cued = { sessionID: 'gm', prompt: { text: 'quest create alpha.txt' }, delivery: 'queue' };
     await host.runSessionHooks('prompt', cued);
     expect(cued.prompt.text).toContain('Quest (cue');
     await host.graph.execute({ action: 'next' }, { sessionID: 'gm' });
     expect(fold('current').quest).toBe(true);
-
-    // Finish node a (done gate, then the required review approval),
-    // then advance so the run settles. dispatchWorker hands out the brief
-    // (snapshotting the harness's own untracked files as baseline) and
-    // binds the worker session, exactly like the truncation tests above.
     await host.dispatchWorker('ses_worker');
     writeFileSync(join(host.root, 'alpha.txt'), 'alpha\n', 'utf8');
     await host.report.execute({ nodeId: 'a', status: 'done', summary: 'created alpha' }, { sessionID: 'ses_worker' });
@@ -433,24 +429,32 @@ describe('launch hooks through the plugin (issue #11)', () => {
     await host.graph.execute({ action: 'next' }, { sessionID: 'gm' });
     expect(fold('current').finished).toBe(true);
 
-    // The host after-hook for that completed guild_graph call is the
-    // release point: the settled ledger still carries run.quest, but the
-    // live mark must be gone.
+    // Arbiter sequence, step 1: gm cues a NEW quest. This marks the
+    // session, but no run has seeded yet, so peekQuestRun cannot see it.
+    const recued = { sessionID: 'gm', prompt: { text: 'quest create alpha.txt again' }, delivery: 'queue' };
+    await host.runSessionHooks('prompt', recued);
+    expect(recued.prompt.text).toContain('Quest (cue');
+
+    // Step 2: a completed guild_graph status call against the OLD finished
+    // run (tool body plus the host execute.after hook). This must NOT
+    // release the fresh mark: finished-ness of the old run says nothing
+    // about the not-yet-seeded new quest.
+    await host.graph.execute({ action: 'status' }, { sessionID: 'gm' });
     await host.after({
       tool: 'guild_graph',
-      id: 'g1',
+      id: 'g2',
       sessionID: 'gm',
       agent: 'guildmaster',
-      messageID: 'm1',
-      input: { action: 'next' },
+      messageID: 'm2',
+      input: { action: 'status' },
       status: 'completed',
       result: { output: 'run finished' },
     } as never);
 
-    // Observable consequence: a fresh named run seeded by gm without a
-    // new cue is no longer seeded as a quest run.
+    // Step 3: seeding the new quest run still records quest: true, so the
+    // quest node cap and done-command refusal stay intact.
     writeFileSync(join(host.root, '.guild', 'plans', 'second.md'), PLAN, 'utf8');
     await host.graph.execute({ action: 'next', plan: 'second' }, { sessionID: 'gm' });
-    expect(fold('second').quest).toBeUndefined();
+    expect(fold('second').quest).toBe(true);
   });
 });
