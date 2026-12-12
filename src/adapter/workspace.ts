@@ -19,7 +19,7 @@
  * Worktree dirs live under `<root>/.guild/worktrees/<runId>/`, which the
  * change tracking already filters out of the shared-tree status.
  */
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Plan } from '../core/types.ts';
@@ -41,13 +41,13 @@ export interface GitWorkspace extends Workspace {
    * message (used for salvage commits on terminal failure); existing
    * callers pass none and are unchanged.
    */
-  commitNodeWorktree(nodeId: string, message?: string): void;
+  commitNodeWorktree(nodeId: string, message?: string): Promise<void>;
   /**
    * Merge `branches` (in the given order) into the result branch. On
    * conflict the merge is aborted, the result branch is left untouched, and
    * the conflicting paths are returned.
    */
-  mergeIntoResult(branches: readonly string[]): { conflicts: string[] };
+  mergeIntoResult(branches: readonly string[]): Promise<{ conflicts: string[] }>;
   /** Remove every worktree this provider created in this process. Branches stay. */
   releaseAll(): Promise<void>;
 }
@@ -58,26 +58,69 @@ interface GitResult {
   stderr: string;
 }
 
-export function runGit(cwd: string, args: readonly string[]): GitResult {
-  const result = spawnSync('git', [...args], { cwd, encoding: 'utf8' });
-  return {
-    status: result.status ?? 1,
-    stdout: result.stdout ?? '',
-    stderr: result.stderr ?? (result.error ? String(result.error) : ''),
-  };
+/**
+ * Runs one git invocation without blocking the event loop (the sandbox.ts
+ * async-spawn pattern), keeping the old spawnSync semantics exactly:
+ * utf8-decoded stdout/stderr, `status ?? 1`, and on spawn error
+ * `{ status: 1, stdout: '', stderr: String(error) }`. No timeout is
+ * imposed (the sync version had none either); `windowsHide: true` keeps
+ * git's console window suppressed on Windows.
+ */
+export function runGit(cwd: string, args: readonly string[]): Promise<GitResult> {
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn('git', [...args], { cwd, windowsHide: true, shell: false });
+    } catch (error) {
+      resolve({ status: 1, stdout: '', stderr: String(error) });
+      return;
+    }
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
+    let settled = false;
+    const settle = (result: GitResult): void => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
+    child.stdout.on('data', (chunk: Buffer) => stdout.push(chunk));
+    child.stderr.on('data', (chunk: Buffer) => stderr.push(chunk));
+    child.on('error', (error: Error) => {
+      settle({ status: 1, stdout: '', stderr: String(error) });
+    });
+    child.on('close', (code: number | null) => {
+      settle({
+        status: code ?? 1,
+        stdout: Buffer.concat(stdout).toString('utf8'),
+        stderr: Buffer.concat(stderr).toString('utf8'),
+      });
+    });
+  });
 }
 
-function gitOrThrow(root: string, args: readonly string[]): GitResult {
-  const result = runGit(root, args);
+async function gitOrThrow(root: string, args: readonly string[]): Promise<GitResult> {
+  const result = await runGit(root, args);
   if (result.status !== 0) {
     throw new Error(`git ${args[0]} failed (${result.status}): ${(result.stderr || result.stdout).trim()}`);
   }
   return result;
 }
 
+/**
+ * Synchronous one-shot probe kept ONLY for the plugin's setup-time
+ * detection (`isGitRepository`/`hasHead` below): plugin.ts calls those
+ * synchronously at startup and cannot await here, so they stay sync while
+ * every operation path (`runGit`, acquire/commit/merge/release) is async.
+ * One startup round-trip per process; never used inside tool calls.
+ */
+function runGitSyncProbe(cwd: string, args: readonly string[]): number {
+  const result = spawnSync('git', [...args], { cwd, encoding: 'utf8', windowsHide: true });
+  return result.status ?? 1;
+}
+
 /** True when `root` is inside a git work tree (provider auto-detection). */
 export function isGitRepository(root: string): boolean {
-  return runGit(root, ['rev-parse', '--is-inside-work-tree']).status === 0;
+  return runGitSyncProbe(root, ['rev-parse', '--is-inside-work-tree']) === 0;
 }
 
 /**
@@ -86,7 +129,7 @@ export function isGitRepository(root: string): boolean {
  * plugin keeps the shared-tree behavior there (issue #12 edge).
  */
 export function hasHead(root: string): boolean {
-  return runGit(root, ['rev-parse', '--verify', '-q', 'HEAD']).status === 0;
+  return runGitSyncProbe(root, ['rev-parse', '--verify', '-q', 'HEAD']) === 0;
 }
 
 export function createGitWorkspace(options: { root: string; runId: string }): GitWorkspace {
@@ -100,18 +143,18 @@ export function createGitWorkspace(options: { root: string; runId: string }): Gi
   const branchForNode = (nodeId: string): string => `guild/${runId}/${nodeId}`;
   const resultBranch = (): string => `guild/${runId}/result`;
 
-  function addWorktree(key: string, branch: string): string {
+  async function addWorktree(key: string, branch: string): Promise<string> {
     const dir = dirFor(key);
     if (existsSync(dir)) {
       acquired.set(key, dir);
       return dir;
     }
     mkdirSync(worktreesDir, { recursive: true });
-    const branchExists = runGit(root, ['rev-parse', '--verify', `refs/heads/${branch}`]).status === 0;
+    const branchExists = (await runGit(root, ['rev-parse', '--verify', `refs/heads/${branch}`])).status === 0;
     if (branchExists) {
-      gitOrThrow(root, ['worktree', 'add', dir, branch]);
+      await gitOrThrow(root, ['worktree', 'add', dir, branch]);
     } else {
-      gitOrThrow(root, ['worktree', 'add', '-b', branch, dir, 'HEAD']);
+      await gitOrThrow(root, ['worktree', 'add', '-b', branch, dir, 'HEAD']);
     }
     madeBranches.add(branch);
     acquired.set(key, dir);
@@ -126,40 +169,40 @@ export function createGitWorkspace(options: { root: string; runId: string }): Gi
     branchNames: () => [...madeBranches].sort(),
 
     async acquire(nodeId) {
-      return { root: addWorktree(nodeId, branchForNode(nodeId)) };
+      return { root: await addWorktree(nodeId, branchForNode(nodeId)) };
     },
 
     async acquireResult() {
-      return { root: addWorktree('result', resultBranch()) };
+      return { root: await addWorktree('result', resultBranch()) };
     },
 
-    commitNodeWorktree(nodeId, message) {
+    async commitNodeWorktree(nodeId, message) {
       const dir = nodeId === 'result' ? acquired.get('result') : acquired.get(nodeId);
       if (!dir || !existsSync(dir)) return;
-      runGit(dir, ['add', '-A']);
-      const staged = runGit(dir, ['diff', '--cached', '--quiet']);
+      await runGit(dir, ['add', '-A']);
+      const staged = await runGit(dir, ['diff', '--cached', '--quiet']);
       if (staged.status === 0) return; // nothing to commit
-      gitOrThrow(dir, ['commit', '-q', '-m', message ?? `guildhall(${runId}): node ${nodeId}`]);
+      await gitOrThrow(dir, ['commit', '-q', '-m', message ?? `guildhall(${runId}): node ${nodeId}`]);
     },
 
-    mergeIntoResult(branches) {
-      const resultDir = addWorktree('result', resultBranch());
+    async mergeIntoResult(branches) {
+      const resultDir = await addWorktree('result', resultBranch());
       // Atomic per call: remember the pre-merge HEAD so a conflict resets
       // the result branch instead of leaving earlier merges half-applied.
-      const startHead = runGit(resultDir, ['rev-parse', 'HEAD']).stdout.trim();
+      const startHead = (await runGit(resultDir, ['rev-parse', 'HEAD'])).stdout.trim();
       const seen = new Set<string>();
       for (const branch of branches) {
         if (branch === resultBranch() || seen.has(branch)) continue;
         seen.add(branch);
-        const merged = runGit(resultDir, ['merge', '--no-edit', branch]);
+        const merged = await runGit(resultDir, ['merge', '--no-edit', branch]);
         if (merged.status !== 0) {
-          const conflicts = runGit(resultDir, ['diff', '--name-only', '--diff-filter=U'])
+          const conflicts = (await runGit(resultDir, ['diff', '--name-only', '--diff-filter=U']))
             .stdout.split('\n')
             .map((line) => line.trim())
             .filter(Boolean)
             .sort();
-          runGit(resultDir, ['merge', '--abort']);
-          if (startHead) runGit(resultDir, ['reset', '--hard', '-q', startHead]);
+          await runGit(resultDir, ['merge', '--abort']);
+          if (startHead) await runGit(resultDir, ['reset', '--hard', '-q', startHead]);
           return { conflicts };
         }
       }
@@ -170,7 +213,7 @@ export function createGitWorkspace(options: { root: string; runId: string }): Gi
       const dir = acquired.get(nodeId);
       if (!dir) return;
       acquired.delete(nodeId);
-      if (existsSync(dir)) runGit(root, ['worktree', 'remove', '--force', dir]);
+      if (existsSync(dir)) await runGit(root, ['worktree', 'remove', '--force', dir]);
     },
 
     async releaseAll() {

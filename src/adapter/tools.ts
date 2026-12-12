@@ -460,6 +460,22 @@ export interface ToolsState {
    * literal state (tests, older callers) still works — lazily created.
    */
   runCache?: Map<string, RunCacheEntry>;
+  /**
+   * Parsed-plan cache by plan path (see `loadPlan`). Optional for the same
+   * hand-built-literal reason as `runCache` — lazily created.
+   */
+  planCache?: Map<string, PlanCacheEntry>;
+}
+
+/**
+ * One cached parsed plan: the file stat captured BEFORE the read that
+ * produced `plan`, plus the effective `PlanLimits` it was parsed under.
+ */
+export interface PlanCacheEntry {
+  plan: Plan;
+  mtimeMs: number;
+  size: number;
+  limitsKey: string;
 }
 
 const GRAPH_INPUT = {
@@ -551,6 +567,7 @@ export function createToolsState(deps: GuildToolDeps): ToolsState {
     lastSeenTokens: new Map(),
     tasks: new Map(),
     runCache: new Map(),
+    planCache: new Map(),
     leaseOwner: deps.leaseOwner ?? defaultLeaseOwner(deps),
     changedNow: async () => {
       const raw = deps.changedPaths ? await deps.changedPaths() : await gitChangedPaths(deps.workspaceRoot);
@@ -644,7 +661,7 @@ function graphTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
         const deps = resolveRunDeps(baseDeps, input);
         const action = input.action;
         const sessionQuest = isQuestSession(baseDeps, ctx.sessionID);
-        const plan = loadPlan(deps, sessionQuest || peekQuestRun(deps, state));
+        const plan = loadPlan(deps, sessionQuest || peekQuestRun(deps, state), state);
         const { store, run, readOnly } = openRun(deps, plan, sessionQuest, state);
         if (action === 'status') return { output: formatStatus(deps, run) };
         if (readOnly) throw readOnlyError(deps, state);
@@ -728,13 +745,13 @@ function appendUsageDelta(
  * With no budgets configured this is a no-op. Idempotent: nodes already
  * failed `over_budget` are reported halted but never re-appended.
  */
-function applyBudgets(
+async function applyBudgets(
   deps: GuildToolDeps,
   state: ToolsState,
   store: LedgerStore,
   run: RunState,
   plan: Plan,
-): { halted: Set<string>; lines: string[] } {
+): Promise<{ halted: Set<string>; lines: string[] }> {
   const halted = new Set<string>();
   const lines: string[] = [];
   const records = run.nodes;
@@ -751,7 +768,7 @@ function applyBudgets(
         nodeId: spec.id,
         text: `node over per-node token budget (${record.state.tokens} >= ${spec.maxTokens} tokens); not retried`,
       });
-      salvageNodeWorktree(deps, state, deps.runDir, spec.id);
+      await salvageNodeWorktree(deps, state, deps.runDir, spec.id);
       record.state.reason = 'over_budget';
       halted.add(spec.id);
       lines.push(`failed: ${spec.id} (over_budget, per-node budget ${record.state.tokens} >= ${spec.maxTokens})`);
@@ -767,7 +784,7 @@ function applyBudgets(
         nodeId: id,
         text: `run token ceiling reached (${run.usage.tokens} >= ${ceiling} tokens); halting`,
       });
-      salvageNodeWorktree(deps, state, deps.runDir, id);
+      await salvageNodeWorktree(deps, state, deps.runDir, id);
       record.state.state = 'failed';
       record.state.reason = 'over_budget';
       halted.add(id);
@@ -803,7 +820,7 @@ async function advance(
   // consuming the remaining attempts (issue #7, docs/spec.md section 7).
   // Token-budget failures settle the same way (issue #6 follow-up).
   const exhausted = exhaustedProviderNodes(deps, plan.nodes, store, state);
-  const budget = applyBudgets(deps, state, store, run, plan);
+  const budget = await applyBudgets(deps, state, store, run, plan);
   for (const id of budget.halted) exhausted.add(id);
   const result = next(records, exhausted.size > 0 ? { exhausted } : undefined);
   for (const id of result.ready) store.append('node_ready', { id });
@@ -866,7 +883,7 @@ function workspaceForRun(deps: GuildToolDeps, state: ToolsState): GitWorkspace |
  * simply commits again on top if it succeeds, and `commitNodeWorktree`
  * already skips clean trees.
  */
-function salvageNodeWorktree(deps: GuildToolDeps, state: ToolsState, runDir: string, nodeId: string): void {
+async function salvageNodeWorktree(deps: GuildToolDeps, state: ToolsState, runDir: string, nodeId: string): Promise<void> {
   try {
     const provider = state.workspaces.get(runDir);
     if (!provider) return;
@@ -879,7 +896,7 @@ function salvageNodeWorktree(deps: GuildToolDeps, state: ToolsState, runDir: str
     } else {
       return;
     }
-    provider.commitNodeWorktree(
+    await provider.commitNodeWorktree(
       key,
       `guildhall(${deps.runId}): node ${nodeId} (salvage: uncommitted work preserved on failure)`,
     );
@@ -917,12 +934,19 @@ async function nodeRootFor(
   return { root: handle.root, provider };
 }
 
-/** Remove this run's worktrees (branches stay) and forget their roots. */
-function releaseRunWorktrees(deps: GuildToolDeps, state: ToolsState): void {
+/**
+ * Remove this run's worktrees (branches stay) and forget every per-run
+ * cache entry: node roots, the workspace provider, and the result-branch
+ * name. Best-effort like the release itself, but the maps are always
+ * dropped so a finished/released run leaves no state behind.
+ */
+async function releaseRunWorktrees(deps: GuildToolDeps, state: ToolsState): Promise<void> {
   const provider = state.workspaces.get(deps.runDir);
   if (provider) {
-    provider.releaseAll().catch(() => undefined);
+    await provider.releaseAll().catch(() => undefined);
   }
+  state.workspaces.delete(deps.runDir);
+  state.resultBranches.delete(deps.runDir);
   for (const key of [...state.nodeRoots.keys()]) {
     if (key.startsWith(`${deps.runDir}:`)) state.nodeRoots.delete(key);
   }
@@ -956,12 +980,12 @@ async function briefFor(
     const branches = mergeBranchOrder(plan, nodeId).map((id) =>
       byId.get(id)?.role === 'integrate' ? provider.resultBranch() : provider.branchFor(id),
     );
-    const { conflicts } = provider.mergeIntoResult(branches);
+    const { conflicts } = await provider.mergeIntoResult(branches);
     if (conflicts.length > 0) {
       const text = `integrate conflict merging ${branches.join(', ')}: ${conflicts.join(', ')}`;
       store.append('note_added', { nodeId, text });
       store.append('node_failed', { id: nodeId, reason: 'failed' });
-      salvageNodeWorktree(deps, state, deps.runDir, nodeId);
+      await salvageNodeWorktree(deps, state, deps.runDir, nodeId);
       const record = run.nodes[nodeId];
       if (record) {
         record.state.state = 'failed';
@@ -1066,7 +1090,7 @@ function reportTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
       // The worker reports from a child session that is never cue-marked,
       // so the run's own quest flag (recorded at seed) carries the refusal.
       const questRun = isQuestSession(deps, ctx.sessionID) || peekQuestRun(deps, state);
-      const plan = loadPlan(deps, questRun);
+      const plan = loadPlan(deps, questRun, state);
 
       // Phase A (serialized): dispatch if needed, record the report.
       const phaseA = await state.serialize(async () => {
@@ -1188,7 +1212,7 @@ function reportTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
         // no reviewer is enabled, in which case recordVerdict settles done
         // immediately and the commit must happen here too.
         if (verdict.kind === 'done' && (!verdict.needsReview || reviewAgentName(deps) === undefined)) {
-          workspaceForRun(deps, state)?.commitNodeWorktree(nodeId);
+          await workspaceForRun(deps, state)?.commitNodeWorktree(nodeId);
         }
         const verdictOutput = recordVerdict(deps, store, run, record.spec, nodeId, verdict, {
           changed,
@@ -1200,10 +1224,18 @@ function reportTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
         // changes after the `node_failed` append above (recordVerdict),
         // before finishIfSettled can release worktrees with --force.
         if (verdict.kind === 'failed' || verdict.kind === 'tampered') {
-          salvageNodeWorktree(deps, state, deps.runDir, nodeId);
+          await salvageNodeWorktree(deps, state, deps.runDir, nodeId);
         }
         await finishIfSettled(deps, state, store, run);
         store.maybeSnapshot();
+        // The reporting session's node is settled with this verdict (a
+        // session serves one node per dispatch, so no later report reuses
+        // this session's high-water mark): evict it. A node parked in
+        // `verifying` keeps its entry — its finish-time top-up and the
+        // review path still read that session's total.
+        if (ctx.sessionID && (record.state.state === 'done' || record.state.state === 'failed')) {
+          state.lastSeenTokens.delete(ctx.sessionID);
+        }
         state.baselines.delete(baselineKey);
         return verdictOutput;
       });
@@ -1308,6 +1340,8 @@ function taskTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
           record.state = 'cancelled';
           record.updatedAt = deps.now?.() ?? Date.now();
           if (sessionID) deps.releaseTaskSession?.(sessionID);
+          // The cancelled session will never report usage again.
+          if (sessionID) state.lastSeenTokens.delete(sessionID);
           let interrupted = 0;
           if (sessionID && deps.interruptSession) {
             try {
@@ -1525,6 +1559,9 @@ export async function completeBackgroundTask(
     record.state = 'done';
     record.updatedAt = deps.now?.() ?? Date.now();
     if (record.sessionID) deps.releaseTaskSession?.(record.sessionID);
+    // The completed session never reports usage again (task sessions have
+    // no graph node; any entry here is a leftover to drop).
+    if (record.sessionID) state.lastSeenTokens.delete(record.sessionID);
     return true;
   });
 }
@@ -1548,6 +1585,8 @@ export async function failBackgroundTask(
     record.error = taskErrorText(deps, ref.message);
     record.updatedAt = deps.now?.() ?? Date.now();
     if (record.sessionID) deps.releaseTaskSession?.(record.sessionID);
+    // The dead session is replaced by a fresh try below; drop its total.
+    if (record.sessionID) state.lastSeenTokens.delete(record.sessionID);
     record.sessionID = undefined;
     await spawnTaskTry(deps, record);
     return true;
@@ -1599,7 +1638,10 @@ export async function markProviderFailure(
     // This signature predates ToolsState (plugin passes only the shared
     // serializer); the registry populated by createToolsState/
     // createGuildTools resolves the cached provider/root when present.
-    if (salvageState) salvageNodeWorktree(deps, salvageState, deps.runDir, ref.nodeId);
+    if (salvageState) await salvageNodeWorktree(deps, salvageState, deps.runDir, ref.nodeId);
+    // The failed session is dead and a retry binds a fresh one: evict its
+    // last-seen token total so the map cannot grow per dead session.
+    salvageState?.lastSeenTokens.delete(ref.sessionID);
     store.maybeSnapshot();
     return true;
   });
@@ -1807,7 +1849,7 @@ async function recordReview(
   if (verdict === 'approve') {
     // Approved work lands on the node branch before node_done flips
     // (issue #12): uncommitted worktree edits would be lost on release.
-    workspaceForRun(deps, state)?.commitNodeWorktree(nodeId);
+    await workspaceForRun(deps, state)?.commitNodeWorktree(nodeId);
     store.append('note_added', { nodeId, text: `review approved by ${who}${reasonText}` });
     verify(run.nodes, nodeId, { ok: true });
     store.append('node_done', { id: nodeId });
@@ -1815,17 +1857,22 @@ async function recordReview(
     store.append('note_added', { nodeId, text: `review rejected by ${who}${reasonText}` });
     verify(run.nodes, nodeId, { ok: false, reason: 'failed' });
     store.append('node_failed', { id: nodeId, reason: 'failed' });
-    salvageNodeWorktree(deps, state, deps.runDir, nodeId);
+    await salvageNodeWorktree(deps, state, deps.runDir, nodeId);
   }
   await finishIfSettled(deps, state, store, run);
   store.maybeSnapshot();
+  // The node's worker session has settled out of `verifying` with this
+  // verdict (its finish top-up, when the run settled here, already ran
+  // above): evict its last-seen token total.
+  if (record.state.sessionID) state.lastSeenTokens.delete(record.state.sessionID);
   const settled = run.finished ? '\nrun finished' : '';
   return `node ${nodeId}: review ${verdict === 'approve' ? 'approved' : 'rejected'} by ${who}${settled}`;
 }
 
 // ---------------------------------------------------------------------------
 
-function loadPlan(deps: GuildToolDeps, quest = false): Plan {
+/** Effective parse limits for one call: config caps, with the quest cap folded in. */
+function planLimitsFor(deps: GuildToolDeps, quest: boolean): PlanLimits {
   const limits: PlanLimits = {};
   if (deps.caps) {
     limits.maxNodes = deps.caps.maxNodes;
@@ -1834,7 +1881,48 @@ function loadPlan(deps: GuildToolDeps, quest = false): Plan {
   // Quest runs cap at 12 nodes even when the configured cap is higher
   // (docs/spec.md section 8).
   if (quest) limits.maxNodes = Math.min(limits.maxNodes ?? QUEST_CAP, QUEST_CAP);
-  return parsePlanFile(readFileSync(deps.planPath, 'utf8'), limits);
+  return limits;
+}
+
+/**
+ * Parse the run's plan file, caching the result in `state.planCache` keyed
+ * by plan path + file `mtimeMs` + size + the effective `PlanLimits`
+ * (caps-derived, quest cap included). An edited plan file changes its stat
+ * (or the limits change), so the next call re-reads and re-parses, while an
+ * unchanged file is parsed once per ToolsState. A failed parse is never
+ * cached (and drops any stale entry for the path), so fixing the file is
+ * picked up on the very next call. The cached plan is cloned on the way
+ * out, like `cachedRun`, so caller mutations cannot pollute the entry.
+ *
+ * Residual limitation, stated the same way as the merged-config cache
+ * (adapter/config.ts `loadGuildhallConfig`): an in-place swap of the plan
+ * file that preserves BOTH size and mtimeMs is served the stale parse
+ * until the stat moves. Editors normally bump mtime on save, and the size
+ * check catches most same-mtime rewrites.
+ *
+ * The stat is captured BEFORE the read: a rewrite landing between them is
+ * keyed under the old stat, so the next call's stat mismatch re-parses —
+ * self-healing, never stale-forever.
+ */
+function loadPlan(deps: GuildToolDeps, quest = false, state?: ToolsState): Plan {
+  const limits = planLimitsFor(deps, quest);
+  if (!state) return parsePlanFile(readFileSync(deps.planPath, 'utf8'), limits);
+  state.planCache ??= new Map();
+  const stat = statSync(deps.planPath);
+  const limitsKey = JSON.stringify(limits);
+  const hit = state.planCache.get(deps.planPath);
+  if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size && hit.limitsKey === limitsKey) {
+    return structuredClone(hit.plan);
+  }
+  let plan: Plan;
+  try {
+    plan = parsePlanFile(readFileSync(deps.planPath, 'utf8'), limits);
+  } catch (error) {
+    state.planCache.delete(deps.planPath);
+    throw error;
+  }
+  state.planCache.set(deps.planPath, { plan, mtimeMs: stat.mtimeMs, size: stat.size, limitsKey });
+  return structuredClone(plan);
 }
 
 export function openStore(deps: GuildToolDeps): LedgerStore {
@@ -2048,6 +2136,9 @@ function sweepOrphaned(deps: GuildToolDeps, store: LedgerStore, run: RunState, s
       nodeId: id,
       text: `orphaned on resume: worker session ${sessionID ?? '(none)'} is gone`,
     });
+    // The orphaned session is gone for good; its last-seen total can never
+    // be read again (a retry binds a fresh session).
+    if (state && sessionID) state.lastSeenTokens.delete(sessionID);
   }
 }
 
@@ -2196,7 +2287,7 @@ async function applyStalls(
         attempt: record.state.attempts,
       });
       store.append('node_failed', { id: action.id, reason: 'timeout' });
-      salvageNodeWorktree(deps, state, deps.runDir, action.id);
+      await salvageNodeWorktree(deps, state, deps.runDir, action.id);
       notifyLifecycle(deps, {
         title: 'Guildhall',
         variant: 'error',
@@ -2254,6 +2345,14 @@ async function finishIfSettled(deps: GuildToolDeps, state: ToolsState, store: Le
       appendUsageDelta(state, store, run, id, sid, total, record.state.tokens);
     }
   }
+  // The run is settled: no later readout needs these sessions' last-seen
+  // totals (the top-up above reads the recorded per-node tokens as its
+  // basis, and session totals only ever feed `guild_report` phase B for a
+  // live dispatch), so evict every session bound to this run wholesale.
+  for (const id of ids) {
+    const sid = run.nodes[id]!.state.sessionID;
+    if (sid) state.lastSeenTokens.delete(sid);
+  }
   const resultBranch = state.resultBranches.get(deps.runDir);
   if (resultBranch) run.resultBranch = resultBranch;
   store.append('run_finished', resultBranch ? { resultBranch } : {});
@@ -2267,7 +2366,7 @@ async function finishIfSettled(deps: GuildToolDeps, state: ToolsState, store: Le
   // user merges or deletes them (issue #12). Branch names are read before
   // release for the summary below.
   const providerBranches = workspaceForRun(deps, state)?.branchNames() ?? [];
-  releaseRunWorktrees(deps, state);
+  await releaseRunWorktrees(deps, state);
   const summary = {
     runId: run.runId,
     finishedAt: new Date(deps.now?.() ?? Date.now()).toISOString(),

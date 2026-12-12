@@ -3,7 +3,7 @@
  * context, and one end-to-end run against a temp directory.
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -1574,6 +1574,92 @@ describe('ledger cache (ledger-cache)', () => {
   });
 });
 
+describe('plan cache (tools-git-cache)', () => {
+  const FIXED_MTIME = new Date(1_700_000_000_000);
+
+  function cacheTools(deps: GuildToolDeps) {
+    const state = createToolsState(deps);
+    const tools = createGuildTools(deps, state);
+    const graph = tools.find((t) => t.name === 'guild_graph')!;
+    const report = tools.find((t) => t.name === 'guild_report')!;
+    return { state, graph, report };
+  }
+
+  it('parses once, serves the cache while the stat is unchanged, and picks up edits', async () => {
+    const { deps } = fixture();
+    // Pin the mtime so the same-size swap below can restore it exactly.
+    utimesSync(deps.planPath, FIXED_MTIME, FIXED_MTIME);
+    const { state, graph } = cacheTools(deps);
+
+    const seeded = await graph.execute({ action: 'status' }, {});
+    expect(seeded.output).toContain('test-run');
+    const entry = state.planCache?.get(deps.planPath);
+    expect(entry).toBeDefined();
+    expect(entry!.size).toBe(statSync(deps.planPath).size);
+    expect(entry!.mtimeMs).toBe(statSync(deps.planPath).mtimeMs);
+
+    // Unchanged file: the next call reuses the same stored entry.
+    await graph.execute({ action: 'next' }, {});
+    expect(state.planCache?.get(deps.planPath)).toBe(entry);
+
+    // Same-size + same-mtime swap: the stale parse is served (the documented
+    // limitation, shared with the merged-config cache).
+    const original = readFileSync(deps.planPath, 'utf8');
+    const swapped = original.replace('Find the parser entry points.', 'Find the parser entry pointz.');
+    expect(swapped).not.toBe(original);
+    expect(swapped.length).toBe(original.length);
+    writeFileSync(deps.planPath, swapped, 'utf8');
+    utimesSync(deps.planPath, FIXED_MTIME, FIXED_MTIME);
+    const staleBrief = await graph.execute({ action: 'brief', nodeId: 'a' }, {});
+    expect(staleBrief.output).toContain('Find the parser entry points.');
+    expect(staleBrief.output).not.toContain('pointz');
+
+    // A real edit moves the size, so the next call re-parses and sees it.
+    const edited = original.replace(
+      '  - id: b\n',
+      '  - id: c\n    role: scout\n    goal: Brand new node.\n  - id: b\n',
+    );
+    writeFileSync(deps.planPath, edited, 'utf8');
+    const brief = await graph.execute({ action: 'brief', nodeId: 'c' }, {});
+    expect(brief.output).toContain('# Task c');
+    expect(brief.output).toContain('Brand new node.');
+    const replaced = state.planCache?.get(deps.planPath);
+    expect(replaced).toBeDefined();
+    expect(replaced).not.toBe(entry);
+    expect(replaced!.size).toBe(statSync(deps.planPath).size);
+  });
+
+  it('never caches a failed parse: fixing the plan is picked up on the next call', async () => {
+    const cyclic = `# Plan
+
+\`\`\`guild-graph
+nodes:
+  - id: a
+    role: scout
+    goal: A.
+    dependsOn: [b]
+  - id: b
+    role: scout
+    goal: B.
+    dependsOn: [a]
+\`\`\`
+`;
+    const { deps } = fixture();
+    const { state, graph } = cacheTools(deps);
+    await graph.execute({ action: 'status' }, {});
+    expect(state.planCache?.get(deps.planPath)).toBeDefined();
+
+    writeFileSync(deps.planPath, cyclic, 'utf8');
+    await expect(graph.execute({ action: 'status' }, {})).rejects.toThrow(/invalid plan:/);
+    expect(state.planCache?.get(deps.planPath)).toBeUndefined();
+
+    writeFileSync(deps.planPath, PLAN, 'utf8');
+    const fixed = await graph.execute({ action: 'status' }, {});
+    expect(fixed.output).toContain('test-run');
+    expect(state.planCache?.get(deps.planPath)).toBeDefined();
+  });
+});
+
 describe('quest cue', () => {
   interface PromptEvent {
     sessionID: string;
@@ -1843,6 +1929,33 @@ nodes:
     };
     expect(summary.tokens).toBe(1400);
     expect(summary.nodes.a).toMatchObject({ state: 'done', tokens: 1400 });
+  });
+
+  it('evicts last-seen tokens at settle points but preserves a verifying session', async () => {
+    const { deps } = fixture(SINGLE);
+    const totals = new Map([['ses_w', 1000]]);
+    deps.tokensForSession = async (sessionID) => totals.get(sessionID);
+    const state = createToolsState(deps);
+    const tools = createGuildTools(deps, state);
+    const graph = tools.find((t) => t.name === 'guild_graph')!;
+    const report = tools.find((t) => t.name === 'guild_report')!;
+
+    await graph.execute({ action: 'next' }, { sessionID: 'gm' });
+    await graph.execute({ action: 'brief', nodeId: 'a' }, { sessionID: 'gm' });
+    const reported = await report.execute({ nodeId: 'a', status: 'done', summary: 'built it' }, { sessionID: 'ses_w' });
+    expect(reported.output).toContain('flagged for independent review');
+    // Verifying: the session can still be read at finish, so it is kept.
+    expect(state.lastSeenTokens.get('ses_w')).toBe(1000);
+
+    totals.set('ses_w', 1400);
+    await graph.execute({ action: 'review', nodeId: 'a', verdict: 'approve' }, { sessionID: 'gm' });
+    // Settled by review and the run finished: evicted.
+    expect(state.lastSeenTokens.has('ses_w')).toBe(false);
+    const usage = ledger(deps)
+      .readAll()
+      .filter((e) => e.type === 'usage')
+      .map((e) => (e.payload as { tokens: number }).tokens);
+    expect(usage).toEqual([1000, 400]);
   });
 
   it('emits no usage events when no token source is configured', async () => {
