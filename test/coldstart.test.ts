@@ -1,5 +1,5 @@
 import { countTokens } from 'gpt-tokenizer';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { GUILD_AGENTS } from '../src/adapter/agents.ts';
 import { COLDSTART_BUDGET_TOKENS, measureColdstart } from '../src/adapter/coldstart.ts';
 import {
@@ -12,7 +12,10 @@ import {
 import { resolveGuildhallConfig } from '../src/core/config.ts';
 
 describe('cold-start token budget', () => {
-  const breakdown = measureColdstart();
+  let breakdown: Awaited<ReturnType<typeof measureColdstart>>;
+  beforeAll(async () => {
+    breakdown = await measureColdstart();
+  });
 
   it('counts all registered agents and both tools', () => {
     // Includes the opt-in Cartographer: the counter charges every
@@ -43,7 +46,7 @@ describe('cold-start token budget', () => {
     expect(breakdown.total).toBeLessThanOrEqual(COLDSTART_BUDGET_TOKENS);
   });
 
-  it('charges all six bundled skill descriptions (incl. tdd/verify/debug) within budget', () => {
+  it('charges all six bundled skill descriptions (incl. tdd/verify/debug) within budget', async () => {
     // measureColdstart() still charges skills 0 by design; the honest
     // gate is measureColdstartWithSkills(), which adds name+description
     // tokens for exactly the bundled skills that would register.
@@ -56,7 +59,7 @@ describe('cold-start token budget', () => {
       'to-graph',
       'verify',
     ]);
-    const withSkills = measureColdstartWithSkills();
+    const withSkills = await measureColdstartWithSkills();
     expect(Object.keys(withSkills.skills).sort()).toEqual([
       'debug',
       'handoff',
@@ -66,10 +69,10 @@ describe('cold-start token budget', () => {
       'verify',
     ]);
     for (const skill of bundled) {
-      expect(withSkills.skills[skill.name]).toBe(skillDescriptionTokens(skill));
+      expect(withSkills.skills[skill.name]).toBe(await skillDescriptionTokens(skill));
       expect(withSkills.skills[skill.name]).toBeGreaterThan(0);
     }
-    expect(withSkills.skillsTotal).toBe(countSkillDescriptionTokens(bundled));
+    expect(withSkills.skillsTotal).toBe(await countSkillDescriptionTokens(bundled));
     expect(withSkills.skillsTotal).toBeGreaterThan(0);
     expect(withSkills.total).toBe(breakdown.total + withSkills.skillsTotal);
     expect(withSkills.total).toBeLessThanOrEqual(COLDSTART_BUDGET_TOKENS);
@@ -77,7 +80,7 @@ describe('cold-start token budget', () => {
 
     // Under the default per-agent grants, `debug` is granted to no agent
     // and is not charged; the five granted skills still fit the budget.
-    const defaultGranted = measureColdstartWithSkills({
+    const defaultGranted = await measureColdstartWithSkills({
       grantedSkillNames: grantedSkillNames(resolveGuildhallConfig([]).config.skills),
     });
     expect(Object.keys(defaultGranted.skills).sort()).toEqual([
@@ -92,7 +95,7 @@ describe('cold-start token budget', () => {
     expect(defaultGranted.withinBudget).toBe(true);
   });
 
-  it('charges custom definitions and prompt overrides when a config provides them, within budget', () => {
+  it('charges custom definitions and prompt overrides when a config provides them, within budget', async () => {
     const customAgents = {
       'docs-scout': {
         description: 'Docs scout: summarizes documentation.',
@@ -105,7 +108,7 @@ describe('cold-start token budget', () => {
       scout: { prompt: 'Replacement scout system.' },
       construct: { promptAppend: 'Always run the narrow test first.' },
     };
-    const charged = measureColdstart({ customAgents, agentPrompts });
+    const charged = await measureColdstart({ customAgents, agentPrompts });
 
     // Custom definition: description + system, like a built-in.
     expect(charged.agents['docs-scout']).toBe(
@@ -131,7 +134,7 @@ describe('cold-start token budget', () => {
     expect(delta).toBe(0);
 
     // The same surface arriving via a resolved config object charges identically.
-    const viaConfig = measureColdstart({
+    const viaConfig = await measureColdstart({
       config: {
         ...resolveGuildhallConfig([]).config,
         customAgents,
@@ -142,9 +145,9 @@ describe('cold-start token budget', () => {
 
     // Honest total with skills charged on top still fits the 3,000 budget,
     // and the default (no-custom) measurement is unchanged.
-    const skillsTotal = measureColdstartWithSkills().skillsTotal;
+    const skillsTotal = (await measureColdstartWithSkills()).skillsTotal;
     expect(charged.total + skillsTotal).toBeLessThanOrEqual(COLDSTART_BUDGET_TOKENS);
-    expect(measureColdstart().total).toBe(breakdown.total);
-    expect(measureColdstartWithSkills().total).toBe(breakdown.total + skillsTotal);
+    expect((await measureColdstart()).total).toBe(breakdown.total);
+    expect((await measureColdstartWithSkills()).total).toBe(breakdown.total + skillsTotal);
   });
 });

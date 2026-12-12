@@ -20,7 +20,6 @@
  * what `measureColdstartWithSkills` in skills.ts (built on this counter)
  * reports for the default config.
  */
-import { countTokens } from 'gpt-tokenizer';
 import { GUILD_AGENTS } from './agents.ts';
 import {
   agentPromptsOf,
@@ -51,7 +50,11 @@ export interface MeasureColdstartOptions {
   readonly agentPrompts?: Readonly<Record<string, AgentPromptOverrideLike>>;
 }
 
-export function measureColdstart(options: MeasureColdstartOptions = {}): ColdstartBreakdown {
+export async function measureColdstart(options: MeasureColdstartOptions = {}): Promise<ColdstartBreakdown> {
+  // Loaded lazily: this module is reachable from the plugin entry via
+  // skills.ts, and o200k BPE must not load at plugin startup. The only
+  // callers are measurement (tests/scripts), which await this function.
+  const { countTokens } = await import('gpt-tokenizer');
   const customAgents = options.customAgents ?? customAgentsOf(options.config);
   const agentPrompts = options.agentPrompts ?? agentPromptsOf(options.config);
   const agents: Record<string, number> = {};
