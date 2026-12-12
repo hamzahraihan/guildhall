@@ -98,7 +98,7 @@
       }
     },
     "agentToggle": {
-      "description": "Boolean shorthand, or an object with optional enabled flag and model pin (\"provider/model\" or \"provider/model#variant\").",
+      "description": "Boolean shorthand, or an object with optional enabled flag, model pin (\"provider/model\" or \"provider/model#variant\"), and prompt overrides for a built-in agent.",
       "anyOf": [
         { "type": "boolean" },
         {
@@ -106,12 +106,61 @@
           "additionalProperties": false,
           "properties": {
             "enabled": { "type": "boolean" },
-            "model": { "type": "string", "minLength": 1 }
+            "model": { "type": "string", "minLength": 1 },
+            "prompt": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Replaces the built-in agent's system prompt."
+            },
+            "promptAppend": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Appended after the built-in agent's system prompt."
+            }
           }
         }
       ]
     },
+    "customAgentPermission": {
+      "description": "One permission rule of a custom agent definition; \"effect\" follows the host permission vocabulary.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action", "resource", "effect"],
+      "properties": {
+        "action": { "type": "string", "minLength": 1 },
+        "resource": { "type": "string", "minLength": 1 },
+        "effect": { "type": "string", "enum": ["allow", "deny", "ask"] }
+      }
+    },
+    "customAgent": {
+      "description": "A config-defined custom agent (an \"agents\" entry whose id is not a built-in). \"mode\" defaults to \"subagent\" and \"enabled\" defaults to true.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["description", "system"],
+      "properties": {
+        "description": { "type": "string", "minLength": 1 },
+        "system": { "type": "string", "minLength": 1 },
+        "mode": {
+          "type": "string",
+          "enum": ["subagent", "primary", "all"],
+          "description": "Agent mode; defaults to \"subagent\"."
+        },
+        "model": { "type": "string", "minLength": 1 },
+        "permissions": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/customAgentPermission" },
+          "description": "Permission rules prepended after the host default permissions at registration."
+        },
+        "skills": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Skill names this agent may load; absent grants none."
+        },
+        "enabled": { "type": "boolean" }
+      }
+    },
     "agents": {
+      "description": "Built-in agent toggles (boolean or object form) plus custom agent definitions under any non-built-in id matching the pattern.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -123,6 +172,9 @@
         "reviewer": { "$ref": "#/$defs/agentToggle" },
         "cartographer": { "$ref": "#/$defs/agentToggle" },
         "arbiter": { "$ref": "#/$defs/agentToggle" }
+      },
+      "patternProperties": {
+        "^(?!guildmaster$|scout$|construct$|designer$|observer$|reviewer$|cartographer$|arbiter$)[A-Za-z][A-Za-z0-9_-]*$": { "$ref": "#/$defs/customAgent" }
       }
     },
     "skills": {

@@ -40,6 +40,9 @@ describe('guildhall config defaults', () => {
       cartographer: false,
     });
     expect(config.integrations).toEqual({ sandbox: 'auto', workspace: 'auto' });
+    expect(config.customAgents).toEqual({});
+    expect(config.agentPrompts).toEqual({});
+    expect(config.agentModels).toEqual({});
     expect(config.shell).toBeUndefined();
     expect(config.tiers.fast.models).toEqual([]);
     expect(config.tiers.standard.models).toEqual([]);
@@ -308,9 +311,9 @@ describe('merge precedence', () => {
       resolveGuildhallConfig([{ source: 'c.jsonc', text: '{ "agents": { "construct": "fast" } }' }]),
     ).toThrow(/agents\.construct/);
     const { warnings } = resolveGuildhallConfig([
-      { source: 'c.jsonc', text: '{ "agents": { "construct": { "mode": "x" } } }' },
+      { source: 'c.jsonc', text: '{ "agents": { "construct": { "bogus": 1 } } }' },
     ]);
-    expect(warnings.some((warning) => warning.includes('"agents.construct.mode"'))).toBe(true);
+    expect(warnings.some((warning) => warning.includes('"agents.construct.bogus"'))).toBe(true);
   });
 
   it('merges agent model from global with enabled from project', () => {
@@ -320,6 +323,245 @@ describe('merge precedence', () => {
     ]);
     expect(config.agents.construct).toBe(false);
     expect(config.agentModels.construct).toBe('opencode/big-pickle');
+  });
+});
+
+describe('custom agents and built-in prompt overrides', () => {
+  it('resolves a custom definition with mode/enabled defaults', () => {
+    const { config, warnings } = resolveGuildhallConfig([
+      {
+        source: 'c.jsonc',
+        text: '{ "agents": { "proofreader": { "description": "Proofreads prose.", "system": "You proofread text." } } }',
+      },
+    ]);
+    expect(warnings).toEqual([]);
+    expect(config.customAgents).toEqual({
+      proofreader: {
+        description: 'Proofreads prose.',
+        system: 'You proofread text.',
+        mode: 'subagent',
+        enabled: true,
+      },
+    });
+    expect(config.agentPrompts).toEqual({});
+    // Built-in defaults are untouched by a custom definition.
+    expect(config.agents.construct).toBe(true);
+    expect(config.agents.arbiter).toBe(false);
+  });
+
+  it('resolves a full custom definition: mode, model, permissions, skills, enabled', () => {
+    const { config } = resolveGuildhallConfig([
+      {
+        source: 'c.jsonc',
+        text: `{ "agents": { "proofreader": {
+          "description": "Proofreads prose.",
+          "system": "You proofread text.",
+          "mode": "primary",
+          "model": "opencode/big-pickle",
+          "permissions": [
+            { "action": "edit", "resource": "*.md", "effect": "allow" },
+            { "action": "shell", "resource": "*", "effect": "deny" }
+          ],
+          "skills": ["verify", "verify"],
+          "enabled": false
+        } } }`,
+      },
+    ]);
+    expect(config.customAgents['proofreader']).toEqual({
+      description: 'Proofreads prose.',
+      system: 'You proofread text.',
+      mode: 'primary',
+      model: 'opencode/big-pickle',
+      permissions: [
+        { action: 'edit', resource: '*.md', effect: 'allow' },
+        { action: 'shell', resource: '*', effect: 'deny' },
+      ],
+      skills: ['verify'], // duplicates collapse, order preserved
+      enabled: false,
+    });
+  });
+
+  it('rejects custom definitions missing or empty system/description, naming the key', () => {
+    const wrap = (entry: string): string => `{ "agents": { "proofreader": ${entry} } }`;
+    expect(() => resolveGuildhallConfig([{ source: 'c.jsonc', text: wrap('{ "description": "d" }') }])).toThrow(
+      /agents\.proofreader\.system/,
+    );
+    expect(() => resolveGuildhallConfig([{ source: 'c.jsonc', text: wrap('{ "system": "s" }') }])).toThrow(
+      /agents\.proofreader\.description/,
+    );
+    expect(() =>
+      resolveGuildhallConfig([{ source: 'c.jsonc', text: wrap('{ "description": "d", "system": "  " }') }]),
+    ).toThrow(/agents\.proofreader\.system/);
+    expect(() =>
+      resolveGuildhallConfig([{ source: 'c.jsonc', text: wrap('{ "description": "", "system": "s" }') }]),
+    ).toThrow(/agents\.proofreader\.description/);
+    expect(() =>
+      resolveGuildhallConfig([{ source: 'c.jsonc', text: wrap('{ "description": 7, "system": "s" }') }]),
+    ).toThrow(/agents\.proofreader\.description/);
+  });
+
+  it('rejects bad mode, non-string model and malformed permissions, naming the key', () => {
+    const wrap = (extra: string): string =>
+      `{ "agents": { "proofreader": { "description": "d", "system": "s"${extra} } } }`;
+    expect(() => resolveGuildhallConfig([{ source: 'c.jsonc', text: wrap(', "mode": "bogus"') }])).toThrow(
+      /agents\.proofreader\.mode/,
+    );
+    expect(() => resolveGuildhallConfig([{ source: 'c.jsonc', text: wrap(', "mode": 7') }])).toThrow(
+      /agents\.proofreader\.mode/,
+    );
+    expect(() => resolveGuildhallConfig([{ source: 'c.jsonc', text: wrap(', "model": 7') }])).toThrow(
+      /agents\.proofreader\.model/,
+    );
+    expect(() => resolveGuildhallConfig([{ source: 'c.jsonc', text: wrap(', "model": ""') }])).toThrow(
+      /agents\.proofreader\.model/,
+    );
+    expect(() => resolveGuildhallConfig([{ source: 'c.jsonc', text: wrap(', "enabled": "yes"') }])).toThrow(
+      /agents\.proofreader\.enabled/,
+    );
+    expect(() => resolveGuildhallConfig([{ source: 'c.jsonc', text: wrap(', "skills": "verify"') }])).toThrow(
+      /agents\.proofreader\.skills/,
+    );
+    expect(() => resolveGuildhallConfig([{ source: 'c.jsonc', text: wrap(', "skills": ["ok", 7]') }])).toThrow(
+      /agents\.proofreader\.skills\[1\]/,
+    );
+    expect(() => resolveGuildhallConfig([{ source: 'c.jsonc', text: wrap(', "permissions": {}') }])).toThrow(
+      /agents\.proofreader\.permissions/,
+    );
+    expect(() => resolveGuildhallConfig([{ source: 'c.jsonc', text: wrap(', "permissions": ["edit"]') }])).toThrow(
+      /agents\.proofreader\.permissions\[0\]/,
+    );
+    expect(() =>
+      resolveGuildhallConfig([{ source: 'c.jsonc', text: wrap(', "permissions": [{ "action": "edit" }]') }]),
+    ).toThrow(/agents\.proofreader\.permissions\[0\]\.resource/);
+    expect(() =>
+      resolveGuildhallConfig([
+        { source: 'c.jsonc', text: wrap(', "permissions": [{ "action": "edit", "resource": "*", "effect": "maybe" }]') },
+      ]),
+    ).toThrow(/agents\.proofreader\.permissions\[0\]\.effect/);
+  });
+
+  it('rejects non-object custom entries and invalid custom ids, naming the key', () => {
+    expect(() => resolveGuildhallConfig([{ source: 'c.jsonc', text: '{ "agents": { "proofreader": true } }' }])).toThrow(
+      /agents\.proofreader/,
+    );
+    expect(() => resolveGuildhallConfig([{ source: 'c.jsonc', text: '{ "agents": { "proofreader": "yes" } }' }])).toThrow(
+      /agents\.proofreader/,
+    );
+    expect(() =>
+      resolveGuildhallConfig([
+        { source: 'c.jsonc', text: '{ "agents": { "bad id": { "description": "d", "system": "s" } } }' },
+      ]),
+    ).toThrow(/agents\.bad id: invalid custom agent id/);
+  });
+
+  it('warns on unknown keys inside a custom definition and its permission rules, but still resolves', () => {
+    const { config, warnings } = resolveGuildhallConfig([
+      {
+        source: 'c.jsonc',
+        text: `{ "agents": { "proofreader": {
+          "description": "d", "system": "s", "bogus": 1,
+          "permissions": [{ "action": "edit", "resource": "*", "effect": "allow", "warp": true }]
+        } } }`,
+      },
+    ]);
+    expect(config.customAgents['proofreader']?.system).toBe('s');
+    expect(warnings.some((warning) => warning.includes('"agents.proofreader.bogus"'))).toBe(true);
+    expect(
+      warnings.some((warning) => warning.includes('"agents.proofreader.permissions[0].warp"')),
+    ).toBe(true);
+  });
+
+  it('resolves built-in prompt/promptAppend alongside enabled and model', () => {
+    const { config } = resolveGuildhallConfig([
+      {
+        source: 'c.jsonc',
+        text: `{ "agents": {
+          "construct": { "prompt": "Replacement system.", "promptAppend": "Extra rule.", "model": "opencode/big-pickle" },
+          "guildmaster": { "promptAppend": "Be terse." },
+          "scout": { "enabled": false }
+        } }`,
+      },
+    ]);
+    expect(config.agentPrompts).toEqual({
+      construct: { prompt: 'Replacement system.', promptAppend: 'Extra rule.' },
+      guildmaster: { promptAppend: 'Be terse.' },
+    });
+    expect(config.agentModels).toEqual({ construct: 'opencode/big-pickle' });
+    expect(config.agents.scout).toBe(false);
+    expect(config.customAgents).toEqual({});
+  });
+
+  it('keeps boolean and object backward compat for built-ins (no prompt keys fabricated)', () => {
+    const { config } = resolveGuildhallConfig([
+      {
+        source: 'c.jsonc',
+        text: '{ "agents": { "scout": false, "construct": true, "arbiter": { "enabled": true, "model": "m1" } } }',
+      },
+    ]);
+    expect(config.agents).toEqual({
+      guildmaster: true,
+      scout: false,
+      construct: true,
+      designer: true,
+      observer: true,
+      reviewer: true,
+      arbiter: true,
+      cartographer: false,
+    });
+    expect(config.agentModels).toEqual({ arbiter: 'm1' });
+    expect(config.agentPrompts).toEqual({});
+    expect(config.customAgents).toEqual({});
+  });
+
+  it('rejects bad built-in prompt values, naming the key', () => {
+    expect(() =>
+      resolveGuildhallConfig([{ source: 'c.jsonc', text: '{ "agents": { "construct": { "prompt": 7 } } }' }]),
+    ).toThrow(/agents\.construct\.prompt/);
+    expect(() =>
+      resolveGuildhallConfig([{ source: 'c.jsonc', text: '{ "agents": { "construct": { "promptAppend": "" } } }' }]),
+    ).toThrow(/agents\.construct\.promptAppend/);
+  });
+
+  it('rejects custom-definition keys on built-in ids, steering to prompt/promptAppend', () => {
+    for (const key of ['system', 'description', 'mode']) {
+      const text = `{ "agents": { "construct": { "${key}": "x" } } }`;
+      expect(() => resolveGuildhallConfig([{ source: 'c.jsonc', text }])).toThrow(
+        new RegExp(`agents\\.construct\\.${key}`),
+      );
+      expect(() => resolveGuildhallConfig([{ source: 'c.jsonc', text }])).toThrow(/promptAppend/);
+      expect(() => resolveGuildhallConfig([{ source: 'c.jsonc', text }])).toThrow(/"prompt"/);
+    }
+  });
+
+  it('merges a custom definition and prompt overrides across files (closer file wins)', () => {
+    const { config } = resolveGuildhallConfig([
+      {
+        source: 'global.jsonc',
+        text: `{ "agents": {
+          "proofreader": { "description": "d", "system": "global system", "mode": "all" },
+          "construct": { "promptAppend": "global append" }
+        } }`,
+      },
+      {
+        source: 'project.jsonc',
+        text: `{ "agents": {
+          "proofreader": { "description": "d", "system": "project system", "model": "opencode/big-pickle" },
+          "construct": { "prompt": "project prompt" }
+        } }`,
+      },
+    ]);
+    // Records merge deeply: project system/model land on the global definition,
+    // the global mode survives because the project entry omits it.
+    expect(config.customAgents['proofreader']).toEqual({
+      description: 'd',
+      system: 'project system',
+      mode: 'all',
+      model: 'opencode/big-pickle',
+      enabled: true,
+    });
+    expect(config.agentPrompts).toEqual({
+      construct: { prompt: 'project prompt', promptAppend: 'global append' },
+    });
   });
 });
 
@@ -621,6 +863,12 @@ describe('guildhall.schema.json parity with the core validator', () => {
     expect(sorted(Object.keys(objectVariant('agentToggle')['properties'] as Record<string, unknown>))).toEqual(
       sorted(keySetContaining('enabled')),
     );
+    expect(sorted(Object.keys(defProperties('customAgent')))).toEqual(
+      sorted(namedKeySet('CUSTOM_AGENT_ENTRY_KEYS')),
+    );
+    expect(sorted(Object.keys(defProperties('customAgentPermission')))).toEqual(
+      sorted(namedKeySet('CUSTOM_PERMISSION_KEYS')),
+    );
     expect(sorted(Object.keys(defProperties('skills')))).toEqual(sorted(SKILL_GRANT_AGENTS));
     expect(sorted(Object.keys(defProperties('paths')))).toEqual(sorted(keySetContaining('plansDir')));
     expect(sorted(Object.keys(defProperties('ledger')))).toEqual(sorted(keySetContaining('snapshotEvery')));
@@ -628,11 +876,53 @@ describe('guildhall.schema.json parity with the core validator', () => {
   });
 
   it('rejects unknown keys in every object section (additionalProperties: false)', () => {
-    for (const name of ['tiers', 'caps', 'agents', 'skills', 'paths', 'ledger', 'integrations', 'presetEntry']) {
+    for (const name of [
+      'tiers',
+      'caps',
+      'agents',
+      'skills',
+      'paths',
+      'ledger',
+      'integrations',
+      'presetEntry',
+      'customAgent',
+      'customAgentPermission',
+    ]) {
       expect(schema.$defs[name]!['additionalProperties'], `$defs.${name}`).toBe(false);
     }
     expect(objectVariant('tierChain')['additionalProperties']).toBe(false);
     expect(objectVariant('agentToggle')['additionalProperties']).toBe(false);
+  });
+
+  it('gives agents a patternProperties custom-id shape that excludes built-in ids', () => {
+    const patternProperties = schema.$defs['agents']!['patternProperties'] as Record<string, { $ref?: string }>;
+    expect(patternProperties).toBeDefined();
+    const patterns = Object.keys(patternProperties);
+    expect(patterns).toHaveLength(1);
+    expect(patternProperties[patterns[0]!]!.$ref).toBe('#/$defs/customAgent');
+    const pattern = new RegExp(patterns[0]!);
+    // Custom ids match; every built-in id is excluded by the lookahead so it
+    // is validated only against its named agentToggle property above.
+    expect(pattern.test('proofreader')).toBe(true);
+    expect(pattern.test('my-agent_2')).toBe(true);
+    for (const builtIn of Object.keys(defProperties('agents'))) {
+      expect(pattern.test(builtIn), builtIn).toBe(false);
+    }
+    expect(pattern.test('bad id')).toBe(false);
+    expect(pattern.test('9lives')).toBe(false);
+    expect(pattern.test('')).toBe(false);
+  });
+
+  it('requires description/system on a custom agent and action/resource/effect on its rules', () => {
+    const customAgent = schema.$defs['customAgent']!;
+    expect(sorted(customAgent['required'] as string[])).toEqual(['description', 'system']);
+    const customProps = defProperties('customAgent');
+    const mode = customProps['mode'] as { enum?: string[] };
+    expect(mode.enum).toEqual(['subagent', 'primary', 'all']);
+    const permission = schema.$defs['customAgentPermission']!;
+    expect(sorted(permission['required'] as string[])).toEqual(['action', 'effect', 'resource']);
+    const effect = defProperties('customAgentPermission')['effect'] as { enum?: string[] };
+    expect(effect.enum).toEqual(['allow', 'deny', 'ask']);
   });
 
   it('accepts a $schema key in guildhall.jsonc without failing resolution', () => {

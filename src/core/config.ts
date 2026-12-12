@@ -19,6 +19,15 @@
  * ancestors (root first), then the active preset itself — merged with
  * the same deep-merge rule as files (records merge, scalars and arrays
  * replace). With no preset selected, resolution is unchanged.
+ *
+ * Custom agents: an `agents.<id>` entry whose id is not a built-in defines
+ * a custom agent ({description, system, mode?, model?, permissions?,
+ * skills?, enabled?}; defaults mode `subagent`, enabled true). Built-in
+ * entries additionally accept `prompt` (replaces the system prompt) and
+ * `promptAppend` (appended after it); the custom-definition keys `system`,
+ * `description` and `mode` on a built-in id are errors steering to those.
+ * The resolved config exposes `customAgents` and `agentPrompts` (both empty
+ * when nothing is configured, so no-custom configs resolve as before).
  */
 import { DEFAULT_CAPS, type Caps } from './caps.ts';
 import { DEFAULT_DONE_ALLOWLIST } from './done-policy.ts';
@@ -29,6 +38,47 @@ import type { Tier } from './types.ts';
 const DEFAULT_SNAPSHOT_EVERY = 500;
 
 const TIER_NAMES: readonly Tier[] = ['fast', 'standard', 'deep'];
+
+/** Built-in agent ids registered by Guildhall itself (config `agents.<id>`). */
+export type BuiltInAgentId =
+  | 'guildmaster'
+  | 'scout'
+  | 'construct'
+  | 'designer'
+  | 'observer'
+  | 'reviewer'
+  | 'cartographer'
+  | 'arbiter';
+
+/** Agent modes accepted for a custom agent definition (config `agents.<id>.mode`). */
+export type CustomAgentMode = 'subagent' | 'primary' | 'all';
+
+/** One permission rule of a custom agent definition; effects follow the host vocabulary. */
+export interface CustomAgentPermission {
+  readonly action: string;
+  readonly resource: string;
+  readonly effect: 'allow' | 'deny' | 'ask';
+}
+
+/**
+ * A config-defined custom agent (config `agents.<id>` for a non-built-in id).
+ * `mode` defaults to `subagent` and `enabled` to true at resolution.
+ */
+export interface CustomAgentDefinition {
+  readonly description: string;
+  readonly system: string;
+  readonly mode: CustomAgentMode;
+  readonly model?: string;
+  readonly permissions?: readonly CustomAgentPermission[];
+  readonly skills?: readonly string[];
+  readonly enabled: boolean;
+}
+
+/** Prompt overrides for a built-in agent: `prompt` replaces its system prompt, `promptAppend` is appended after it. */
+export interface BuiltInAgentPromptOverride {
+  readonly prompt?: string;
+  readonly promptAppend?: string;
+}
 
 export interface GuildhallConfig {
   /** Resolved tier chains; a tier with no models configured is an empty chain. */
@@ -53,7 +103,11 @@ export interface GuildhallConfig {
     readonly cartographer: boolean;
   };
   /** Per-agent model pins (`"provider/model"` or `"provider/model#variant"`) from the `{enabled, model}` object form under `agents.<id>`. Absent = host/default model. */
-  readonly agentModels: Partial<Record<'guildmaster' | 'cartographer' | 'scout' | 'construct' | 'designer' | 'observer' | 'reviewer' | 'arbiter', string>>;
+  readonly agentModels: Partial<Record<BuiltInAgentId, string>>;
+  /** Config-defined custom agents by id (config `agents.<id>` for non-built-in ids); empty when none are defined. */
+  readonly customAgents: Readonly<Record<string, CustomAgentDefinition>>;
+  /** Per-built-in prompt overrides (`prompt`/`promptAppend` under `agents.<id>`); an id appears only when it sets at least one. */
+  readonly agentPrompts: Partial<Record<BuiltInAgentId, BuiltInAgentPromptOverride>>;
   /** Per-agent skill grants (config `skills`): which skill names each agent may load. */
   readonly skills: SkillGrants;
   /** Plan and run directories, relative to the workspace root unless absolute. */
@@ -168,6 +222,28 @@ const PRESET_ENTRY_KEYS = new Set([
   'integrations',
   'extends',
 ]);
+
+/** Built-in agent ids; any other `agents.<id>` defines a custom agent. */
+const BUILT_IN_AGENT_ID_SET = new Set(['guildmaster', 'scout', 'construct', 'designer', 'observer', 'reviewer', 'cartographer', 'arbiter']);
+
+/** Keys allowed inside one built-in `agents.<id>` object entry. */
+const BUILTIN_AGENT_ENTRY_KEYS = new Set(['enabled', 'model', 'prompt', 'promptAppend']);
+
+/** Keys allowed inside one custom `agents.<id>` definition. */
+const CUSTOM_AGENT_ENTRY_KEYS = new Set(['description', 'system', 'mode', 'model', 'permissions', 'skills', 'enabled']);
+
+/** Keys allowed inside one custom-agent permission rule. */
+const CUSTOM_PERMISSION_KEYS = new Set(['action', 'resource', 'effect']);
+
+/** Custom-definition keys a built-in entry must not carry; built-ins take `prompt`/`promptAppend` instead. */
+const BUILT_IN_COLLISION_KEYS: readonly string[] = ['system', 'description', 'mode'];
+
+const CUSTOM_AGENT_MODES: ReadonlySet<string> = new Set(['subagent', 'primary', 'all']);
+
+const CUSTOM_PERMISSION_EFFECTS: ReadonlySet<string> = new Set(['allow', 'deny', 'ask']);
+
+/** Custom agent ids: a letter, then letters, digits, underscores or hyphens. */
+const CUSTOM_AGENT_ID_PATTERN = /^[A-Za-z][A-Za-z0-9_-]*$/;
 
 type Raw = Record<string, unknown>;
 
@@ -490,35 +566,137 @@ function validateConfigBody(
 
   const agents = expectSection(value, 'agents', p('agents'), issues);
   if (agents) {
-    warnUnknownKeys(
-      agents,
-      new Set(['guildmaster', 'scout', 'construct', 'designer', 'observer', 'reviewer', 'cartographer', 'arbiter']),
-      p('agents'),
-      source,
-      warnings,
-    );
     const cleanAgents: Raw = {};
-    for (const key of ['guildmaster', 'scout', 'construct', 'designer', 'observer', 'reviewer', 'cartographer', 'arbiter']) {
+    for (const key of Object.keys(agents)) {
       const entry = agents[key];
-      if (entry === undefined) continue;
-      if (typeof entry === 'boolean') {
-        cleanAgents[key] = entry;
-      } else if (isRecord(entry)) {
-        warnUnknownKeys(entry, new Set(['enabled', 'model']), `${p('agents')}.${key}`, source, warnings);
-        const clean: Raw = {};
-        const enabled = expectBoolean(entry, 'enabled', `${p('agents')}.${key}.enabled`, issues);
-        if (enabled !== undefined) clean['enabled'] = enabled;
-        if (entry['model'] !== undefined) {
-          if (typeof entry['model'] === 'string' && entry['model'].trim() !== '') {
-            clean['model'] = entry['model'];
-          } else {
-            issues.push(`${p('agents')}.${key}.model: expected a non-empty model string`);
+      const basePath = `${p('agents')}.${key}`;
+      if (BUILT_IN_AGENT_ID_SET.has(key)) {
+        // Built-in ids: boolean shorthand or {enabled, model, prompt, promptAppend}.
+        // The custom-definition keys system/description/mode are collisions here:
+        // built-ins steer prompts through prompt/promptAppend instead.
+        if (typeof entry === 'boolean') {
+          cleanAgents[key] = entry;
+        } else if (isRecord(entry)) {
+          for (const collisionKey of BUILT_IN_COLLISION_KEYS) {
+            if (entry[collisionKey] !== undefined) {
+              issues.push(
+                `${basePath}.${collisionKey}: built-in agents use "prompt" (replaces the system prompt) or "promptAppend" (appended after the system prompt) instead of "${collisionKey}"`,
+              );
+            }
           }
+          warnUnknownKeys(
+            entry,
+            new Set([...BUILTIN_AGENT_ENTRY_KEYS, ...BUILT_IN_COLLISION_KEYS]),
+            basePath,
+            source,
+            warnings,
+          );
+          const clean: Raw = {};
+          const enabled = expectBoolean(entry, 'enabled', `${basePath}.enabled`, issues);
+          if (enabled !== undefined) clean['enabled'] = enabled;
+          if (entry['model'] !== undefined) {
+            if (typeof entry['model'] === 'string' && entry['model'].trim() !== '') {
+              clean['model'] = entry['model'];
+            } else {
+              issues.push(`${basePath}.model: expected a non-empty model string`);
+            }
+          }
+          const prompt = expectString(entry, 'prompt', `${basePath}.prompt`, issues);
+          if (prompt !== undefined) clean['prompt'] = prompt;
+          const promptAppend = expectString(entry, 'promptAppend', `${basePath}.promptAppend`, issues);
+          if (promptAppend !== undefined) clean['promptAppend'] = promptAppend;
+          cleanAgents[key] = clean;
+        } else {
+          issues.push(`${basePath}: expected a boolean or an {enabled, model, prompt, promptAppend} object`);
         }
-        cleanAgents[key] = clean;
-      } else {
-        issues.push(`${p('agents')}.${key}: expected a boolean or an {enabled, model} object`);
+        continue;
       }
+      // Any other id defines a custom agent and must carry a full definition
+      // in this file/preset entry (merging still applies across files).
+      if (!CUSTOM_AGENT_ID_PATTERN.test(key)) {
+        issues.push(
+          key.trim() === ''
+            ? `${p('agents')}: custom agent ids must be non-empty`
+            : `${basePath}: invalid custom agent id ${JSON.stringify(key)} (expected a letter followed by letters, digits, "_" or "-")`,
+        );
+        continue;
+      }
+      if (!isRecord(entry)) {
+        issues.push(
+          `${basePath}: expected a custom agent definition object with "description" and "system", got ${describe(entry)}`,
+        );
+        continue;
+      }
+      warnUnknownKeys(entry, CUSTOM_AGENT_ENTRY_KEYS, basePath, source, warnings);
+      const clean: Raw = {};
+      for (const requiredKey of ['description', 'system']) {
+        const requiredValue = entry[requiredKey];
+        if (requiredValue === undefined) {
+          issues.push(`${basePath}.${requiredKey}: required for a custom agent definition`);
+        } else if (typeof requiredValue !== 'string' || requiredValue.trim() === '') {
+          issues.push(`${basePath}.${requiredKey}: expected a non-empty string, got ${describe(requiredValue)}`);
+        } else {
+          clean[requiredKey] = requiredValue;
+        }
+      }
+      if (entry['mode'] !== undefined) {
+        if (typeof entry['mode'] === 'string' && CUSTOM_AGENT_MODES.has(entry['mode'])) {
+          clean['mode'] = entry['mode'];
+        } else {
+          issues.push(
+            `${basePath}.mode: expected "subagent", "primary" or "all", got ${JSON.stringify(entry['mode'])}`,
+          );
+        }
+      }
+      if (entry['model'] !== undefined) {
+        if (typeof entry['model'] === 'string' && entry['model'].trim() !== '') {
+          clean['model'] = entry['model'];
+        } else {
+          issues.push(`${basePath}.model: expected a non-empty model string`);
+        }
+      }
+      const customEnabled = expectBoolean(entry, 'enabled', `${basePath}.enabled`, issues);
+      if (customEnabled !== undefined) clean['enabled'] = customEnabled;
+      if (entry['skills'] !== undefined) {
+        const skills = stringArray(entry['skills'], `${basePath}.skills`, issues, true);
+        if (skills !== undefined) clean['skills'] = skills;
+      }
+      if (entry['permissions'] !== undefined) {
+        if (!Array.isArray(entry['permissions'])) {
+          issues.push(
+            `${basePath}.permissions: expected an array of {action, resource, effect} rules, got ${describe(entry['permissions'])}`,
+          );
+        } else {
+          const rules: Raw[] = [];
+          entry['permissions'].forEach((rule, index) => {
+            const rulePath = `${basePath}.permissions[${index}]`;
+            if (!isRecord(rule)) {
+              issues.push(`${rulePath}: expected an {action, resource, effect} rule, got ${describe(rule)}`);
+              return;
+            }
+            warnUnknownKeys(rule, CUSTOM_PERMISSION_KEYS, rulePath, source, warnings);
+            const cleanRule: Raw = {};
+            for (const ruleKey of ['action', 'resource']) {
+              const ruleValue = rule[ruleKey];
+              if (typeof ruleValue !== 'string' || ruleValue.trim() === '') {
+                issues.push(`${rulePath}.${ruleKey}: expected a non-empty string, got ${describe(ruleValue)}`);
+              } else {
+                cleanRule[ruleKey] = ruleValue;
+              }
+            }
+            if (typeof rule['effect'] !== 'string' || !CUSTOM_PERMISSION_EFFECTS.has(rule['effect'])) {
+              issues.push(
+                `${rulePath}.effect: expected "allow", "deny" or "ask", got ${JSON.stringify(rule['effect'])}`,
+              );
+            } else {
+              cleanRule['effect'] = rule['effect'];
+            }
+            rules.push(cleanRule);
+          });
+          clean['permissions'] = rules;
+        }
+      }
+      cleanAgents[key] = clean;
     }
     raw['agents'] = cleanAgents;
   }
@@ -759,6 +937,54 @@ function resolve(
     }
     return pins;
   };
+  const agentPromptOverrides = (): GuildhallConfig['agentPrompts'] => {
+    const overrides: Partial<Record<string, BuiltInAgentPromptOverride>> = {};
+    for (const key of ['guildmaster', 'scout', 'construct', 'designer', 'observer', 'reviewer', 'cartographer', 'arbiter']) {
+      const entry = agentsRaw[key];
+      if (!isRecord(entry)) continue;
+      const override: { prompt?: string; promptAppend?: string } = {};
+      if (typeof entry['prompt'] === 'string' && entry['prompt'] !== '') override.prompt = entry['prompt'];
+      if (typeof entry['promptAppend'] === 'string' && entry['promptAppend'] !== '') {
+        override.promptAppend = entry['promptAppend'];
+      }
+      if (override.prompt !== undefined || override.promptAppend !== undefined) overrides[key] = override;
+    }
+    return overrides;
+  };
+  const customAgentDefinitions = (): Readonly<Record<string, CustomAgentDefinition>> => {
+    const definitions: Record<string, CustomAgentDefinition> = {};
+    for (const [key, entry] of Object.entries(agentsRaw)) {
+      if (BUILT_IN_AGENT_ID_SET.has(key) || !isRecord(entry)) continue;
+      const definition: {
+        description: string;
+        system: string;
+        mode: CustomAgentMode;
+        model?: string;
+        permissions?: readonly CustomAgentPermission[];
+        skills?: readonly string[];
+        enabled: boolean;
+      } = {
+        description: entry['description'] as string,
+        system: entry['system'] as string,
+        mode: (entry['mode'] as CustomAgentMode | undefined) ?? 'subagent',
+        enabled: typeof entry['enabled'] === 'boolean' ? entry['enabled'] : true,
+      };
+      if (typeof entry['model'] === 'string' && entry['model'] !== '') definition.model = entry['model'];
+      if (Array.isArray(entry['permissions'])) {
+        definition.permissions = (entry['permissions'] as Raw[]).map((rule) => ({
+          action: rule['action'] as string,
+          resource: rule['resource'] as string,
+          effect: rule['effect'] as CustomAgentPermission['effect'],
+        }));
+      }
+      if (Array.isArray(entry['skills'])) {
+        // Duplicate names collapse, order preserved (as with built-in grants).
+        definition.skills = [...new Set(entry['skills'] as string[])];
+      }
+      definitions[key] = definition;
+    }
+    return definitions;
+  };
   const skillsRaw = isRecord(merged['skills']) ? merged['skills'] : {};
   const skillGrants = (): SkillGrants => {
     const grants = {} as Record<SkillGrantAgent, readonly string[]>;
@@ -785,6 +1011,8 @@ function resolve(
     doneAllowlist: readonly string[];
     agents: GuildhallConfig['agents'];
     agentModels: GuildhallConfig['agentModels'];
+    customAgents: GuildhallConfig['customAgents'];
+    agentPrompts: GuildhallConfig['agentPrompts'];
     skills: SkillGrants;
     paths: GuildhallConfig['paths'];
     ledger: GuildhallConfig['ledger'];
@@ -808,6 +1036,8 @@ function resolve(
       cartographer: agentEnabled('cartographer', false),
     },
     agentModels: agentModelPins(),
+    customAgents: customAgentDefinitions(),
+    agentPrompts: agentPromptOverrides(),
     skills: skillGrants(),
     paths: {
       plansDir: (pathsRaw['plansDir'] as string | undefined) ?? '.guild/plans',
