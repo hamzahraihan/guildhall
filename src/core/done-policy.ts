@@ -73,6 +73,54 @@ export type DoneDecision =
   | { readonly kind: 'approve' }
   | { readonly kind: 'refuse'; readonly reason: string };
 
+/** Leading-token prefixes a read-only scout probe may use. */
+const SCOUT_PROBE_PREFIXES: readonly (readonly string[])[] = [
+  ['git', 'status'],
+  ['git', 'log'],
+  ['git', 'diff'],
+  ['gh', 'issue', 'view'],
+  ['gh', 'issue', 'list'],
+  ['opencode', 'plugin', 'list'],
+  ['opencode', 'debug', 'agents'],
+];
+
+/**
+ * Flags that turn an otherwise read-only probe into a write, pager, editor,
+ * or config escape, so a scout probe carrying any of them is refused.
+ */
+const SCOUT_PROBE_REFUSED_FLAGS: ReadonlySet<string> = new Set([
+  '--output',
+  '--ext-diff',
+  '--textconv',
+  '-c',
+  '--config-env',
+  '--web',
+  '--comment',
+  '--edit',
+]);
+
+/**
+ * True only for a plain (metacharacter-free) scout recon probe: an exact
+ * leading-token prefix from {@link SCOUT_PROBE_PREFIXES} and no refused flag
+ * anywhere in the command. The adapter hook is the authority for scouts;
+ * host permissions only make these probes reachable.
+ */
+export function scoutProbeAllowed(command: string): boolean {
+  const tokens = tokenize(command);
+  if (!tokens) return false;
+  if (
+    tokens.some(
+      (token) => SCOUT_PROBE_REFUSED_FLAGS.has(token) || token.startsWith('--output='),
+    )
+  ) {
+    return false;
+  }
+  return SCOUT_PROBE_PREFIXES.some(
+    (prefix) =>
+      tokens.length >= prefix.length && prefix.every((token, index) => tokens[index] === token),
+  );
+}
+
 export function decideDone(command: string, policy: DonePolicy): DoneDecision {
   const allowlist = policy.allowlist ?? DEFAULT_DONE_ALLOWLIST;
   if (matchesAllowlist(command, allowlist)) return { kind: 'allow' };

@@ -800,7 +800,14 @@ export default Plugin.define({
     {
       await context.tool.hook('execute.before', async (event) => {
         if (event.tool === 'shell') {
-          await gateShellToolCall(toolDeps, tracker, serialize, event.sessionID, event.input);
+          await gateShellToolCall(
+            toolDeps,
+            tracker,
+            serialize,
+            event.sessionID,
+            event.input,
+            typeof event.agent === 'string' ? event.agent : undefined,
+          );
           return;
         }
         if (event.tool !== 'subagent') return;

@@ -17,7 +17,7 @@
  */
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
-import { decideDone, DONE_TIMEOUT_MS, scrubEnv } from '../core/done-policy.ts';
+import { decideDone, DONE_TIMEOUT_MS, scoutProbeAllowed, scrubEnv } from '../core/done-policy.ts';
 import { truncateOversizedOutput } from '../core/notes.ts';
 import { redactText } from '../core/redact.ts';
 import type { TierDispatchTracker } from './dispatch.ts';
@@ -68,7 +68,10 @@ export function findSessionNode(
 
 /**
  * Gate one host `shell` tool call. Unattributed calls (no node bound to the
- * session) pass through untouched. Attributed calls must pass the done
+ * session) pass through untouched, except scout calls, which fail closed:
+ * a scout (by the call's `agent`, by tracker binding `agent`, or by the
+ * attributed node's `spec.role`) may run only read-only probes
+ * (`scoutProbeAllowed`). Attributed non-scout calls must pass the done
  * policy; a refusal is ledgered, then thrown so the command never runs.
  * Allowed calls get the done timeout, and any env the tool input carries
  * is scrubbed to the allowlist in place.
@@ -79,18 +82,47 @@ export async function gateShellToolCall(
   serialize: Serialize,
   sessionID: string,
   input: unknown,
+  agent?: string,
 ): Promise<SessionNode | undefined> {
   if (typeof input !== 'object' || input === null) return undefined;
   const record = input as Record<string, unknown>;
   const command = typeof record.command === 'string' ? record.command : undefined;
   if (!command) return undefined;
   const node = findSessionNode(baseDeps, tracker, sessionID);
-  if (!node) return undefined;
+  const scoutByCaller = agent === 'scout' || tracker.resolve(sessionID)?.agent === 'scout';
+  if (!node) {
+    if (!scoutByCaller) return undefined;
+    if (!scoutProbeAllowed(command)) {
+      throw new Error(`Guildhall scout policy refused this shell command: ${command}`);
+    }
+    record.timeout = DONE_TIMEOUT_MS;
+    if ('env' in record && typeof record.env === 'object' && record.env !== null) {
+      scrubEnvInPlace(record.env as Record<string, string | undefined>);
+    }
+    return undefined;
+  }
   const deps = resolveRunDeps(baseDeps, node.planName ? { plan: node.planName } : {});
   return serialize(async () => {
     const store = openStore(deps);
     const run = store.fold();
-    if (!run.nodes[node.nodeId]) return undefined;
+    const nodeRecord = run.nodes[node.nodeId];
+    if (!nodeRecord) return undefined;
+    if (scoutByCaller || nodeRecord.spec.role === 'scout') {
+      if (!scoutProbeAllowed(command)) {
+        store.append('note_added', {
+          nodeId: node.nodeId,
+          text: `shell command refused by scout policy: ${command}`,
+        });
+        throw new Error(`Guildhall scout policy refused this shell command: ${command}`);
+      }
+      record.timeout = DONE_TIMEOUT_MS;
+      const nodeRoot = baseDeps.nodeRootForSession?.(sessionID);
+      if (nodeRoot) record.workdir = nodeRoot;
+      if ('env' in record && typeof record.env === 'object' && record.env !== null) {
+        scrubEnvInPlace(record.env as Record<string, string | undefined>);
+      }
+      return node;
+    }
     const decision = decideDone(command, {
       ...(deps.doneAllowlist ? { allowlist: deps.doneAllowlist } : {}),
       sandboxed: deps.sandboxed ?? false,
