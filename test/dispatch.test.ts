@@ -23,6 +23,7 @@ import {
   type GuildToolDeps,
 } from '../src/adapter/tools.ts';
 import { resolveGuildhallConfig } from '../src/core/config.ts';
+import { DONE_TIMEOUT_MS } from '../src/core/done-policy.ts';
 import { LedgerStore } from '../src/core/ledger/store.ts';
 import { chainExhausted, pickForFailureCount, providerFailureCounts } from '../src/core/tiers.ts';
 
@@ -113,6 +114,29 @@ describe('brief parsing and session extraction', () => {
     tracker.remember('call2', { nodeId: 'b', tier: 'fast' });
     tracker.forget('call2');
     expect(tracker.bind('call2', 'ses_2')).toBeUndefined();
+  });
+
+  it('releaseNode drops every session bound to a node in one run and nothing else', () => {
+    const tracker = new TierDispatchTracker();
+    // Worker + reviewer sessions for the same node, a same-id node in a
+    // named plan, another node, and a task binding reusing the id.
+    tracker.remember('call1', { nodeId: 'a', tier: 'standard', model: 'm1' });
+    tracker.bind('call1', 'ses_worker');
+    tracker.bindSession({ nodeId: 'a', tier: 'deep', sessionID: 'ses_reviewer' });
+    tracker.bindSession({ nodeId: 'a', tier: 'standard', sessionID: 'ses_named', planName: 'demo' });
+    tracker.bindSession({ nodeId: 'b', tier: 'fast', sessionID: 'ses_b' });
+    tracker.bindSession({ nodeId: 'a', tier: 'fast', sessionID: 'ses_task', taskId: 'a' });
+
+    expect(tracker.releaseNode('a')).toEqual(['ses_worker', 'ses_reviewer']);
+    expect(tracker.resolve('ses_worker')).toBeUndefined();
+    expect(tracker.resolve('ses_reviewer')).toBeUndefined();
+    expect(tracker.boundSessions()).toEqual(['ses_named', 'ses_b', 'ses_task']);
+
+    expect(tracker.releaseNode('a', 'demo')).toEqual(['ses_named']);
+    expect(tracker.boundSessions()).toEqual(['ses_b', 'ses_task']);
+    // Releasing again is a no-op; live bindings stay resolvable.
+    expect(tracker.releaseNode('a')).toEqual([]);
+    expect(tracker.resolve('ses_b')?.nodeId).toBe('b');
   });
 });
 
@@ -433,4 +457,158 @@ describe('plugin tier-dispatch wiring', () => {
       pushEvent(null);
     }
   }, 30_000);
+
+  it('releases tracker bindings on terminal-done and retains them while still needed', { timeout: 30_000 }, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'guildhall-dispatch-evict-'));
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    mkdirSync(join(root, '.opencode'), { recursive: true });
+    mkdirSync(join(root, '.guild', 'plans'), { recursive: true });
+    writeFileSync(
+      join(root, '.opencode', 'guildhall.jsonc'),
+      '{ "tiers": { "standard": { "models": ["m1", "m2"], "backoffMs": [1] } }, "integrations": { "sandbox": "off" } }',
+      'utf8',
+    );
+    writeFileSync(join(root, '.guild', 'plans', 'current.md'), PLAN, 'utf8');
+    // The node's done command runs for real at report time; let it pass
+    // before the brief snapshots its tamper baseline.
+    writeFileSync(join(root, 'package.json'), '{"scripts":{"test":"node --version"}}', 'utf8');
+
+    const hooks = new Map<string, (event: never) => unknown>();
+    const queue: unknown[] = [];
+    let wake: (() => void) | undefined;
+    const pushEvent = (event: unknown) => {
+      queue.push(event);
+      wake?.();
+    };
+    async function* eventStream() {
+      for (;;) {
+        if (queue.length === 0) await new Promise<void>((resolve) => (wake = resolve));
+        const nextEvent = queue.shift();
+        if (nextEvent === null) return;
+        yield nextEvent;
+      }
+    }
+    const added = new Map<string, GuildTool>();
+    const context = {
+      app: { version: '2.4.3' },
+      options: {},
+      location: { directory: root },
+      agent: { transform: () => ({ dispose() {} }) },
+      command: {
+        transform: (callback: (editor: { add(entry: unknown): void }) => void) => {
+          callback({ add: () => undefined });
+          return { dispose() {} };
+        },
+      },
+      session: { hook: () => ({ dispose() {} }), prompt: async () => undefined },
+      tool: {
+        transform: (callback: (editor: { add(entry: GuildTool): void }) => void) => {
+          callback({
+            add: (entry) => {
+              added.set(entry.name, entry);
+            },
+          });
+          return { dispose() {} };
+        },
+        hook: (name: string, callback: (event: never) => unknown) => {
+          hooks.set(name, callback);
+          return { dispose() {} };
+        },
+      },
+      shell: { hook: () => ({ dispose() {} }) },
+      event: { subscribe: () => eventStream() },
+    };
+    const cleanup = (await plugin.setup(context as never)) as (() => void) | undefined;
+    const graph = added.get('guild_graph')!;
+    const report = added.get('guild_report')!;
+    const before = hooks.get('execute.before')!;
+    const after = hooks.get('execute.after')!;
+    const fold = () =>
+      LedgerStore.open({ dir: join(root, '.guild', 'runs', 'current'), runId: 'current', now: () => 0 }).fold();
+
+    // Shell attribution is the observable: an attributed call gets the done
+    // timeout stamped on its input; an unattributed one passes untouched.
+    // The reviewer session below exists only in the tracker (the ledger
+    // binds the worker session), so its probe isolates tracker retention.
+    const shellProbe = async (sessionID: string): Promise<Record<string, unknown>> => {
+      const input: Record<string, unknown> = { command: 'npm run test' };
+      await before({ tool: 'shell', id: `probe-${sessionID}`, sessionID, messageID: 'mp', input } as never);
+      return input;
+    };
+    const dispatch = async (callID: string, briefText: string, childSessionID: string) => {
+      const input: Record<string, unknown> = { prompt: briefText };
+      await before({ tool: 'subagent', id: callID, sessionID: 'gm', agent: 'guildmaster', messageID: 'm1', input } as never);
+      await after({
+        tool: 'subagent',
+        id: callID,
+        sessionID: 'gm',
+        agent: 'guildmaster',
+        messageID: 'm1',
+        input,
+        status: 'completed',
+        result: { sessionID: childSessionID },
+      } as never);
+    };
+
+    try {
+      expect((await graph.execute({ action: 'next' }, { sessionID: 'gm' })).output).toContain('ready: a');
+      const brief = await graph.execute({ action: 'brief', nodeId: 'a' }, { sessionID: 'gm' });
+      await dispatch('call1', brief.output, 'ses_child1');
+
+      // Retained while the worker is still working: the ledger has no
+      // sessionID for the node yet, so attribution is tracker-only.
+      expect((await shellProbe('ses_child1')).timeout).toBe(DONE_TIMEOUT_MS);
+
+      // Report settles into verifying (unsandboxed runs always review); the
+      // completed-report after-hook must NOT evict yet.
+      await report.execute({ nodeId: 'a', status: 'done', summary: 'built it' }, { sessionID: 'ses_child1' });
+      expect(fold().nodes.a!.state.state).toBe('verifying');
+      await after({
+        tool: 'guild_report',
+        id: 'rep1',
+        sessionID: 'ses_child1',
+        messageID: 'm1',
+        input: { nodeId: 'a' },
+        status: 'completed',
+        result: { output: 'node a: reported done - flagged for independent review' },
+      } as never);
+
+      // The reviewer dispatches against the verifying node and is bound;
+      // retained while review is still owed.
+      const reviewBrief = await graph.execute({ action: 'brief', nodeId: 'a' }, { sessionID: 'gm' });
+      expect(reviewBrief.output).toContain('# Review a');
+      await dispatch('call2', reviewBrief.output, 'ses_rev');
+      expect((await shellProbe('ses_rev')).timeout).toBe(DONE_TIMEOUT_MS);
+
+      // Approval records terminal-done, but the binding is released by the
+      // verdict path (the completed guild_graph after-hook), not eagerly.
+      const review = await graph.execute(
+        { action: 'review', nodeId: 'a', verdict: 'approve', summary: 'checked' },
+        { sessionID: 'ses_rev' },
+      );
+      expect(review.output).toContain('review approved');
+      expect(fold().nodes.a!.state.state).toBe('done');
+      expect((await shellProbe('ses_rev')).timeout).toBe(DONE_TIMEOUT_MS);
+
+      await after({
+        tool: 'guild_graph',
+        id: 'rev1',
+        sessionID: 'ses_rev',
+        messageID: 'm2',
+        input: { action: 'review', nodeId: 'a' },
+        status: 'completed',
+        result: { output: 'node a: review approved by arbiter' },
+      } as never);
+
+      // Released: the reviewer session is no longer attributed to the node.
+      expect((await shellProbe('ses_rev')).timeout).toBeUndefined();
+      // The worker session was released with the node too; shell attribution
+      // still works for it via the ledger fallback (sessionID recorded at
+      // report), which is exactly why eviction is safe in the default run.
+      expect((await shellProbe('ses_child1')).timeout).toBe(DONE_TIMEOUT_MS);
+    } finally {
+      cleanup?.();
+      pushEvent(null);
+    }
+  });
 });

@@ -127,6 +127,23 @@ export class TierDispatchTracker {
     this.bound.delete(sessionID);
   }
 
+  /**
+   * Drop every session bound to one node in one run (worker and reviewer
+   * sessions alike), returning the released session ids. Task bindings and
+   * other nodes/runs are untouched, so callers can evict a node once its
+   * outcome is terminal without disturbing work still in flight.
+   */
+  releaseNode(nodeId: string, planName?: string): string[] {
+    const released: string[] = [];
+    for (const [sessionID, binding] of this.bound) {
+      if (binding.taskId === undefined && binding.nodeId === nodeId && binding.planName === planName) {
+        this.bound.delete(sessionID);
+        released.push(sessionID);
+      }
+    }
+    return released;
+  }
+
   /** Child session ids currently bound to a dispatch (issue #9: /stop). */
   boundSessions(): string[] {
     return [...this.bound.keys()];
