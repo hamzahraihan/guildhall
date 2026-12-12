@@ -3,7 +3,7 @@
   "configVersion": 0,
   "workspaces": {
     "": {
-      "name": "opencode-guildhall",
+      "name": "@hamzahraihan/guildhall",
       "dependencies": {
         "@opencode/plugin": "^2.0.12",
         "@opentui/core": "^0.9.17",
