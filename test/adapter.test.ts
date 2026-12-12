@@ -1526,6 +1526,43 @@ describe('ledger cache (ledger-cache)', () => {
     expect(afterSecondAppend.output).toMatch(/\ba\s+failed/);
   });
 
+  it('never serves stale state when an append lands mid-seed, between fingerprint capture and the read', async () => {
+    const { deps } = fixture();
+    // Pre-seed the ledger on disk with a throwaway toolset, so a FRESH
+    // state's first read is a cache seed over a non-empty ledger.
+    const seeder = createGuildTools(deps).find((entry) => entry.name === 'guild_graph')!;
+    await seeder.execute({ action: 'next' }, {});
+
+    const state = createToolsState(deps);
+    const graph = createGuildTools(deps, state).find((entry) => entry.name === 'guild_graph')!;
+    const originalReadAll = LedgerStore.prototype.readAll;
+    let appended = false;
+    LedgerStore.prototype.readAll = function (this: LedgerStore) {
+      const events = originalReadAll.call(this);
+      if (!appended) {
+        appended = true;
+        // Another writer appends AFTER this read captured its events but
+        // BEFORE seedRunCache can key the cache: with a post-read
+        // fingerprint the cache would be keyed by this append's tail while
+        // holding pre-append state, and serve it stale forever.
+        LedgerStore.open({ dir: deps.runDir, runId: deps.runId, now: () => 0 }).append('usage', {
+          id: 'a',
+          tokens: 99,
+        });
+      }
+      return events;
+    };
+    try {
+      const during = await graph.execute({ action: 'status' }, {});
+      expect(appended).toBe(true);
+      expect(during.output).toContain('tokens: 99');
+    } finally {
+      LedgerStore.prototype.readAll = originalReadAll;
+    }
+    const after = await graph.execute({ action: 'status' }, {});
+    expect(after.output).toContain('tokens: 99');
+  });
+
   it('gitChangedPaths resolves changed paths asynchronously and rejects outside a repo', async () => {
     const root = mkdtempSync(join(tmpdir(), 'guildhall-gitpaths-'));
     execFileSync('git', ['init', '-q'], { cwd: root });

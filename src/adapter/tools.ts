@@ -1907,11 +1907,17 @@ function runCacheFor(state: ToolsState): Map<string, RunCacheEntry> {
 }
 
 function seedRunCache(deps: GuildToolDeps, store: LedgerStore): RunCacheEntry {
+  // Fingerprint BEFORE the read (as in the delta path): an append landing
+  // during/after `readAll()` then changes the on-disk fingerprint away from
+  // this key, so the next refresh delta-folds it instead of serving the
+  // seeded (pre-append) state forever.
+  const fingerprint = store.tailFingerprint();
+  const snapshotSeq = store.snapshotSeq();
   const events = store.readAll();
   return {
     seq: events.length > 0 ? events[events.length - 1]!.seq : 0,
-    snapshotSeq: store.snapshotSeq(),
-    fingerprint: store.tailFingerprint(),
+    snapshotSeq,
+    fingerprint,
     state: events.length > 0 ? foldLedger(events) : emptyRunState(deps.runId),
     providerFailures: providerFailureCounts(events),
     activity: nodeActivity(events),
