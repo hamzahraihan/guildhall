@@ -291,11 +291,20 @@ describe('adapter tools', () => {
       { action: 'read', resource: '*.env.example', effect: 'allow' },
       { action: 'edit', resource: '*', effect: 'deny' },
       { action: 'shell', resource: '*', effect: 'deny' },
+      { action: 'shell', resource: 'git status*', effect: 'allow' },
+      { action: 'shell', resource: 'git log*', effect: 'allow' },
+      { action: 'shell', resource: 'git diff*', effect: 'allow' },
+      { action: 'shell', resource: 'gh issue view*', effect: 'allow' },
+      { action: 'shell', resource: 'gh issue list*', effect: 'allow' },
+      { action: 'shell', resource: 'opencode plugin list*', effect: 'allow' },
+      { action: 'shell', resource: 'opencode debug agents*', effect: 'allow' },
       { action: 'subagent', resource: '*', effect: 'deny' },
       { action: 'external_directory', resource: '*', effect: 'allow' },
     ]);
     // The scout allow comes AFTER the base `ask`, so external reads do not
-    // prompt, while edit/shell/subagent denies still guard the boundary.
+    // prompt, while edit/subagent denies still guard the boundary. Shell
+    // probe allows follow the shell deny (last match wins); the plugin
+    // hook gate remains the authority for which probes may run.
     const scoutPermissions = scout.permissions!;
     const askIndex = scoutPermissions.findIndex(
       (p) => p.action === 'external_directory' && p.effect === 'ask',

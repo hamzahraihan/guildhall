@@ -127,8 +127,8 @@ async function setupHost(options: Record<string, unknown> = {}) {
       result: { output: `child ${childSessionID} started` },
     } as never);
   };
-  const shell = (sessionID: string, input: Record<string, unknown>, id = 's1') =>
-    before({ tool: 'shell', id, sessionID, agent: 'construct', messageID: 'm1', input } as never) as Promise<void>;
+  const shell = (sessionID: string, input: Record<string, unknown>, id = 's1', agent = 'construct') =>
+    before({ tool: 'shell', id, sessionID, agent, messageID: 'm1', input } as never) as Promise<void>;
 
   return { root, graph, report, before, after, sessionHooks, shellHooks, runDir, fold, dispatchWorker, shell };
 }
@@ -166,6 +166,50 @@ describe('shell tool enforcement (issue #8)', () => {
     const stranger: Record<string, unknown> = { command: 'git status' };
     await host.shell('ses_stranger', stranger);
     expect(stranger.timeout).toBeUndefined();
+  });
+
+  it('gates scout probes fail-closed for unattributed scout calls', async () => {
+    const host = await setupHost();
+
+    const allowed: Record<string, unknown> = {
+      command: 'git status',
+      env: { PATH: 'x', GITHUB_TOKEN: 'secret' },
+    };
+    await host.shell('ses_scout', allowed, 's1', 'scout');
+    expect(allowed.timeout).toBe(300_000);
+    expect(allowed.env).toEqual({ PATH: 'x' });
+
+    const viewed: Record<string, unknown> = { command: 'gh issue view 1' };
+    await host.shell('ses_scout', viewed, 's2', 'scout');
+    expect(viewed.timeout).toBe(300_000);
+
+    await expect(host.shell('ses_scout', { command: 'rm x' }, 's3', 'scout')).rejects.toThrow(/scout policy/);
+    await expect(host.shell('ses_scout', { command: 'git status; rm x' }, 's4', 'scout')).rejects.toThrow(
+      /scout policy/,
+    );
+    await expect(
+      host.shell('ses_scout', { command: 'git diff --output=x' }, 's5', 'scout'),
+    ).rejects.toThrow(/scout policy/);
+    await expect(host.shell('ses_scout', { command: 'gh issue create' }, 's6', 'scout')).rejects.toThrow(
+      /scout policy/,
+    );
+  });
+
+  it('gates attributed scout probes and ledgers refusals', async () => {
+    const host = await setupHost();
+    await host.graph.execute({ action: 'next' }, { sessionID: 'gm' });
+    await host.dispatchWorker('ses_worker');
+
+    const allowed: Record<string, unknown> = { command: 'git log --oneline -1' };
+    await host.shell('ses_worker', allowed, 's1', 'scout');
+    expect(allowed.timeout).toBe(300_000);
+
+    await expect(host.shell('ses_worker', { command: 'rm x' }, 's2', 'scout')).rejects.toThrow(/scout policy/);
+    const events = LedgerStore.open({ dir: host.runDir, runId: 'current', now: () => 0 }).readAll();
+    const notes = events
+      .filter((event) => event.type === 'note_added')
+      .map((event) => (event.payload as { text?: string }).text ?? '');
+    expect(notes.some((text) => text.includes('scout policy') && text.includes('rm x'))).toBe(true);
   });
 
   it('attributes by ledger-bound session when the tracker has no binding', async () => {

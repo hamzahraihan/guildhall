@@ -4,6 +4,7 @@ import {
   decideDone,
   DEFAULT_DONE_ALLOWLIST,
   matchesAllowlist,
+  scoutProbeAllowed,
   scrubEnv,
   tokenize,
 } from '../src/core/done-policy.ts';
@@ -66,6 +67,49 @@ describe('decideDone', () => {
   it('refuses in quest mode even with a sandbox', () => {
     const decision = decideDone('rm -rf dist', { sandboxed: true, quest: true });
     expect(decision.kind).toBe('refuse');
+  });
+});
+
+describe('scoutProbeAllowed', () => {
+  it('allows each listed read-only probe prefix', () => {
+    for (const command of [
+      'git status',
+      'git status --porcelain',
+      'git log --oneline -5',
+      'git diff',
+      'git diff HEAD -- src/core/done-policy.ts',
+      'gh issue view 1',
+      'gh issue list --limit 5',
+      'opencode plugin list',
+      'opencode debug agents',
+    ]) {
+      expect(scoutProbeAllowed(command), command).toBe(true);
+    }
+  });
+
+  it('refuses metacharacter chaining', () => {
+    expect(scoutProbeAllowed('git status; rm x')).toBe(false);
+    expect(scoutProbeAllowed('git status $(x)')).toBe(false);
+    expect(scoutProbeAllowed('git status && rm x')).toBe(false);
+    expect(scoutProbeAllowed('git log | tee out.txt')).toBe(false);
+  });
+
+  it('refuses escape flags', () => {
+    expect(scoutProbeAllowed('git diff --output=x')).toBe(false);
+    expect(scoutProbeAllowed('git diff --output x')).toBe(false);
+    expect(scoutProbeAllowed('git -c core.fsmonitor=x status')).toBe(false);
+    expect(scoutProbeAllowed('git status -c core.fsmonitor=x')).toBe(false);
+    expect(scoutProbeAllowed('git log --ext-diff')).toBe(false);
+    expect(scoutProbeAllowed('gh issue view 1 --web')).toBe(false);
+    expect(scoutProbeAllowed('gh issue view 1 --comment hi')).toBe(false);
+  });
+
+  it('refuses non-listed commands', () => {
+    expect(scoutProbeAllowed('gh issue create')).toBe(false);
+    expect(scoutProbeAllowed('git push')).toBe(false);
+    expect(scoutProbeAllowed('cat x')).toBe(false);
+    expect(scoutProbeAllowed('opencode debug config')).toBe(false);
+    expect(scoutProbeAllowed('')).toBe(false);
   });
 });
 
