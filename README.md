@@ -153,10 +153,44 @@ the file. Keys: `tiers` (model fallback chains per tier), `shell`, `cue`,
 `extends`; switch live with `/preset <name>`), `notifications` (lifecycle toasts, default on),
 `caps` (`maxNodes`, `maxAttempts`, `maxTokens`), `doneAllowlist`, `agents`
 (`cartographer`, `arbiter`, `designer`, `observer` toggles and per-agent
-`{enabled, model}` pins), `paths` (`plansDir`, `runsDir`),
-`ledger.snapshotEvery`, and `integrations` (`sandbox`, `workspace`:
-`auto`, `off`, or a provider name). Unknown keys warn; invalid values fail
-plugin load with the file and key named. See `docs/spec.md` section 9.
+`{enabled, model}` pins), `skills` (per-agent skill grants),
+`paths` (`plansDir`, `runsDir`), `ledger.snapshotEvery`, `preset` /
+`presets` (named config overlays), and `integrations` (`sandbox`,
+`workspace`: `auto`, `off`, or a provider name). Unknown keys warn; invalid
+values fail plugin load with the file and key named. See
+`docs/spec.md` section 9.
+
+`guildhall.schema.json` at the repo root is the published JSON Schema for
+this file. Point your editor at it with a `$schema` key —
+
+```jsonc
+{ "$schema": "./guildhall.schema.json", "cue": "quest" }
+```
+
+(in a local checkout, that repo-root path; from an installed package,
+point `$schema` at wherever you keep the schema file). `$schema` is
+editor-only: Guildhall ignores it (no unknown-key
+warning at load), and completion/validation in the editor comes from the
+schema. The schema's property keys mirror the core validator exactly — a
+test in `test/config.test.ts` asserts parity at every level (`$schema` is
+the one intentional schema-only key) — so a config the schema accepts is a
+config the validator accepts, and vice versa.
+
+Live reload: the plugin re-reads `guildhall.jsonc` every ~2 s and applies
+agent toggles/model pins (via `agent.reload()`), the `preset` selector,
+`tier` chains, `caps`, `doneAllowlist`, and `cue` to subsequent dispatches,
+verifications, and prompts only — never retroactively. A lowered
+`caps.maxNodes` below an in-flight plan's size surfaces as a plan-limit
+error on the next `guild_graph` call rather than silently overshooting the
+cap; a `cue` set through plugin options overrides the file and stays fixed.
+Anything bound at setup applies at the next run start (plugin reload)
+instead: `paths`/`planPath`, `shell`, integration provider detection
+(sandbox/workspace), `ledger.snapshotEvery`, skills registration and
+grants, the `notifications` toggle, and the session-event subscription
+that enabling tier chains after startup would need (the next dispatch
+already uses the new chains; only async provider-failure marking via the
+event stream waits for reload). Malformed edits keep the last good config
+and warn once per distinct error.
 
 When a tier chain is configured (`tiers.standard: ["model-a", "model-b"]`,
 `backoffMs` between steps), a provider failure (429/5xx/timeout/unavailable

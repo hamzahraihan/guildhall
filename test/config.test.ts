@@ -3,13 +3,15 @@
  * unknown-key warnings, global/project merge precedence, file discovery in
  * the adapter, and plugin wiring (cue + caps reach the tools).
  */
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it, vi } from 'vitest';
 import { loadGuildhallConfig } from '../src/adapter/config.ts';
 import plugin from '../src/adapter/plugin.ts';
-import { ConfigError, parseJsonc, resolveGuildhallConfig } from '../src/core/config.ts';
+import { ConfigError, SKILL_GRANT_AGENTS, parseJsonc, resolveGuildhallConfig } from '../src/core/config.ts';
 import { DEFAULT_DONE_ALLOWLIST } from '../src/core/done-policy.ts';
 import { parsePlanFile } from '../src/core/plan.ts';
 
@@ -548,6 +550,99 @@ describe('presets', () => {
   });
 });
 
+describe('guildhall.schema.json parity with the core validator', () => {
+  // The schema is published for editors; this suite keeps it in lockstep with
+  // src/core/config.ts by extracting the validator's own key sets from its
+  // source and comparing them, level by level, to the schema's properties.
+  // "$schema" is the one intentional schema-only top-level key (an editor
+  // directive the plugin ignores); everything else must match exactly.
+  const schemaPath = fileURLToPath(new URL('../guildhall.schema.json', import.meta.url));
+  const validatorPath = fileURLToPath(new URL('../src/core/config.ts', import.meta.url));
+  const validatorSource = readFileSync(validatorPath, 'utf8');
+  const schema = JSON.parse(readFileSync(schemaPath, 'utf8')) as {
+    $schema: string;
+    additionalProperties: boolean;
+    properties: Record<string, { type?: string }>;
+    $defs: Record<string, Record<string, unknown>>;
+  };
+
+  function defProperties(name: string): Record<string, unknown> {
+    const def = schema.$defs[name];
+    expect(def, `schema $defs.${name}`).toBeDefined();
+    return def!['properties'] as Record<string, unknown>;
+  }
+
+  function objectVariant(name: string): Record<string, unknown> {
+    const variants = schema.$defs[name]!['anyOf'] as Array<Record<string, unknown>>;
+    const variant = variants.find((entry) => entry['type'] === 'object');
+    expect(variant, `schema $defs.${name} object variant`).toBeDefined();
+    return variant!;
+  }
+
+  function quotedStrings(fragment: string): string[] {
+    return [...fragment.matchAll(/'([^']+)'/g)].map((match) => match[1]!);
+  }
+
+  function namedKeySet(name: string): string[] {
+    const match = new RegExp(`const ${name} = new Set\\(\\[([\\s\\S]*?)\\]\\);`).exec(validatorSource);
+    if (!match) throw new Error(`validator key set ${name} not found in src/core/config.ts`);
+    return quotedStrings(match[1]!);
+  }
+
+  function keySetContaining(sentinel: string): string[] {
+    for (const match of validatorSource.matchAll(/new Set(?:<[^>]*>)?\(\[([\s\S]*?)\]\)/g)) {
+      const keys = quotedStrings(match[1]!);
+      if (keys.includes(sentinel)) return keys;
+    }
+    throw new Error(`validator key set containing "${sentinel}" not found in src/core/config.ts`);
+  }
+
+  const sorted = (values: Iterable<string>): string[] => [...values].sort();
+
+  it('is a self-describing JSON Schema with a $schema property', () => {
+    expect(schema.$schema).toBe('https://json-schema.org/draft/2020-12/schema');
+    expect(schema.properties['$schema']?.type).toBe('string');
+    expect(schema.additionalProperties).toBe(false);
+  });
+
+  it('matches the validator key sets at every level', () => {
+    expect(sorted(Object.keys(schema.properties).filter((key) => key !== '$schema'))).toEqual(
+      sorted(namedKeySet('TOP_LEVEL_KEYS')),
+    );
+    expect(sorted(Object.keys(defProperties('presetEntry')))).toEqual(sorted(namedKeySet('PRESET_ENTRY_KEYS')));
+    const tierNames = /const TIER_NAMES[^=]*=\s*\[([^\]]*)\]/.exec(validatorSource);
+    if (!tierNames) throw new Error('TIER_NAMES not found in src/core/config.ts');
+    expect(sorted(Object.keys(defProperties('tiers')))).toEqual(sorted(quotedStrings(tierNames[1]!)));
+    expect(sorted(Object.keys(objectVariant('tierChain')['properties'] as Record<string, unknown>))).toEqual(
+      sorted(keySetContaining('exhaustedBackoffMs')),
+    );
+    expect(sorted(Object.keys(defProperties('caps')))).toEqual(sorted(keySetContaining('maxTokens')));
+    expect(sorted(Object.keys(defProperties('agents')))).toEqual(sorted(keySetContaining('cartographer')));
+    expect(sorted(Object.keys(objectVariant('agentToggle')['properties'] as Record<string, unknown>))).toEqual(
+      sorted(keySetContaining('enabled')),
+    );
+    expect(sorted(Object.keys(defProperties('skills')))).toEqual(sorted(SKILL_GRANT_AGENTS));
+    expect(sorted(Object.keys(defProperties('paths')))).toEqual(sorted(keySetContaining('plansDir')));
+    expect(sorted(Object.keys(defProperties('ledger')))).toEqual(sorted(keySetContaining('snapshotEvery')));
+    expect(sorted(Object.keys(defProperties('integrations')))).toEqual(sorted(keySetContaining('workspace')));
+  });
+
+  it('rejects unknown keys in every object section (additionalProperties: false)', () => {
+    for (const name of ['tiers', 'caps', 'agents', 'skills', 'paths', 'ledger', 'integrations', 'presetEntry']) {
+      expect(schema.$defs[name]!['additionalProperties'], `$defs.${name}`).toBe(false);
+    }
+    expect(objectVariant('tierChain')['additionalProperties']).toBe(false);
+    expect(objectVariant('agentToggle')['additionalProperties']).toBe(false);
+  });
+
+  it('accepts a $schema key in guildhall.jsonc without failing resolution', () => {
+    const { config } = resolveGuildhallConfig([
+      { source: 'c.jsonc', text: '{ "$schema": "./guildhall.schema.json", "cue": "gq" }' },
+    ]);
+    expect(config.cue).toBe('gq');
+  });
+});
+
 describe('adapter file discovery', () => {
   it('prefers the project file over the global file and reports sources', () => {
     const root = tempDir('guildhall-config-root-');
@@ -656,5 +751,171 @@ describe('plugin wiring', () => {
     expect(graph).toBeDefined();
     await expect(graph!.execute({ action: 'next' }, {} as never)).rejects.toThrow(/over the 1-node limit/);
     expect(existsSync(join(root, '.guild', 'runs', 'current'))).toBe(false);
+  });
+
+  it('does not warn about the editor-only $schema key at plugin load', async () => {
+    const root = tempDir('guildhall-config-schema-');
+    mkdirSync(join(root, '.opencode'), { recursive: true });
+    writeFileSync(
+      join(root, '.opencode', 'guildhall.jsonc'),
+      '{ "$schema": "./guildhall.schema.json", "cue": "gq", "integrations": { "sandbox": "off" } }',
+      'utf8',
+    );
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const context = {
+      app: { version: '2.4.3' },
+      options: { agentPollMs: 0 },
+      location: { directory: root },
+      agent: { transform: () => ({ dispose() {} }) },
+      command: { transform: () => ({ dispose() {} }) },
+      session: { hook: () => ({ dispose() {} }) },
+      tool: { transform: () => ({ dispose() {} }), hook: () => ({ dispose() {} }) },
+      shell: { hook: () => ({ dispose() {} }) },
+    };
+    try {
+      await plugin.setup(context as never);
+      expect(warn.mock.calls.some((call) => String(call[0]).includes('"$schema"'))).toBe(false);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('applies tier chains, caps, done allowlist and cue live via the config poll', async () => {
+    const root = tempDir('guildhall-config-live-');
+    // Brief composition reads `git status` for the changed-paths baseline.
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    mkdirSync(join(root, '.opencode'), { recursive: true });
+    mkdirSync(join(root, 'plans'), { recursive: true });
+    writeFileSync(
+      join(root, 'plans', 'current.md'),
+      [
+        '# Plan',
+        '',
+        '```guild-graph',
+        'nodes:',
+        '  - id: a',
+        '    role: construct',
+        '    goal: Look.',
+        '    writes: [src/**]',
+        '    done: node --version',
+        '  - id: b',
+        '    role: scout',
+        '    goal: Also look.',
+        '```',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    const configPath = join(root, '.opencode', 'guildhall.jsonc');
+    const liveConfig = (overrides: string): string =>
+      `{ "cue": "livecue", "caps": { "maxNodes": 24 }, "doneAllowlist": ["node *"], ` +
+      `"tiers": { "standard": ["live-model"] }, "paths": { "plansDir": "plans" }, ` +
+      `"integrations": { "sandbox": "off" }${overrides} }`;
+    writeFileSync(
+      configPath,
+      '{ "cue": "gq", "caps": { "maxNodes": 24 }, "doneAllowlist": ["boguscheck *"], ' +
+        '"tiers": { "standard": ["old-model"] }, "paths": { "plansDir": "plans" }, ' +
+        '"integrations": { "sandbox": "off" } }',
+      'utf8',
+    );
+
+    type CapturedTool = {
+      name: string;
+      execute: (input: Record<string, unknown>, ctx: never) => Promise<{ output: string }>;
+    };
+    const added: CapturedTool[] = [];
+    const promptHooks: Array<(input: { sessionID: string; prompt: { text: string } }) => void> = [];
+    const toolHooks = new Map<string, (event: never) => unknown>();
+    let reloads = 0;
+    const context = {
+      app: { version: '2.4.3' },
+      options: { agentPollMs: 15 },
+      location: { directory: root },
+      agent: {
+        transform: () => ({ dispose() {} }),
+        reload: async () => {
+          reloads += 1;
+        },
+      },
+      command: { transform: () => ({ dispose() {} }) },
+      session: {
+        hook: (_name: string, callback: (input: { sessionID: string; prompt: { text: string } }) => void) => {
+          promptHooks.push(callback);
+          return { dispose() {} };
+        },
+      },
+      tool: {
+        transform: (callback: (editor: { add(tool: unknown): void }) => void) => {
+          callback({ add: (entry) => added.push(entry as CapturedTool) });
+        },
+        hook: (name: string, callback: (event: never) => unknown) => {
+          toolHooks.set(name, callback);
+          return { dispose() {} };
+        },
+      },
+      shell: { hook: () => ({ dispose() {} }) },
+    };
+    const cleanup = (await plugin.setup(context as never)) as (() => void) | undefined;
+    const waitForReloads = async (count: number): Promise<void> => {
+      const deadline = Date.now() + 3000;
+      while (Date.now() < deadline && reloads < count) {
+        await new Promise((resolve) => setTimeout(resolve, 15));
+      }
+    };
+    try {
+      const graph = added.find((tool) => tool.name === 'guild_graph');
+      const report = added.find((tool) => tool.name === 'guild_report');
+      expect(graph).toBeDefined();
+      expect(report).toBeDefined();
+      await graph!.execute({ action: 'next' }, {} as never);
+
+      // Rewrite guildhall.jsonc: cue, tier chain and done allowlist change.
+      writeFileSync(configPath, liveConfig(''), 'utf8');
+      await waitForReloads(1);
+      expect(reloads).toBeGreaterThanOrEqual(1);
+
+      // Cue: only the new word triggers the quest rewrite now.
+      const runPromptHooks = (input: { sessionID: string; prompt: { text: string } }) => {
+        for (const hook of promptHooks) hook(input);
+      };
+      const newCueInput = { sessionID: 's1', prompt: { text: 'livecue fix the parser' } };
+      runPromptHooks(newCueInput);
+      expect(newCueInput.prompt.text).toContain('Quest (cue "livecue")');
+      const oldCueInput = { sessionID: 's2', prompt: { text: 'gq fix the parser' } };
+      runPromptHooks(oldCueInput);
+      expect(oldCueInput.prompt.text).toBe('gq fix the parser');
+
+      // Tier chains: the next dispatch picks the live chain's first model.
+      const brief = await graph!.execute({ action: 'brief', nodeId: 'a' }, {} as never);
+      const dispatchInput: Record<string, unknown> = { prompt: brief.output };
+      const before = toolHooks.get('execute.before');
+      expect(before).toBeDefined();
+      await before!(
+        {
+          tool: 'subagent',
+          id: 'call-live',
+          sessionID: 'gm',
+          agent: 'guildmaster',
+          messageID: 'm1',
+          input: dispatchInput,
+        } as never,
+      );
+      expect(dispatchInput['model']).toBe('live-model');
+
+      // Done allowlist: "node --version" was refused under the old list
+      // (boguscheck only, no sandbox) and runs under the live one.
+      const reportResult = await report!.execute({ nodeId: 'a', status: 'done', summary: 'looked' }, {} as never);
+      expect(reportResult.output).toContain('reported done');
+      expect(reportResult.output).not.toContain('failed');
+
+      // Caps: lowering maxNodes below the plan size fails the next plan
+      // parse instead of silently dispatching beyond the new cap.
+      writeFileSync(configPath, liveConfig('').replace('"maxNodes": 24', '"maxNodes": 1'), 'utf8');
+      await waitForReloads(2);
+      expect(reloads).toBeGreaterThanOrEqual(2);
+      await expect(graph!.execute({ action: 'next' }, {} as never)).rejects.toThrow(/over the 1-node limit/);
+    } finally {
+      cleanup?.();
+    }
   });
 });
