@@ -48,6 +48,29 @@ describe('matchesAllowlist', () => {
     expect(matchesAllowlist('make test', ['make test'])).toBe(true);
     expect(matchesAllowlist('make test', DEFAULT_DONE_ALLOWLIST)).toBe(false);
   });
+
+  it('sees mutations of a custom allowlist array between calls', () => {
+    const allowlist = ['make test'];
+    expect(matchesAllowlist('make test', allowlist)).toBe(true);
+    allowlist[0] = 'make build';
+    expect(matchesAllowlist('make test', allowlist)).toBe(false);
+    expect(matchesAllowlist('make build', allowlist)).toBe(true);
+    allowlist.push('make lint');
+    expect(matchesAllowlist('make lint', allowlist)).toBe(true);
+    // The default allowlist is unaffected by custom-list churn.
+    expect(matchesAllowlist('npm run test')).toBe(true);
+  });
+
+  it('stays correct after custom-allowlist cache churn beyond the bound (16 entries)', () => {
+    for (let i = 0; i < 40; i++) {
+      expect(matchesAllowlist(`tool${i} test`, [`tool${i} test`])).toBe(true);
+      expect(matchesAllowlist(`tool${i} test`, [`tool${i} build`])).toBe(false);
+    }
+    // Evicted entries recompute to the same result as uncached.
+    expect(matchesAllowlist('tool0 test', ['tool0 test'])).toBe(true);
+    expect(matchesAllowlist('tool39 test', ['tool39 test'])).toBe(true);
+    expect(matchesAllowlist('npm run test')).toBe(true);
+  });
 });
 
 describe('decideDone', () => {
@@ -136,6 +159,17 @@ describe('scrubEnv', () => {
 
   it('drops undefined values', () => {
     expect(scrubEnv({ PATH: '/bin', HOME: undefined })).toEqual({ PATH: '/bin' });
+  });
+
+  it('re-reads a mutated env object between calls', () => {
+    const env: Record<string, string | undefined> = { PATH: '/bin', SECRET_KEY: 's' };
+    expect(scrubEnv(env)).toEqual({ PATH: '/bin' });
+    env.PATH = '/usr/bin';
+    env.HOME = '/home/x';
+    env.SECRET_KEY = 'rotated';
+    expect(scrubEnv(env)).toEqual({ PATH: '/usr/bin', HOME: '/home/x' });
+    env.HOME = undefined;
+    expect(scrubEnv(env)).toEqual({ PATH: '/usr/bin' });
   });
 
   it('exports the 300 second done timeout', () => {
