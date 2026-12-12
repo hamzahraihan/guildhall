@@ -60,10 +60,10 @@ The plugin registers two tools, `guild_graph` (next/status/brief) and
 `/execute`, `/quest` and (when presets are defined) `/preset` commands. It also
 registers the Guildmaster, Scout and Construct agents itself through the
 agent editor (v2 has no agent markdown directory), and defines two
-specialist subagents in the same registry: Designer (UI/UX lane,
-edit-scoped within a node's write set, `subagent` denied) and Observer
+specialist subagents in the same registry: Artificer (UI/UX lane,
+edit-scoped within a node's write set, `subagent` denied) and Chronicler
 (read-only vision lane for images and UI screenshots, `subagent` denied;
-its model is chosen with the per-agent `agents.observer.model` pin).
+its model is chosen with the per-agent `agents.chronicler.model` pin).
 
 ### Install
 
@@ -218,7 +218,7 @@ the file. Keys: `tiers` (model fallback chains per tier), `shell`, `cue`,
 `preset`/`presets` (named partial-config profiles with optional
 `extends`; switch live with `/preset <name>`), `notifications` (lifecycle toasts, default on),
 `caps` (`maxNodes`, `maxAttempts`, `maxTokens`), `doneAllowlist`, `agents`
-(`cartographer`, `arbiter`, `designer`, `observer` toggles and per-agent
+(`cartographer`, `arbiter`, `artificer`, `chronicler` toggles and per-agent
 `{enabled, model}` pins, plus `{prompt, promptAppend}` prompt overrides on
 built-ins and full custom-agent definitions under any other id — see
 "Custom agents and prompt overrides" above), `skills` (per-agent skill grants),
@@ -226,7 +226,11 @@ built-ins and full custom-agent definitions under any other id — see
 `presets` (named config overlays), and `integrations` (`sandbox`,
 `workspace`: `auto`, `off`, or a provider name). Unknown keys warn; invalid
 values fail plugin load with the file and key named. See
-`docs/spec.md` section 9.
+`docs/spec.md` section 9. The pre-rename `agents.designer`/`agents.observer`
+keys still work with a deprecation warning: boolean and
+`{enabled, model, prompt, promptAppend}` entries map onto
+`artificer`/`chronicler` (the new key wins when both are present), while an
+entry containing `system` registers as a legacy custom agent under the old id.
 
 `guildhall.schema.json` at the repo root is the published JSON Schema for
 this file. Point your editor at it with a `$schema` key —
