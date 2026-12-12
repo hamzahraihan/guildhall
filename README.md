@@ -72,7 +72,7 @@ your project root, or the global config):
 
 ```jsonc
 {
-  "plugins": [{ "package": "opencode-guildhall", "options": {} }]
+  "plugins": [{ "package": "@hamzahraihan/guildhall", "options": {} }]
 }
 ```
 

@@ -4,6 +4,43 @@ All notable changes to Guildhall are documented here, following
 [Keep a Changelog](https://keepachangelog.com/) and
 [Semantic Versioning](https://semver.org/).
 
+## [1.1.0] - 2026-12-12
+
+### Added
+
+- Interactive TUI sidebar: expandable agent sections with per-agent
+  session counts, click a session to open that subagent's view, hover
+  painting on agent and session rows, custom-agent rows, and a State
+  toggle row in the expanded agent view.
+- Live agent toggles: the ~2 s `guildhall.jsonc` config poll applies
+  enable/disable changes to built-in and custom agents without a
+  restart.
+- Per-agent model pins: `agents.<id>` accepts `{ enabled, model }`,
+  applied live (with clearing) via the same poll.
+- Custom agents in `guildhall.jsonc`: any non-built-in `agents.<id>`
+  with a `description` and `system` prompt registers as an agent;
+  built-ins accept `prompt` (replace) and `promptAppend` overrides.
+- `/preset` switcher command plus a sidebar Preset row: switching
+  persists the top-level `preset` selector and applies live.
+- All six bundled skills wired for host registration (`interview`,
+  `to-graph`, `handoff`, plus newly added `tdd`, `verify`, `debug`),
+  gated by the per-agent `skills` grants.
+- Lifecycle notifications as toasts, with a `notifications` toggle in
+  `guildhall.jsonc` (default on).
+- `guild_task`: ad-hoc background tasks outside run graphs.
+
+### Changed
+
+- Agent renames: `designer` is now `artificer` and `observer` is now
+  `chronicler`; the old config keys still work as aliases (with a
+  deprecation warning).
+- The `reviewer` agent is removed: `arbiter` is now the sole
+  default-on reviewer, and `agents.reviewer` config aliases to
+  `arbiter`.
+- Package renamed from `opencode-guildhall` to
+  `@hamzahraihan/guildhall` for npm publishing (the plugin id
+  `guildhall` is unchanged).
+
 ## [1.0.0] - 2026-12-10
 
 First stable release. Guildhall plans work as a dependency graph, runs
