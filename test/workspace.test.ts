@@ -70,6 +70,19 @@ nodes:
 \`\`\`
 `;
 
+const PLAN_HIGH_RISK = `# Plan
+
+\`\`\`guild-graph
+nodes:
+  - id: a
+    role: construct
+    goal: Create ALPHA.
+    risk: high
+    writes: [alpha.txt]
+    done: npm run test
+\`\`\`
+`;
+
 describe('GitWorkspace provider', () => {
   it('isolates node edits, commits to the node branch, release keeps the branch', async () => {
     const root = gitRepo('guildhall-ws-iso-');
@@ -135,7 +148,7 @@ describe('GitWorkspace provider', () => {
 });
 
 describe('isolated adapter flow (issue #12)', () => {
-  function fixture(planText: string) {
+  function fixture(planText: string, runCommand: () => Promise<number> = async () => 0) {
     const root = gitRepo('guildhall-ws-e2e-');
     const planPath = join(root, '.guild', 'plans', 'current.md');
     mkdirSync(join(root, '.guild', 'plans'), { recursive: true });
@@ -149,7 +162,7 @@ describe('isolated adapter flow (issue #12)', () => {
       sandboxed: true,
       isolated: true,
       workspaceFor: (id) => createGitWorkspace({ root, runId: id }),
-      runCommand: async () => 0,
+      runCommand,
       env: process.env,
     });
     const byName = new Map(tools.map((t) => [t.name, t]));
@@ -240,5 +253,68 @@ describe('isolated adapter flow (issue #12)', () => {
     );
     expect(note).toBeDefined();
     expect(JSON.stringify(note!.payload)).toContain('shared.txt');
+  }, 120_000);
+
+  it('salvage-commits uncommitted worktree changes when the gate fails the node', async () => {
+    const { root, graph, report, fold } = fixture(PLAN, async () => 1);
+    const wt = (key: string) => join(root, '.guild', 'worktrees', 'current', key);
+
+    await call(graph, { action: 'next' }, 'gm');
+    await call(graph, { action: 'brief', nodeId: 'a' }, 'gm');
+    writeFileSync(join(wt('a'), 'alpha.txt'), 'ALPHA', 'utf8');
+    await call(report, { nodeId: 'a', status: 'done', summary: 'alpha made' }, 'ses_a');
+
+    expect(fold().nodes['a']!.state.state).toBe('failed');
+    const shown = runGit(root, ['show', 'guild/current/a:alpha.txt']);
+    expect(shown.status).toBe(0);
+    expect(shown.stdout).toBe('ALPHA');
+    const subject = runGit(root, ['log', '-1', '--format=%s', 'guild/current/a']).stdout.trim();
+    expect(subject).toContain('salvage');
+    expect(subject).toBe('guildhall(current): node a (salvage: uncommitted work preserved on failure)');
+  }, 120_000);
+
+  it('adds no salvage commit when a failed node left its worktree clean', async () => {
+    const { root, graph, report, fold } = fixture(PLAN, async () => 1);
+    const wt = (key: string) => join(root, '.guild', 'worktrees', 'current', key);
+
+    await call(graph, { action: 'next' }, 'gm');
+    await call(graph, { action: 'brief', nodeId: 'a' }, 'gm');
+    expect(existsSync(wt('a'))).toBe(true);
+    await call(report, { nodeId: 'a', status: 'done', summary: 'nothing made' }, 'ses_a');
+
+    expect(fold().nodes['a']!.state.state).toBe('failed');
+    const branchHead = runGit(root, ['rev-parse', 'guild/current/a']).stdout.trim();
+    const baseHead = runGit(root, ['rev-parse', 'HEAD']).stdout.trim();
+    expect(branchHead).toBe(baseHead);
+    const subject = runGit(root, ['log', '-1', '--format=%s', 'guild/current/a']).stdout.trim();
+    expect(subject).not.toContain('salvage');
+  }, 120_000);
+
+  it('salvage-commits uncommitted worktree changes when review rejects the node', async () => {
+    const { root, graph, report, fold } = fixture(PLAN_HIGH_RISK);
+    const wt = (key: string) => join(root, '.guild', 'worktrees', 'current', key);
+
+    await call(graph, { action: 'next' }, 'gm');
+    await call(graph, { action: 'brief', nodeId: 'a' }, 'gm');
+    writeFileSync(join(wt('a'), 'alpha.txt'), 'ALPHA', 'utf8');
+    const reported = await call(report, { nodeId: 'a', status: 'done', summary: 'alpha made' }, 'ses_a');
+    expect(reported.output).toContain('flagged for independent review');
+    expect(fold().nodes['a']!.state.state).toBe('verifying');
+    // No commit yet: review-flagged work lands on the branch at approval.
+    expect(runGit(root, ['show', 'guild/current/a:alpha.txt']).status).not.toBe(0);
+
+    const reviewed = await call(
+      graph,
+      { action: 'review', nodeId: 'a', verdict: 'reject', summary: 'not good enough' },
+      'arbiter',
+    );
+    expect(reviewed.output).toContain('review rejected');
+
+    expect(fold().nodes['a']!.state.state).toBe('failed');
+    const shown = runGit(root, ['show', 'guild/current/a:alpha.txt']);
+    expect(shown.status).toBe(0);
+    expect(shown.stdout).toBe('ALPHA');
+    const subject = runGit(root, ['log', '-1', '--format=%s', 'guild/current/a']).stdout.trim();
+    expect(subject).toBe('guildhall(current): node a (salvage: uncommitted work preserved on failure)');
   }, 120_000);
 });
