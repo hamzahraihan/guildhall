@@ -1,6 +1,6 @@
 {
   "name": "@hamzahraihan/guildhall",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "type": "module",
   "main": "./dist/adapter/plugin.js",
   "types": "./dist/adapter/plugin.d.ts",
@@ -35,7 +35,6 @@
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
-    "gpt-tokenizer": "^4.1.2",
     "knip": "^6.53.0",
     "oxlint": "^1.97.0",
     "typescript": "^5.7.0",
@@ -46,6 +45,7 @@
     "@opentui/core": "^0.9.17",
     "@opentui/solid": "^0.9.17",
     "effect": "^4.2.1",
+    "gpt-tokenizer": "^4.1.2",
     "lru-cache": "^11.5.4",
     "solid-js": "1",
     "yaml": "^2.7.0"
