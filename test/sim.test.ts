@@ -1,8 +1,9 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parsePlanYaml } from '../src/core/plan.ts';
+import { LedgerStore } from '../src/core/ledger/store.ts';
 import type { Plan } from '../src/core/types.ts';
 import { formatStatus, runSimulation } from '../src/sim/run.ts';
 
@@ -15,6 +16,11 @@ function tempRunDir(): string {
   const dir = mkdtempSync(join(tmpdir(), 'guild-sim-'));
   dirs.push(dir);
   return join(dir, 'run');
+}
+
+/** Full fold of the on-disk ledger via a fresh store (the oracle). */
+function diskState(runDir: string) {
+  return LedgerStore.open({ dir: runDir, runId: 'run' }).fold();
 }
 
 const diamond: Plan = parsePlanYaml(`
@@ -81,4 +87,51 @@ describe('simulator', () => {
       expect(resumed.final.finished).toBe(true);
     }
   }, 30_000);
+
+  it('keeps incremental state equal to a full fold after a mixed append sequence', () => {
+    const runDir = tempRunDir();
+    const foldSpy = vi.spyOn(LedgerStore.prototype, 'fold');
+    let result: ReturnType<typeof runSimulation>;
+    let foldCalls: number;
+    try {
+      // Mixed sequence: pass, fail-once (failed -> retry -> done), fail
+      // (failed twice -> settled) and the resulting skip of the dependent.
+      result = runSimulation({ plan: diamond, runDir, outcomes: { n2: 'fail-once', n3: 'fail' } });
+      foldCalls = foldSpy.mock.calls.length;
+    } finally {
+      foldSpy.mockRestore();
+    }
+    expect(result.killed).toBe(false);
+    // The completion path re-reads nothing: only the initial load folds
+    // from disk; every later append is folded incrementally onto state.
+    expect(foldCalls!).toBe(1);
+    expect(result.final.nodes.n1!.state).toMatchObject({ state: 'done', attempts: 1, tokens: 100 });
+    expect(result.final.nodes.n2!.state).toMatchObject({ state: 'done', attempts: 2, tokens: 200 });
+    expect(result.final.nodes.n3!.state).toMatchObject({ state: 'failed', attempts: 2, tokens: 200, reason: 'failed' });
+    expect(result.final.nodes.n4!.state).toMatchObject({ state: 'skipped', attempts: 0, tokens: 0 });
+    expect(result.final.usage.tokens).toBe(500);
+    expect(result.final.finished).toBe(true);
+    // Incremental state must be exactly what a fresh full fold of disk gives.
+    expect(result.final).toEqual(diskState(runDir));
+    expect(formatStatus(result.final)).toBe(formatStatus(diskState(runDir)));
+  });
+
+  it('re-reads the ledger from disk on kill and on resume', () => {
+    const runDir = tempRunDir();
+    const killed = runSimulation({ plan: diamond, runDir, killAfter: 3 });
+    expect(killed.killed).toBe(true);
+    // The kill return is a fresh fold of disk, not incremental state.
+    expect(killed.final).toEqual(diskState(runDir));
+
+    // A write that did not go through the killed invocation's store (as if
+    // flushed by a prior process before dying) is only visible if resume
+    // performs its initial full fold from disk.
+    LedgerStore.open({ dir: runDir, runId: 'run' }).append('degradation', { kind: 'external-marker' });
+
+    const resumed = runSimulation({ plan: diamond, runDir, resume: true });
+    expect(resumed.killed).toBe(false);
+    expect(resumed.final.degradations).toContain('external-marker');
+    expect(resumed.final.finished).toBe(true);
+    expect(resumed.final).toEqual(diskState(runDir));
+  });
 });
