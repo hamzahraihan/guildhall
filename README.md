@@ -25,7 +25,7 @@ Vocabulary: [`GLOSSARY.md`](GLOSSARY.md).
 src/core/     graph engine, ledger, fingerprints, briefs, tiers, cue, ports, scheduler
 src/adapter/  OpenCode v2 plugin entry, tools, agent definitions, quest hook
 src/sim/      CLI simulator that runs a plan without model calls
-skills/       interview, to-graph, handoff
+skills/       interview, to-graph, handoff, tdd, verify, debug
 test/         vitest suites
 docs/         spec, host contract, ADRs
 ```
@@ -142,6 +142,25 @@ the full text is saved under the node's `artifacts/`), and a one-line
 post-compaction pointer (after the host compacts a session mid-run, its
 next prompt gains one line pointing at `guild_graph status` - never graph
 state, never the system prompt).
+
+### Bundled skills
+
+The plugin registers six bundled skills with the host skill domain
+(`skills/<name>/SKILL.md`, loaded on demand; from a packaged install the
+embedded copies in `src/adapter/skills.ts` are used): `interview`,
+`to-graph`, `handoff`, `tdd`, `verify` and `debug`. A user skill of the
+same name (host registry, `~/.config/opencode/skills` or
+`<root>/.opencode/skills`) shadows the bundled copy. Registration is
+gated by the per-agent `skills` grants in `guildhall.jsonc`
+(core defaults: Guildmaster `interview`/`to-graph`/`handoff`, Construct
+`tdd`/`verify`, Arbiter `verify`, Cartographer `interview`/`to-graph`;
+a bundled skill granted to no enabled agent is not registered).
+`debug` is granted to no agent by default — no existing default grants
+it — so it stays unregistered until you opt in, e.g.
+`"skills": { "construct": ["tdd", "verify", "debug"] }`. Only each
+skill's name + description enter cold start; the counter charges all
+six and the total stays within the 3,000-token budget
+(`test/coldstart.test.ts`, `test/skills.test.ts`).
 
 ### `guildhall.jsonc`
 

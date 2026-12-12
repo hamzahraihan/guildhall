@@ -4,13 +4,15 @@
  * `skills`, and the cold-start budget gate charged with the real skill
  * description tokens.
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import plugin from '../src/adapter/plugin.ts';
 import {
+  BUNDLED_SKILL_NAMES,
   countSkillDescriptionTokens,
+  DEFAULT_BUNDLED_SKILLS_DIR,
   defaultUserSkillDirectories,
   discoverUserSkillNames,
   grantedSkillNames,
@@ -27,6 +29,11 @@ import {
 } from '../src/adapter/skills.ts';
 import { COLDSTART_BUDGET_TOKENS, measureColdstart } from '../src/adapter/coldstart.ts';
 import { ConfigError, resolveGuildhallConfig } from '../src/core/config.ts';
+
+/** All six bundled skills, in registration order. */
+const ALL_BUNDLED = ['interview', 'to-graph', 'handoff', 'tdd', 'verify', 'debug'] as const;
+/** The same six, sorted (for key-set comparisons). */
+const ALL_BUNDLED_SORTED = ['debug', 'handoff', 'interview', 'tdd', 'to-graph', 'verify'] as const;
 
 function tempDir(prefix: string): string {
   return mkdtempSync(join(tmpdir(), prefix));
@@ -75,9 +82,9 @@ function userSkill(
 }
 
 describe('bundled skills', () => {
-  it('loads interview, to-graph and handoff from the checkout within the 20-word description cap', () => {
+  it('loads all six bundled skills from the checkout within the 20-word description cap', () => {
     const bundled = loadBundledSkills();
-    expect(bundled.map((skill) => skill.name)).toEqual(['interview', 'to-graph', 'handoff']);
+    expect(bundled.map((skill) => skill.name)).toEqual([...ALL_BUNDLED]);
     for (const skill of bundled) {
       expect(skill.id).toBe(skill.name);
       expect(skill.description.length).toBeGreaterThan(0);
@@ -96,7 +103,7 @@ describe('bundled skills', () => {
     const emptyDir = tempDir('guildhall-skills-empty-');
     const fromDisk = loadBundledSkills();
     const fromEmbedded = loadBundledSkills({ skillsDir: emptyDir });
-    expect(fromEmbedded.map((skill) => skill.name)).toEqual(['interview', 'to-graph', 'handoff']);
+    expect(fromEmbedded.map((skill) => skill.name)).toEqual([...ALL_BUNDLED]);
     for (const disk of fromDisk) {
       const embedded = fromEmbedded.find((skill) => skill.name === disk.name);
       expect(embedded).toBeDefined();
@@ -105,6 +112,26 @@ describe('bundled skills', () => {
       // the embedded text must otherwise match the shipped SKILL.md.
       const normalize = (text: string) => text.replace(/\r\n/g, '\n').trim();
       expect(normalize(embedded!.content)).toBe(normalize(disk.content));
+    }
+  });
+
+  it('drift guard: registered bundled set equals the skills/ directory listing', () => {
+    // Every skills/<name>/SKILL.md on disk must be registered (and vice
+    // versa): adding a directory without extending BUNDLED_SKILL_NAMES /
+    // EMBEDDED_SKILLS in src/adapter/skills.ts fails here, as does a
+    // registered name with no directory left behind it.
+    const onDisk = readdirSync(DEFAULT_BUNDLED_SKILLS_DIR, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && existsSync(join(DEFAULT_BUNDLED_SKILLS_DIR, entry.name, 'SKILL.md')))
+      .map((entry) => entry.name)
+      .sort();
+    expect([...BUNDLED_SKILL_NAMES].sort()).toEqual(onDisk);
+    expect(loadBundledSkills().map((skill) => skill.name).sort()).toEqual(onDisk);
+    // Each directory's frontmatter name agrees with its directory name.
+    for (const name of onDisk) {
+      const frontmatter = parseSkillFrontmatter(
+        readFileSync(join(DEFAULT_BUNDLED_SKILLS_DIR, name, 'SKILL.md'), 'utf8'),
+      );
+      expect(frontmatter.name).toBe(name);
     }
   });
 
@@ -121,28 +148,31 @@ describe('registration and shadowing', () => {
   it('registers all bundled skills with the host editor, idempotently', () => {
     const { editor, added, store } = mockSkillEditor();
     const first = registerBundledSkills(editor);
-    expect(first.registered).toEqual(['interview', 'to-graph', 'handoff']);
+    expect(first.registered).toEqual([...ALL_BUNDLED]);
     expect(first.shadowed).toEqual([]);
     expect(first.ungranted).toEqual([]);
-    expect(added.map((skill) => skill.name)).toEqual(['interview', 'to-graph', 'handoff']);
+    expect(added.map((skill) => skill.name)).toEqual([...ALL_BUNDLED]);
     expect(store.get('interview')?.content).toContain('# Interview');
     expect(store.get('to-graph')?.description).toContain('guild-graph');
     expect(store.get('handoff')?.description).toContain('handoff note');
+    expect(store.get('tdd')?.content).toContain('# TDD');
+    expect(store.get('verify')?.description).toContain('done gate');
+    expect(store.get('debug')?.description).toContain('Reproduce a bug');
 
     // A second pass (e.g. a host transform re-run) must not duplicate: the
     // editor now lists the skills, so they read as already present.
     const second = registerBundledSkills(editor);
     expect(second.registered).toEqual([]);
-    expect(second.shadowed).toEqual(['interview', 'to-graph', 'handoff']);
-    expect(added).toHaveLength(3);
+    expect(second.shadowed).toEqual([...ALL_BUNDLED]);
+    expect(added).toHaveLength(6);
   });
 
   it('lets explicitly existing names shadow bundled skills', () => {
     const { editor, added } = mockSkillEditor();
     const result = registerBundledSkills(editor, { existingSkillNames: new Set(['handoff']) });
-    expect(result.registered).toEqual(['interview', 'to-graph']);
+    expect(result.registered).toEqual(['interview', 'to-graph', 'tdd', 'verify', 'debug']);
     expect(result.shadowed).toEqual(['handoff']);
-    expect(added.map((skill) => skill.name)).toEqual(['interview', 'to-graph']);
+    expect(added.map((skill) => skill.name)).toEqual(['interview', 'to-graph', 'tdd', 'verify', 'debug']);
   });
 
   it('lets a host-registered user skill shadow by name without touching it', () => {
@@ -155,9 +185,9 @@ describe('registration and shadowing', () => {
     };
     const { editor, added, store } = mockSkillEditor([mine]);
     const result = registerBundledSkills(editor);
-    expect(result.registered).toEqual(['interview', 'handoff']);
+    expect(result.registered).toEqual(['interview', 'handoff', 'tdd', 'verify', 'debug']);
     expect(result.shadowed).toEqual(['to-graph']);
-    expect(added.map((skill) => skill.name)).toEqual(['interview', 'handoff']);
+    expect(added.map((skill) => skill.name)).toEqual(['interview', 'handoff', 'tdd', 'verify', 'debug']);
     expect(store.get('user-copy')).toBe(mine);
   });
 
@@ -171,9 +201,11 @@ describe('registration and shadowing', () => {
         ['guildmaster', 'scout', 'construct', 'reviewer'],
       ),
     });
-    expect(result.registered).toEqual(['interview']);
-    expect(result.ungranted).toEqual(['to-graph', 'handoff']);
-    expect(added.map((skill) => skill.name)).toEqual(['interview']);
+    // Guildmaster narrowed to interview; Construct (enabled) keeps its
+    // default tdd/verify grants, which are bundled now and so register too.
+    expect(result.registered).toEqual(['interview', 'tdd', 'verify']);
+    expect(result.ungranted).toEqual(['to-graph', 'handoff', 'debug']);
+    expect(added.map((skill) => skill.name)).toEqual(['interview', 'tdd', 'verify']);
   });
 
   it('resolves the pure registration decision with injected bundled skills', () => {
@@ -285,14 +317,48 @@ describe('skills grants config', () => {
       'to-graph',
       'verify',
     ]);
-    // Guildmaster and Cartographer off: no bundled skill stays granted.
+    // Documented choice: `debug` is granted to no agent by default (no
+    // existing default grants it), so it resolves to no agent until a user
+    // grants it explicitly — see the opt-in test below.
+    expect([...grantedSkillNames(grants)]).not.toContain('debug');
+    for (const agent of ['guildmaster', 'scout', 'construct', 'reviewer', 'arbiter', 'cartographer']) {
+      expect(skillsForAgent(grants, agent)).not.toContain('debug');
+    }
+    // Guildmaster and Cartographer off: only Construct's grants remain.
     expect([...grantedSkillNames(grants, ['scout', 'construct', 'reviewer'])].sort()).toEqual([
       'tdd',
       'verify',
     ]);
     expect(skillsForAgent(grants, 'guildmaster')).toEqual(['interview', 'to-graph', 'handoff']);
+    expect(skillsForAgent(grants, 'construct')).toEqual(['tdd', 'verify']);
     expect(skillsForAgent(grants, 'scout')).toEqual([]);
     expect(skillsForAgent(grants, 'nobody')).toEqual([]);
+  });
+
+  it('registers debug only once an agent is explicitly granted it (opt-in)', () => {
+    // Default grants: debug is ungranted, so registration skips it while
+    // the five default-granted bundled skills register.
+    const defaults = resolveGuildhallConfig([]).config.skills;
+    const { editor: defaultEditor } = mockSkillEditor();
+    const byDefault = registerBundledSkills(defaultEditor, {
+      grantedSkillNames: grantedSkillNames(defaults),
+    });
+    expect(byDefault.registered).toEqual(['interview', 'to-graph', 'handoff', 'tdd', 'verify']);
+    expect(byDefault.ungranted).toEqual(['debug']);
+
+    // Granting debug to Construct (config `skills.construct`) resolves it
+    // for that agent and registers all six bundled skills.
+    const optedIn = resolveGuildhallConfig([
+      { source: 'c.jsonc', text: '{ "skills": { "construct": ["tdd", "verify", "debug"] } }' },
+    ]).config.skills;
+    expect(skillsForAgent(optedIn, 'construct')).toEqual(['tdd', 'verify', 'debug']);
+    const { editor, added } = mockSkillEditor();
+    const result = registerBundledSkills(editor, {
+      grantedSkillNames: grantedSkillNames(optedIn),
+    });
+    expect(result.registered).toEqual([...ALL_BUNDLED]);
+    expect(result.ungranted).toEqual([]);
+    expect(added.map((skill) => skill.name)).toContain('debug');
   });
 });
 
@@ -300,7 +366,7 @@ describe('cold-start budget gate', () => {
   it('charges every bundled skill description (name + description), never zero', () => {
     const bundled = loadBundledSkills();
     const breakdown = skillTokenBreakdown(bundled);
-    expect(Object.keys(breakdown).sort()).toEqual(['handoff', 'interview', 'to-graph']);
+    expect(Object.keys(breakdown).sort()).toEqual([...ALL_BUNDLED_SORTED]);
     for (const skill of bundled) {
       expect(breakdown[skill.name]).toBe(skillDescriptionTokens(skill));
       expect(breakdown[skill.name]).toBeGreaterThan(0);
@@ -320,13 +386,13 @@ describe('cold-start budget gate', () => {
     expect(withSkills.total).toBeGreaterThan(base.total);
     expect(withSkills.total).toBeLessThanOrEqual(COLDSTART_BUDGET_TOKENS);
     expect(withSkills.withinBudget).toBe(true);
-    expect(Object.keys(withSkills.skills).sort()).toEqual(['handoff', 'interview', 'to-graph']);
+    expect(Object.keys(withSkills.skills).sort()).toEqual([...ALL_BUNDLED_SORTED]);
   });
 
   it('does not charge bundled skills that shadowing or grants keep unregistered', () => {
     const base = measureColdstart();
     const shadowed = measureColdstartWithSkills({
-      existingSkillNames: new Set(['interview', 'to-graph', 'handoff']),
+      existingSkillNames: new Set([...ALL_BUNDLED]),
     });
     expect(shadowed.skillsTotal).toBe(0);
     expect(shadowed.total).toBe(base.total);
@@ -379,11 +445,19 @@ describe('plugin wiring', () => {
 
   it('registers the bundled skills with the host skill domain at setup', async () => {
     const { added, store } = await setupWithSkills({});
-    expect(added.map((skill) => skill.name).sort()).toEqual(['handoff', 'interview', 'to-graph']);
+    // Default grants for the agents enabled by default: Guildmaster
+    // (interview/to-graph/handoff) + Construct (tdd/verify). `debug` is
+    // granted to no agent by default, so it is not registered at setup
+    // (documented opt-in; granting it to Construct registers it — see the
+    // grants test below).
+    expect(added.map((skill) => skill.name)).toEqual(['interview', 'to-graph', 'handoff', 'tdd', 'verify']);
+    expect(store.get('debug')).toBeUndefined();
     const disk = loadBundledSkills();
-    for (const skill of disk) {
-      expect(store.get(skill.name)?.description).toBe(skill.description);
-      expect(store.get(skill.name)?.content).toBe(skill.content);
+    for (const skill of added) {
+      const onDisk = disk.find((candidate) => candidate.name === skill.name);
+      expect(onDisk).toBeDefined();
+      expect(store.get(skill.name)?.description).toBe(onDisk!.description);
+      expect(store.get(skill.name)?.content).toBe(onDisk!.content);
     }
   });
 
@@ -394,7 +468,7 @@ describe('plugin wiring', () => {
       home,
       projectSkills: (root) => userSkill(join(root, '.opencode', 'skills'), 'handoff', 'handoff'),
     });
-    expect(added.map((skill) => skill.name)).toEqual(['to-graph']);
+    expect(added.map((skill) => skill.name)).toEqual(['to-graph', 'tdd', 'verify']);
   });
 
   it('shadows bundled skills already registered with the host at setup', async () => {
@@ -406,21 +480,39 @@ describe('plugin wiring', () => {
       content: '# Mine\n',
     };
     const { added, store } = await setupWithSkills({ seed: [mine] });
-    expect(added.map((skill) => skill.name).sort()).toEqual(['handoff', 'to-graph']);
+    expect(added.map((skill) => skill.name).sort()).toEqual(['handoff', 'tdd', 'to-graph', 'verify']);
     expect(store.get('mine')).toBe(mine);
   });
 
   it('honours grants and agent toggles at setup', async () => {
+    // Guildmaster narrowed to interview, but Construct keeps its default
+    // tdd/verify grants — both are bundled now, so both groups register.
     const granted = await setupWithSkills({
       configText:
         '{ "integrations": { "sandbox": "off" }, "skills": { "guildmaster": ["interview"] } }',
     });
-    expect(granted.added.map((skill) => skill.name)).toEqual(['interview']);
+    expect(granted.added.map((skill) => skill.name)).toEqual(['interview', 'tdd', 'verify']);
 
+    // Guildmaster off: Construct's default tdd/verify grants still resolve.
     const noGuildmaster = await setupWithSkills({
       configText: '{ "integrations": { "sandbox": "off" }, "agents": { "guildmaster": false } }',
     });
-    expect(noGuildmaster.added).toEqual([]);
+    expect(noGuildmaster.added.map((skill) => skill.name)).toEqual(['tdd', 'verify']);
+
+    // Neither default-granting agent enabled (Arbiter/Cartographer are off
+    // by default): nothing bundled stays granted, so nothing registers.
+    const noGrantingAgent = await setupWithSkills({
+      configText:
+        '{ "integrations": { "sandbox": "off" }, "agents": { "guildmaster": false, "construct": false } }',
+    });
+    expect(noGrantingAgent.added).toEqual([]);
+
+    // Opting debug in for Construct registers all six at setup.
+    const withDebug = await setupWithSkills({
+      configText:
+        '{ "integrations": { "sandbox": "off" }, "skills": { "construct": ["tdd", "verify", "debug"] } }',
+    });
+    expect(withDebug.added.map((skill) => skill.name)).toEqual([...ALL_BUNDLED]);
   });
 
   it('degrades without throwing when the host has no skill domain', async () => {

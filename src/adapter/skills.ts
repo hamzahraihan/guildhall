@@ -1,9 +1,10 @@
 /**
  * Bundled-skill registration with the host skill domain.
  *
- * The plugin ships three skills (`skills/<name>/SKILL.md` in a local
- * checkout) and registers them through `context.skill.transform` so agents
- * can load them on demand. Two overrides keep user skills in charge:
+ * The plugin ships six skills (`skills/<name>/SKILL.md` in a local
+ * checkout: interview, to-graph, handoff, tdd, verify, debug) and registers
+ * them through `context.skill.transform` so agents can load them on demand.
+ * Two overrides keep user skills in charge:
  *
  * - Shadowing: a skill already known to the host editor, or found in a user
  *   skill directory (`~/.config/opencode/skills` or the project's
@@ -14,7 +15,14 @@
  *   its agent schema has no per-agent skill field (docs/m0-contract.md), so
  *   grants take effect at registration time: a bundled skill granted to no
  *   enabled agent is not registered. User-dir skills are discovered by the
- *   host itself and are not governed by these grants.
+ *   host itself and are not governed by these grants. With the core/config
+ *   defaults that means interview/to-graph/handoff (Guildmaster), tdd/verify
+ *   (Construct) and verify (Arbiter) register, while `debug` is granted to
+ *   no agent by default and so stays unregistered until a user grants it
+ *   (e.g. `"skills": { "construct": ["tdd", "verify", "debug"] }` in
+ *   guildhall.jsonc) — an opt-in, documented choice: no existing default
+ *   grants debug, and registering an ungranted skill would charge its
+ *   description at cold start for no enabled agent.
  *
  * Skill bodies load on demand; only name + description enter cold start.
  * `skillDescriptionTokens` charges exactly that surface with the same fixed
@@ -31,7 +39,7 @@ import { SKILL_GRANT_AGENTS, type SkillGrantAgent, type SkillGrants } from '../c
 import { COLDSTART_BUDGET_TOKENS, measureColdstart, type ColdstartBreakdown } from './coldstart.ts';
 
 /** Bundled skill names, in registration order. */
-export const BUNDLED_SKILL_NAMES = ['interview', 'to-graph', 'handoff'] as const;
+export const BUNDLED_SKILL_NAMES = ['interview', 'to-graph', 'handoff', 'tdd', 'verify', 'debug'] as const;
 export type BundledSkillName = (typeof BUNDLED_SKILL_NAMES)[number];
 
 /** A skill as the host's Skill.Info sees it (branded ids cast at the seam). */
@@ -137,6 +145,72 @@ const EMBEDDED_SKILLS: Record<BundledSkillName, { description: string; content: 
       '- **Next step**: the single next action.',
       '',
       'Keep it short and factual. Reports and long outputs belong in files the note points to, not in the note.',
+      '',
+    ].join('\n'),
+  },
+  tdd: {
+    description:
+      'Build features test-first in vertical slices, failing test first then minimal code to green.',
+    content: [
+      '---',
+      'name: tdd',
+      'description: Build features test-first in vertical slices, failing test first then minimal code to green.',
+      '---',
+      '',
+      '# TDD',
+      '',
+      'Work in vertical slices: one behaviour at a time, test first.',
+      '',
+      '1. Pick the smallest behaviour that proves progress, stated at the public seam a caller uses.',
+      '2. Write one failing test for it. Run it and confirm it fails for the missing behaviour, not for a typo or a broken harness.',
+      '3. Write the smallest change that makes it pass. No speculative features, no handling for cases the test does not cover yet.',
+      '4. Run the test green, then refactor while it stays green.',
+      '5. Repeat with the next slice. Do not write all the tests up front: each slice chooses what the next one needs.',
+      '',
+      'Keep the diff surgical and the type strict. If there is no test harness for the area, say so and name the narrowest check you ran instead; do not claim a red-green cycle that never happened.',
+      '',
+    ].join('\n'),
+  },
+  verify: {
+    description:
+      'Run the done gate and report evidence, exact command, result, and anything left unchecked.',
+    content: [
+      '---',
+      'name: verify',
+      'description: Run the done gate and report evidence, exact command, result, and anything left unchecked.',
+      '---',
+      '',
+      '# Verify',
+      '',
+      'A claim without a run behind it is not evidence.',
+      '',
+      "1. Find the node's `done` command and the narrowest check that proves the change. Run the narrow check while iterating, then the `done` command itself before reporting.",
+      '2. Report the exact command and its result (pass count, exit status, or the failure verbatim). Summarise long output; point to the file that holds it instead of pasting it.',
+      '3. Name what you did not check: skipped suites, unrun paths, assumptions you made. A check you did not run is not a pass.',
+      '4. If the gate fails, report the failure honestly with the smallest relevant output. Never report done for work you did not verify; the server re-runs the gate regardless of your report.',
+      '',
+      'On Windows, run gates with pwsh from the workspace root; use WSL only when the command needs it, via a script file rather than inline quoting.',
+      '',
+    ].join('\n'),
+  },
+  debug: {
+    description:
+      'Reproduce a bug before fixing it, isolate the cause, fix minimally, then re-verify.',
+    content: [
+      '---',
+      'name: debug',
+      'description: Reproduce a bug before fixing it, isolate the cause, fix minimally, then re-verify.',
+      '---',
+      '',
+      '# Debug',
+      '',
+      'Reproduce first; fix second. A guessed fix for an unseen failure teaches you nothing.',
+      '',
+      '1. Capture the failure exactly: the command or input, the output or error, and the expected behaviour.',
+      '2. Shrink it to the smallest reproduction that still fails: one test, one script, one input at a time. Change one variable per attempt.',
+      '3. Form one hypothesis from the evidence, then test it with the smallest probe that can prove it wrong. Read the code on the failing path before changing it.',
+      '4. Fix the cause with the smallest diff that addresses it. Keep the reproduction as a regression test when the area has a harness.',
+      '5. Re-run the reproduction (now passing) and the surrounding tests. If you could not reproduce it, say that plainly, report what you ruled out, and do not ship a speculative fix.',
       '',
     ].join('\n'),
   },
