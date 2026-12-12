@@ -19,7 +19,7 @@
  *   which bricks later opens ("ledger out of order"). The done command
  *   itself runs outside the lock so reports still overlap their gates.
  */
-import { execFileSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { composeBrief, DATA_BLOCK_WARNING, type BriefNote } from '../core/brief.ts';
@@ -29,6 +29,7 @@ import type { GuildhallConfig } from '../core/config.ts';
 import { decideDone, DONE_TIMEOUT_MS, scrubEnv } from '../core/done-policy.ts';
 import { fingerprintNode } from '../core/fingerprint.ts';
 import { dispatch, next, reportReceived, verify } from '../core/graph.ts';
+import { fold as foldLedger, emptyRunState } from '../core/ledger/fold.ts';
 import { Lease, LedgerStore, LEASE_STALE_MS } from '../core/ledger/store.ts';
 import { parsePlanFile, type PlanLimits } from '../core/plan.ts';
 import { doneOutputPath, nullSandbox, type Sandbox } from '../core/ports.ts';
@@ -36,7 +37,7 @@ import { QUEST_CAP } from '../core/quest.ts';
 import { redactText, redactValue } from '../core/redact.ts';
 import { capNote } from '../core/notes.ts';
 import { judgeReport, type DoneEvidence, type ReportVerdict } from '../core/report.ts';
-import { MAX_STALL_NUDGES, nodeActivity, stallActions } from '../core/stall.ts';
+import { MAX_STALL_NUDGES, nodeActivity, nudgeCounts, STALL_MS, type StallAction } from '../core/stall.ts';
 import { chainExhausted, pickForFailureCount, providerFailureCounts } from '../core/tiers.ts';
 import {
   isSettled,
@@ -402,6 +403,26 @@ export interface BackgroundTaskRecord {
 }
 
 /**
+ * Folded ledger cache for one run directory (ledger-cache). `state` is the
+ * folded base at `seq` and is never handed out directly (`cachedRun` returns
+ * a clone, so callers' in-place mutations cannot pollute it); the maps are
+ * the incremental counterparts of `providerFailureCounts` / `nodeActivity`
+ * / `nudgeCounts` over the whole ledger. Refreshed by tail fingerprint —
+ * see `refreshRunCache`.
+ */
+export interface RunCacheEntry {
+  /** Last seq folded into `state`/maps. */
+  seq: number;
+  snapshotSeq: number;
+  /** `LedgerStore.tailFingerprint()` captured BEFORE the delta read that produced `seq`. */
+  fingerprint: string;
+  state: RunState;
+  providerFailures: Map<string, number>;
+  activity: Map<string, number>;
+  nudges: Map<string, number>;
+}
+
+/**
  * Per-`createGuildTools` shared state. The plugin creates one tool set per
  * process, so the serializer also serializes across all tools.
  */
@@ -434,6 +455,11 @@ export interface ToolsState {
   lastSeenTokens: Map<string, number>;
   /** Ad-hoc background tasks by taskId (`guild_task`, outside run graphs). */
   tasks: Map<string, BackgroundTaskRecord>;
+  /**
+   * Folded `RunState` cache by run directory. Optional so a hand-built
+   * literal state (tests, older callers) still works — lazily created.
+   */
+  runCache?: Map<string, RunCacheEntry>;
 }
 
 const GRAPH_INPUT = {
@@ -524,9 +550,10 @@ export function createToolsState(deps: GuildToolDeps): ToolsState {
     resultBranches: new Map(),
     lastSeenTokens: new Map(),
     tasks: new Map(),
+    runCache: new Map(),
     leaseOwner: deps.leaseOwner ?? defaultLeaseOwner(deps),
     changedNow: async () => {
-      const raw = deps.changedPaths ? await deps.changedPaths() : gitChangedPaths(deps.workspaceRoot);
+      const raw = deps.changedPaths ? await deps.changedPaths() : await gitChangedPaths(deps.workspaceRoot);
       return raw.filter((path) => !path.startsWith('.guild/'));
     },
   };
@@ -617,7 +644,7 @@ function graphTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
         const deps = resolveRunDeps(baseDeps, input);
         const action = input.action;
         const sessionQuest = isQuestSession(baseDeps, ctx.sessionID);
-        const plan = loadPlan(deps, sessionQuest || peekQuestRun(deps));
+        const plan = loadPlan(deps, sessionQuest || peekQuestRun(deps, state));
         const { store, run, readOnly } = openRun(deps, plan, sessionQuest, state);
         if (action === 'status') return { output: formatStatus(deps, run) };
         if (readOnly) throw readOnlyError(deps, state);
@@ -650,10 +677,17 @@ function graphTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
 
 /** Apply the pending transitions and append their events. */
 /** Node ids whose tier chain is exhausted by provider failures (spec s7). */
-function exhaustedProviderNodes(deps: GuildToolDeps, specs: readonly NodeSpec[], store: LedgerStore): Set<string> {
+function exhaustedProviderNodes(
+  deps: GuildToolDeps,
+  specs: readonly NodeSpec[],
+  store: LedgerStore,
+  state?: ToolsState,
+): Set<string> {
   const exhausted = new Set<string>();
   if (!deps.guildhallConfig) return exhausted;
-  const failures = providerFailureCounts(store.readAll());
+  const failures = state
+    ? refreshRunCache(deps, state, store).providerFailures
+    : providerFailureCounts(store.readAll());
   for (const spec of specs) {
     if (chainExhausted(deps.guildhallConfig.tiers[spec.tier], failures.get(spec.id) ?? 0)) {
       exhausted.add(spec.id);
@@ -768,7 +802,7 @@ async function advance(
   // Tier chains exhausted by provider failures settle their nodes without
   // consuming the remaining attempts (issue #7, docs/spec.md section 7).
   // Token-budget failures settle the same way (issue #6 follow-up).
-  const exhausted = exhaustedProviderNodes(deps, plan.nodes, store);
+  const exhausted = exhaustedProviderNodes(deps, plan.nodes, store, state);
   const budget = applyBudgets(deps, state, store, run, plan);
   for (const id of budget.halted) exhausted.add(id);
   const result = next(records, exhausted.size > 0 ? { exhausted } : undefined);
@@ -857,7 +891,7 @@ function salvageNodeWorktree(deps: GuildToolDeps, state: ToolsState, runDir: str
 
 /** Changed paths inside one root (a worktree when isolated, else the shared tree). */
 async function changedInRoot(deps: GuildToolDeps, root: string): Promise<string[]> {
-  const raw = deps.changedPaths ? await deps.changedPaths() : gitChangedPaths(root);
+  const raw = deps.changedPaths ? await deps.changedPaths() : await gitChangedPaths(root);
   return raw.filter((path) => !path.startsWith('.guild/'));
 }
 
@@ -1031,7 +1065,7 @@ function reportTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
       const summary = requiredString(input, 'summary');
       // The worker reports from a child session that is never cue-marked,
       // so the run's own quest flag (recorded at seed) carries the refusal.
-      const questRun = isQuestSession(deps, ctx.sessionID) || peekQuestRun(deps);
+      const questRun = isQuestSession(deps, ctx.sessionID) || peekQuestRun(deps, state);
       const plan = loadPlan(deps, questRun);
 
       // Phase A (serialized): dispatch if needed, record the report.
@@ -1209,7 +1243,11 @@ function taskTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
             return { output: records.map((record) => formatTaskLine(record)).join('\n') };
           }
           const record = mustFindTask(state, taskId);
-          return { output: await formatTask(deps, record) };
+          const output = await formatTask(deps, record);
+          // Settled result surfaced: evict the record (prompt+result freed).
+          // Live tasks stay so findTask/complete/fail semantics are unchanged.
+          if (record.state !== 'running') state.tasks.delete(record.taskId);
+          return { output };
         }
         if (action === 'dispatch') {
           if (!deps.spawnTaskSession) {
@@ -1229,6 +1267,8 @@ function taskTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
             (typeof input.goal === 'string' && input.goal) ||
             '';
           if (!prompt) throw new Error('action "dispatch" requires prompt');
+          // A new dispatch supersedes settled leftovers never read by id.
+          evictSettledTasks(state);
           let id = taskId;
           if (id) {
             if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(id)) {
@@ -1318,6 +1358,21 @@ function mustFindTask(state: ToolsState, taskId: string): BackgroundTaskRecord {
   const record = state.tasks.get(taskId);
   if (!record) throw new Error(`task ${taskId} not found`);
   return record;
+}
+
+/**
+ * Drop every settled task record (prompt + result freed). Live (`running`)
+ * tasks are untouched, so `findTask`/`completeBackgroundTask`/
+ * `failBackgroundTask` semantics for them are unchanged; a settled record
+ * survives only until its result is surfaced by a `status` read (which
+ * evicts that one record) or the next dispatch sweeps the rest — evicting
+ * inside `completeBackgroundTask` itself would make the result unreadable,
+ * since `status` is its only surfacing path.
+ */
+function evictSettledTasks(state: ToolsState): void {
+  for (const [id, record] of state.tasks) {
+    if (record.state !== 'running') state.tasks.delete(id);
+  }
 }
 
 function findTask(
@@ -1514,7 +1569,10 @@ export async function markProviderFailure(
 ): Promise<boolean> {
   return serialize(async () => {
     const store = openStore(deps);
-    const run = store.fold();
+    // Cache lookup hoisted: the folded-cache path and the salvage path below
+    // both resolve the shared ToolsState through the serializer registry.
+    const salvageState = stateBySerialize.get(serialize);
+    const run = salvageState ? cachedRun(deps, salvageState, store) : store.fold();
     const record = run.nodes[ref.nodeId];
     if (!record) return false;
     if (record.state.state === 'ready') {
@@ -1541,7 +1599,6 @@ export async function markProviderFailure(
     // This signature predates ToolsState (plugin passes only the shared
     // serializer); the registry populated by createToolsState/
     // createGuildTools resolves the cached provider/root when present.
-    const salvageState = stateBySerialize.get(serialize);
     if (salvageState) salvageNodeWorktree(deps, salvageState, deps.runDir, ref.nodeId);
     store.maybeSnapshot();
     return true;
@@ -1565,7 +1622,7 @@ export async function stopRun(
   return state.serialize(async () => {
     if (!existsSync(deps.runDir)) return `run ${deps.runId}: nothing to stop (no run has started)`;
     const store = openStore(deps);
-    let run = store.fold();
+    let run = cachedRun(deps, state, store);
     if (Object.keys(run.nodes).length === 0) {
       return `run ${deps.runId}: nothing to stop (no run has started)`;
     }
@@ -1592,7 +1649,7 @@ export async function stopRun(
     }
     leaseFor(state, deps).acquire();
     store.append('run_stopped', {});
-    run = store.fold();
+    run = cachedRun(deps, state, store);
     await finishIfSettled(deps, state, store, run);
     store.maybeSnapshot();
     notifyLifecycle(deps, {
@@ -1813,6 +1870,102 @@ function stoppedError(deps: GuildToolDeps): Error {
 }
 
 /**
+ * Folded-state cache (ledger-cache): one entry per runDir in `ToolsState`,
+ * reused across the repeated opens inside and across tool calls instead of
+ * re-reading/re-folding the whole ledger ~8x per `guild_graph next`.
+ *
+ * Soundness (invalidation): every refresh is SYNCHRONOUS (all store I/O is
+ * sync; nothing awaits between the fingerprint check and the delta read,
+ * and tool calls already serialize on `state.serialize`). Entry reuse
+ * requires `store.tailFingerprint()` — snapshot seq + snapshot/live stat
+ * (size/mtimes/ctime) + archive listing — to equal the fingerprint captured
+ * BEFORE the read that produced the cached seq. Under the writer protocol
+ * (append-only live log via `LedgerStore.append`; `snapshot()` archives +
+ * truncates + renames the snapshot) any other writer's append strictly
+ * grows the live log size, and any snapshot moves the snapshot seq and/or
+ * truncates the live log, so an external append/snapshot always changes
+ * the fingerprint and forces an incremental `readAllSince(cachedSeq)`
+ * refresh (archived-then-snapshotted events are read back through the
+ * straddling archive). Storing the PRE-read fingerprint makes a racing
+ * other-process append self-healing: it lands after the capture, so the
+ * next refresh sees a mismatch and folds the delta. A seq regression or a
+ * gap at `seq+1` (ledger rewritten outside the protocol) reseeds from a
+ * full read. Residual assumption, stated: no in-place same-size/same-mtime
+ * tampering of ledger files — the ledger has no hash chain, and tamper
+ * detection covers workspace paths, not ledger rewriting.
+ *
+ * Seeding pays one full `readAll()` per ToolsState per runDir (usually at
+ * run seed, when the ledger is empty/small) because the provider/activity/
+ * nudge maps cannot be derived from a snapshot state alone; afterwards
+ * only tail deltas are read. `cachedRun` hands out a structured clone so
+ * callers' in-place mutations (which mirror their `store.append`s) never
+ * pollute the base; the next refresh folds those appends from disk.
+ */
+function runCacheFor(state: ToolsState): Map<string, RunCacheEntry> {
+  state.runCache ??= new Map();
+  return state.runCache;
+}
+
+function seedRunCache(deps: GuildToolDeps, store: LedgerStore): RunCacheEntry {
+  const events = store.readAll();
+  return {
+    seq: events.length > 0 ? events[events.length - 1]!.seq : 0,
+    snapshotSeq: store.snapshotSeq(),
+    fingerprint: store.tailFingerprint(),
+    state: events.length > 0 ? foldLedger(events) : emptyRunState(deps.runId),
+    providerFailures: providerFailureCounts(events),
+    activity: nodeActivity(events),
+    nudges: nudgeCounts(events),
+  };
+}
+
+function refreshRunCache(deps: GuildToolDeps, state: ToolsState, store: LedgerStore): RunCacheEntry {
+  const cache = runCacheFor(state);
+  const existing = cache.get(deps.runDir);
+  if (!existing) {
+    const seeded = seedRunCache(deps, store);
+    cache.set(deps.runDir, seeded);
+    return seeded;
+  }
+  const fingerprint = store.tailFingerprint();
+  if (fingerprint === existing.fingerprint && existing.seq <= store.tailSeq()) return existing;
+  if (existing.seq > store.tailSeq()) {
+    const seeded = seedRunCache(deps, store);
+    cache.set(deps.runDir, seeded);
+    return seeded;
+  }
+  const delta = store.readAllSince(existing.seq);
+  if (delta.length === 0) {
+    // Snapshot-only change (archived + truncated): logical state unchanged.
+    existing.fingerprint = fingerprint;
+    existing.snapshotSeq = store.snapshotSeq();
+    return existing;
+  }
+  if (delta[0]!.seq !== existing.seq + 1) {
+    const seeded = seedRunCache(deps, store);
+    cache.set(deps.runDir, seeded);
+    return seeded;
+  }
+  existing.state = foldLedger(delta, existing.state);
+  for (const [id, count] of providerFailureCounts(delta)) {
+    existing.providerFailures.set(id, (existing.providerFailures.get(id) ?? 0) + count);
+  }
+  for (const [id, ts] of nodeActivity(delta)) existing.activity.set(id, ts);
+  for (const [id, count] of nudgeCounts(delta)) {
+    existing.nudges.set(id, (existing.nudges.get(id) ?? 0) + count);
+  }
+  existing.seq = delta[delta.length - 1]!.seq;
+  existing.fingerprint = fingerprint;
+  existing.snapshotSeq = store.snapshotSeq();
+  return existing;
+}
+
+/** Folded run state for this call: cached base refreshed from the tail, cloned. */
+function cachedRun(deps: GuildToolDeps, state: ToolsState, store: LedgerStore): RunState {
+  return structuredClone(refreshRunCache(deps, state, store).state);
+}
+
+/**
  * Open the ledger, take the run lease (issue #9), and seed a fresh run from
  * the plan (run_started plus one node_added per node with its fingerprint),
  * mirroring the simulator. When another writer holds a live lease the run
@@ -1827,7 +1980,7 @@ function openRun(
   state?: ToolsState,
 ): { store: LedgerStore; run: RunState; readOnly: boolean } {
   const store = openStore(deps);
-  let run = store.fold();
+  let run = state ? cachedRun(deps, state, store) : store.fold();
   let readOnly = false;
   if (state) {
     const lease = leaseFor(state, deps);
@@ -1848,9 +2001,9 @@ function openRun(
     // deduplicates by kind, so a resumed run never re-records.
     if (!deps.sandboxed) store.append('degradation', { kind: 'no_sandbox' });
     if (!deps.isolated) store.append('degradation', { kind: 'no_workspace_isolation' });
-    run = store.fold();
+    run = state ? cachedRun(deps, state, store) : store.fold();
   } else if (state) {
-    sweepOrphaned(deps, store, run);
+    sweepOrphaned(deps, store, run, state);
   }
   return { store, run, readOnly: false };
 }
@@ -1863,9 +2016,9 @@ function openRun(
  * The attempt was already counted at dispatch, so the normal retry rules
  * (maxAttempts, tier chains) apply to the orphaned failure.
  */
-function sweepOrphaned(deps: GuildToolDeps, store: LedgerStore, run: RunState): void {
+function sweepOrphaned(deps: GuildToolDeps, store: LedgerStore, run: RunState, state?: ToolsState): void {
   const nowMs = deps.now?.() ?? Date.now();
-  const activity = nodeActivity(store.readAll());
+  const activity = state ? refreshRunCache(deps, state, store).activity : nodeActivity(store.readAll());
   for (const id of Object.keys(run.nodes).sort()) {
     const record = run.nodes[id]!;
     const name = record.state.state;
@@ -1896,9 +2049,43 @@ function readBriefFile(path: string): string | undefined {
   return existsSync(path) ? readFileSync(path, 'utf8') : undefined;
 }
 
-/** `git status --porcelain` as a list of changed paths. */
-export function gitChangedPaths(root: string): string[] {
-  const out = execFileSync('git', ['status', '--porcelain'], { cwd: root, encoding: 'utf8' });
+/**
+ * `git status --porcelain` as a list of changed paths. Async spawn (the
+ * sandbox.ts pattern): `execFileSync` would block the event loop for the
+ * git round-trip inside tool calls. Rejects on spawn error / nonzero exit,
+ * with the git stderr line when there is one.
+ */
+export async function gitChangedPaths(root: string): Promise<string[]> {
+  return new Promise<string[]>((resolve, reject) => {
+    let child;
+    try {
+      child = spawn('git', ['status', '--porcelain'], { cwd: root, windowsHide: true, shell: false });
+    } catch (error) {
+      reject(error instanceof Error ? error : new Error(String(error)));
+      return;
+    }
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
+    const timer = setTimeout(() => child.kill(), 30_000);
+    child.stdout.on('data', (chunk: Buffer) => stdout.push(chunk));
+    child.stderr.on('data', (chunk: Buffer) => stderr.push(chunk));
+    child.on('error', (error: Error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.on('close', (code: number | null) => {
+      clearTimeout(timer);
+      if (code !== 0) {
+        const detail = Buffer.concat(stderr).toString('utf8').trim();
+        reject(new Error(detail ? `git status failed (${code}): ${detail}` : `git status failed (${code})`));
+        return;
+      }
+      resolve(parseGitStatus(Buffer.concat(stdout).toString('utf8')));
+    });
+  });
+}
+
+function parseGitStatus(out: string): string[] {
   return out
     .split('\n')
     .map((line) => line.trimEnd())
@@ -1921,9 +2108,10 @@ function requiredString(input: Record<string, unknown>, key: string): string {
  * unseeded run has no directory yet, and peeking must not create one (a
  * rejected plan load should leave no run behind).
  */
-function peekQuestRun(deps: GuildToolDeps): boolean {
+function peekQuestRun(deps: GuildToolDeps, state?: ToolsState): boolean {
   if (!existsSync(deps.runDir)) return false;
-  return openStore(deps).fold().quest ?? false;
+  const store = openStore(deps);
+  return (state ? cachedRun(deps, state, store) : store.fold()).quest ?? false;
 }
 
 /**
@@ -1946,7 +2134,31 @@ async function applyStalls(
     const briefPath = join(deps.runDir, 'nodes', id, 'brief.md');
     if (existsSync(briefPath)) briefTimes.set(id, statSync(briefPath).mtimeMs);
   }
-  const actions = stallActions(store.readAll(), records, nowMs, briefTimes);
+  // Same decision as core `stallActions(events, ...)`, over the cached
+  // incremental activity/nudge maps (refreshed from the tail first, so
+  // appends made earlier in this advance are included).
+  const entry = refreshRunCache(deps, state, store);
+  const actions: StallAction[] = [];
+  for (const id of Object.keys(records).sort()) {
+    const stateName = records[id]!.state.state;
+    let last: number | undefined;
+    if (stateName === 'running' || stateName === 'verifying') {
+      last = entry.activity.get(id);
+    } else if (stateName === 'ready') {
+      last = briefTimes.get(id);
+    } else {
+      continue;
+    }
+    if (last === undefined) continue;
+    const idleMs = nowMs - last;
+    if (idleMs <= STALL_MS) continue;
+    const sent = entry.nudges.get(id) ?? 0;
+    actions.push(
+      sent < MAX_STALL_NUDGES
+        ? { kind: 'nudge', id, nudges: sent + 1, idleMs }
+        : { kind: 'fail', id, nudges: sent, idleMs },
+    );
+  }
   const lines: string[] = [];
   for (const action of actions) {
     const record = records[action.id]!;
@@ -2007,6 +2219,7 @@ async function finishIfSettled(deps: GuildToolDeps, state: ToolsState, store: Le
     deps,
     Object.values(run.nodes).map((record) => record.spec),
     store,
+    state,
   );
   if (
     !ids.every((id) => {
