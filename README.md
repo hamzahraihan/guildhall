@@ -162,6 +162,53 @@ skill's name + description enter cold start; the counter charges all
 six and the total stays within the 3,000-token budget
 (`test/coldstart.test.ts`, `test/skills.test.ts`).
 
+### Custom agents and prompt overrides
+
+Any `agents.<id>` whose id is not a built-in defines a custom agent, registered
+through the same agent editor as the built-ins. A definition needs a
+`description` and a `system` prompt; `mode` (`subagent` by default, or
+`primary`/`all`), `model`, `enabled` (default true), `skills` and `permissions`
+are optional. The host-default permission base is prepended to your
+`permissions` rules (last match wins, so your rules keep their effect):
+
+```jsonc
+{
+  "agents": {
+    "docs-scout": {
+      "description": "Docs scout: summarizes documentation, read-only.",
+      "system": "You are Docs Scout. Summarize docs only; never edit files.",
+      "mode": "subagent",
+      "model": "opencode/big-pickle",
+      "skills": ["debug"],
+      "permissions": [{ "action": "edit", "resource": "*", "effect": "deny" }]
+    }
+  }
+}
+```
+
+Built-in agents keep their definitions but accept prompt overrides in the
+same section: `prompt` replaces the built-in system prompt entirely (you lose
+the built-in instructions, including reporting discipline — replace with care),
+and `promptAppend` appends after it:
+
+```jsonc
+{
+  "agents": {
+    "scout": { "promptAppend": "Always cite file paths and line numbers." },
+    "construct": { "prompt": "You are Construct. Smallest diff, then guild_report." }
+  }
+}
+```
+
+Skills named in a custom definition register through the same bundled-skills
+path as the per-agent `skills` grants (a custom naming no skills grants none;
+user skills still shadow bundled ones). Edits, disables (`"enabled": false` —
+the agent hides, never unregisters) and re-enables apply live within ~2 s,
+like the built-in toggles; skill-grant changes join at the next plugin reload.
+A custom agent id can be dispatched directly with `guild_task` (`role` set to
+the id); plan roles in a graph stay `scout`/`construct`/`integrate`, and an
+unknown `guild_task` role falls back to the construct agent.
+
 ### `guildhall.jsonc`
 
 Guildhall reads its own config file: project `.opencode/guildhall.jsonc`
@@ -172,7 +219,9 @@ the file. Keys: `tiers` (model fallback chains per tier), `shell`, `cue`,
 `extends`; switch live with `/preset <name>`), `notifications` (lifecycle toasts, default on),
 `caps` (`maxNodes`, `maxAttempts`, `maxTokens`), `doneAllowlist`, `agents`
 (`cartographer`, `arbiter`, `designer`, `observer` toggles and per-agent
-`{enabled, model}` pins), `skills` (per-agent skill grants),
+`{enabled, model}` pins, plus `{prompt, promptAppend}` prompt overrides on
+built-ins and full custom-agent definitions under any other id — see
+"Custom agents and prompt overrides" above), `skills` (per-agent skill grants),
 `paths` (`plansDir`, `runsDir`), `ledger.snapshotEvery`, `preset` /
 `presets` (named config overlays), and `integrations` (`sandbox`,
 `workspace`: `auto`, `off`, or a provider name). Unknown keys warn; invalid

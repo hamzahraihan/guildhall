@@ -257,11 +257,116 @@ export interface BackgroundTaskBinding {
 }
 
 /**
- * Host agent matched to a background-task role: scout and reviewer run as
- * themselves; construct and integrate run as construct (mirrors the
- * Guildmaster's node dispatch rule in agents.ts).
+ * Structural view of a config-defined custom agent (core/config.ts
+ * `CustomAgentDefinition` once resolved; read structurally here so the tools
+ * also work with a config object built before that field existed). Mode and
+ * permission effects stay plain strings at this seam.
  */
-export function agentForRole(role: string): string {
+export interface CustomAgentLike {
+  readonly description: string;
+  readonly system: string;
+  readonly mode?: string;
+  readonly model?: string;
+  readonly permissions?: readonly { action: string; resource: string; effect: string }[];
+  readonly skills?: readonly string[];
+  readonly enabled?: boolean;
+}
+
+/** Structural view of a built-in prompt override (core `agentPrompts` entries). */
+export interface AgentPromptOverrideLike {
+  readonly prompt?: string;
+  readonly promptAppend?: string;
+}
+
+function isRecordValue(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Custom agent definitions carried by a resolved config (`customAgents`),
+ * keyed by id. Reads defensively: a config resolved before custom agents
+ * existed simply has no such field and yields `{}` (no customs, unchanged
+ * behaviour). Entries without string description/system are skipped — core
+ * validation rejects those at load; this seam never registers a half-agent.
+ */
+export function customAgentsOf(
+  config: GuildhallConfig | undefined | null,
+): Readonly<Record<string, CustomAgentLike>> {
+  if (!config || !isRecordValue(config)) return {};
+  const raw = (config as unknown as Record<string, unknown>)['customAgents'];
+  if (!isRecordValue(raw)) return {};
+  const out: Record<string, CustomAgentLike> = {};
+  for (const [id, entry] of Object.entries(raw)) {
+    if (!isRecordValue(entry)) continue;
+    if (typeof entry['description'] !== 'string' || typeof entry['system'] !== 'string') continue;
+    out[id] = entry as unknown as CustomAgentLike;
+  }
+  return out;
+}
+
+/** Built-in prompt overrides carried by a resolved config (`agentPrompts`). */
+export function agentPromptsOf(
+  config: GuildhallConfig | undefined | null,
+): Readonly<Record<string, AgentPromptOverrideLike>> {
+  if (!config || !isRecordValue(config)) return {};
+  const raw = (config as unknown as Record<string, unknown>)['agentPrompts'];
+  if (!isRecordValue(raw)) return {};
+  const out: Record<string, AgentPromptOverrideLike> = {};
+  for (const [id, entry] of Object.entries(raw)) {
+    if (!isRecordValue(entry)) continue;
+    const override: { prompt?: string; promptAppend?: string } = {};
+    if (typeof entry['prompt'] === 'string' && entry['prompt'] !== '') override.prompt = entry['prompt'];
+    if (typeof entry['promptAppend'] === 'string' && entry['promptAppend'] !== '') {
+      override.promptAppend = entry['promptAppend'];
+    }
+    if (override.prompt !== undefined || override.promptAppend !== undefined) out[id] = override;
+  }
+  return out;
+}
+
+/**
+ * Ids of custom agents that register (enabled definitions; the core resolver
+ * defaults `enabled` to true). A disabled custom is hidden by the plugin, so
+ * `guild_task` must not dispatch to it — it falls back like any unknown id.
+ */
+export function registeredCustomAgentIds(
+  config: GuildhallConfig | undefined | null,
+): ReadonlySet<string> {
+  const ids = new Set<string>();
+  for (const [id, definition] of Object.entries(customAgentsOf(config))) {
+    if (definition.enabled !== false) ids.add(id);
+  }
+  return ids;
+}
+
+/**
+ * The system prompt a built-in agent registers with after its config prompt
+ * override: `prompt` replaces the built-in system, `promptAppend` is appended
+ * after the (possibly replaced) prompt, joined by one space when needed.
+ */
+export function effectiveAgentSystem(
+  system: string,
+  override: AgentPromptOverrideLike | undefined,
+): string {
+  const base = override?.prompt ? override.prompt : system;
+  const append = override?.promptAppend;
+  if (!append) return base;
+  return `${base}${/\s$/.test(base) || /^\s/.test(append) ? '' : ' '}${append}`;
+}
+
+/**
+ * Host agent matched to a background-task role: a registered custom agent id
+ * runs as itself; scout and reviewer run as themselves; construct and
+ * integrate run as construct (mirrors the Guildmaster's node dispatch rule in
+ * agents.ts). Any other (unknown) id falls back through the same mapping, so
+ * it lands on construct.
+ */
+export function agentForRole(role: string, customAgentIds?: Iterable<string>): string {
+  if (customAgentIds) {
+    const known =
+      customAgentIds instanceof Set ? customAgentIds.has(role) : [...customAgentIds].includes(role);
+    if (known) return role;
+  }
   switch (role) {
     case 'scout':
       return 'scout';
@@ -279,7 +384,8 @@ export type BackgroundTaskStateName = 'running' | 'done' | 'failed' | 'cancelled
 /** In-memory record for one ad-hoc background task (outside any run graph). */
 export interface BackgroundTaskRecord {
   taskId: string;
-  role: Role | 'reviewer';
+  /** Plan role, `reviewer`, or a registered custom agent id (see agentForRole). Graph plan roles stay scout/construct/integrate. */
+  role: string;
   agent: string;
   tier: Tier;
   prompt: string;
@@ -361,7 +467,7 @@ const TASK_INPUT = {
     action: { type: 'string', enum: ['dispatch', 'status', 'cancel', 'reply'] },
     taskId: { type: 'string', description: 'Task id; generated on dispatch when omitted. Required for status/cancel/reply.' },
     id: { type: 'string', description: 'Alias for taskId.' },
-    role: { type: 'string', enum: ['scout', 'construct', 'integrate', 'reviewer'], description: 'Worker role for dispatch, matched to its agent (integrate uses construct). Default construct.' },
+    role: { type: 'string', description: 'Worker role for dispatch: scout, construct, integrate, reviewer, or a registered custom agent id; matched to its agent (integrate uses construct, unknown ids fall back to construct). Default construct.' },
     tier: { type: 'string', enum: ['fast', 'standard', 'deep'], description: 'Tier chain for dispatch. Default standard.' },
     prompt: { type: 'string', description: 'Task prompt for dispatch.' },
     goal: { type: 'string', description: 'Alias for prompt on dispatch.' },
@@ -1047,9 +1153,9 @@ function taskTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
             throw new Error('guild_task dispatch unavailable: no host session spawner is wired');
           }
           const role = typeof input.role === 'string' && input.role ? input.role : 'construct';
-          if (role !== 'scout' && role !== 'construct' && role !== 'integrate' && role !== 'reviewer') {
-            throw new Error(`unknown role ${JSON.stringify(role)}: use scout, construct, integrate or reviewer`);
-          }
+          // Registered custom agent ids dispatch as themselves; the plan
+          // roles keep their mapping and unknown ids fall back through it
+          // (agentForRole's default), never a dispatch-time rejection.
           const tier =
             typeof input.tier === 'string' && input.tier ? input.tier : 'standard';
           if (tier !== 'fast' && tier !== 'standard' && tier !== 'deep') {
@@ -1075,8 +1181,8 @@ function taskTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
           const nowMs = deps.now?.() ?? Date.now();
           const record: BackgroundTaskRecord = {
             taskId: id,
-            role: role as BackgroundTaskRecord['role'],
-            agent: agentForRole(role),
+            role,
+            agent: agentForRole(role, registeredCustomAgentIds(deps.guildhallConfig)),
             tier: tier as Tier,
             prompt,
             state: 'running',
