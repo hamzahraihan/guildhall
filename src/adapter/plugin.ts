@@ -487,7 +487,7 @@ export default Plugin.define({
       }
     } else {
       console.warn(
-        '[guildhall] host skill domain unavailable; bundled skills (interview, to-graph, handoff) not registered',
+        '[guildhall] host skill domain unavailable; bundled skills (interview, to-graph, handoff, tdd, verify, debug) not registered',
       );
     }
     // Live config: guildhall.jsonc changes (e.g. written by the TUI sidebar
