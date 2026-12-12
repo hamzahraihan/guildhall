@@ -76,7 +76,7 @@ means the host checked, not that the worker claimed.
 
 ## Brand Commitments
 
-- Name: Guildhall (`opencode-guildhall`). Voice: evidence over claims —
+- Name: Guildhall (`@hamzahraihan/guildhall`). Voice: evidence over claims —
   every user-visible statement about guarantees, modes, or results must
   be backed by ledger state or a verified host fact.
 - The user has explicitly bound one visual reference: the

@@ -1,4 +1,4 @@
-# AGENTS.md: Guildhall (`opencode-guildhall`)
+# AGENTS.md: Guildhall (`@hamzahraihan/guildhall`)
 
 > **Execution rule.** Adapter code (anything importing `@opencode/*`) waits for the M0 host-contract note (`docs/m0-contract.md`). `core/` has no host dependency, so M1 runs in parallel with M0. Never implement against an unverified host API.
 
