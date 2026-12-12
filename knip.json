@@ -2,7 +2,6 @@
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "entry": ["src/adapter/plugin.ts", "src/adapter/agents.ts", "src/adapter/tui.tsx"],
   "project": ["src/**/*.ts", "src/**/*.tsx", "test/**/*.ts"],
-  "ignoreDependencies": ["effect", "lru-cache"],
   "rules": {
     "exports": "warn",
     "types": "warn"

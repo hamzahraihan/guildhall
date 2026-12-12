@@ -44,9 +44,7 @@
     "@opencode/plugin": "^2.0.12",
     "@opentui/core": "^0.9.17",
     "@opentui/solid": "^0.9.17",
-    "effect": "^4.2.1",
     "gpt-tokenizer": "^4.1.2",
-    "lru-cache": "^11.5.4",
     "solid-js": "1",
     "yaml": "^2.7.0"
   }
