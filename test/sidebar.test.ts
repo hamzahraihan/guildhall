@@ -38,6 +38,7 @@ import {
   relativeTimeLabel,
   shortModelName,
   toggleExpandedAgent,
+  type RunSidebar,
   type SidebarSessionLike,
 } from '../src/core/sidebar.ts';
 import type { NodeSpec, RunState } from '../src/core/types.ts';
@@ -48,8 +49,12 @@ import {
   openSession,
   readPackageVersion,
   resolveSidebarPalette,
+  sameAgentSessions,
+  sameSidebarData,
   setupSidebar,
+  type AgentSessionsData,
   type SidebarContextLike,
+  type SidebarData,
 } from '../src/adapter/tui.tsx';
 
 function spec(id: string): NodeSpec {
@@ -814,6 +819,160 @@ describe('readPackageVersion', () => {
   });
 });
 
+// Poll change-gates: the 2s poll must not install a fresh-but-equal payload
+// (solid notifies on every set, repainting the slot - terminal flashing).
+describe('sameSidebarData', () => {
+  const fixture = (overrides: Partial<SidebarData> = {}): SidebarData => ({
+    config: {
+      kind: 'ready',
+      rows: [{ label: 'cue', value: 'quest', tone: 'default', line: 'cue: quest' }],
+    },
+    run: { kind: 'none' },
+    agents: { construct: true, scout: true },
+    agentModels: { construct: 'opencode/big-pickle' },
+    customAgentIds: ['myagent'],
+    ...overrides,
+  });
+
+  it('treats equal-shaped distinct payloads as unchanged', () => {
+    const a = fixture();
+    const b = fixture();
+    expect(a).not.toBe(b);
+    expect(sameSidebarData(a, b)).toBe(true);
+    expect(sameSidebarData(a, a)).toBe(true);
+  });
+
+  it('detects a differing config row', () => {
+    const changed = fixture({
+      config: {
+        kind: 'ready',
+        rows: [{ label: 'cue', value: 'gq', tone: 'default', line: 'cue: gq' }],
+      },
+    });
+    expect(sameSidebarData(fixture(), changed)).toBe(false);
+  });
+
+  it('detects a differing agent toggle', () => {
+    const changed = fixture({ agents: { construct: false, scout: true } });
+    expect(sameSidebarData(fixture(), changed)).toBe(false);
+  });
+
+  it('detects a differing run state', () => {
+    const run: RunSidebar = {
+      runId: 'r1',
+      state: 'active',
+      done: 0,
+      total: 1,
+      working: 1,
+      progress: 0,
+      bar: '░░░░░░░░░░',
+      degradations: [],
+    };
+    const a = fixture({ run: { kind: 'run', run } });
+    const b = fixture({ run: { kind: 'run', run: { ...run, done: 1, progress: 1, working: 0 } } });
+    expect(sameSidebarData(a, b)).toBe(false);
+    expect(sameSidebarData(a, fixture())).toBe(false);
+  });
+
+  it('detects differing custom agent ids', () => {
+    expect(sameSidebarData(fixture(), fixture({ customAgentIds: [] }))).toBe(false);
+  });
+});
+
+describe('sameAgentSessions', () => {
+  const makeSession = (overrides: Partial<SidebarSessionLike> = {}): SidebarSessionLike => ({
+    id: 'ses_a',
+    agent: 'construct',
+    parentID: 'ses_root',
+    title: 'build the thing',
+    model: { id: 'muse-x', providerID: 'opencode' },
+    time: { created: 100, updated: 300 },
+    ...overrides,
+  });
+  const olderSession = (): SidebarSessionLike =>
+    makeSession({
+      id: 'ses_b',
+      title: 'older build',
+      model: { id: 'muse-x', providerID: 'opencode' },
+      time: { created: 50, updated: 100 },
+    });
+  const fixture = (overrides: Partial<AgentSessionsData> = {}): AgentSessionsData => ({
+    available: true,
+    groups: new Map<string, readonly SidebarSessionLike[]>([
+      ['construct', [makeSession(), olderSession()]],
+      ['scout', []],
+    ]),
+    runningIDs: new Set(['ses_a', 'ses_b']),
+    ...overrides,
+  });
+  const withSessions = (
+    sessions: readonly SidebarSessionLike[],
+    overrides: Partial<AgentSessionsData> = {},
+  ): AgentSessionsData =>
+    fixture({ groups: new Map([['construct', sessions], ['scout', []]]), ...overrides });
+
+  it('treats same sessions in different Map/Set instances as unchanged', () => {
+    const a = fixture();
+    // Different Map insertion order and different Set iteration order,
+    // fresh session/model/time objects with identical fields.
+    const b: AgentSessionsData = {
+      available: true,
+      groups: new Map<string, readonly SidebarSessionLike[]>([
+        ['scout', []],
+        ['construct', [makeSession(), olderSession()]],
+      ]),
+      runningIDs: new Set(['ses_b', 'ses_a']),
+    };
+    expect(a.groups).not.toBe(b.groups);
+    expect(sameAgentSessions(a, b)).toBe(true);
+    expect(sameAgentSessions(a, a)).toBe(true);
+  });
+
+  it('detects a changed session title', () => {
+    const changed = withSessions([makeSession({ title: 'renamed build' }), olderSession()]);
+    expect(sameAgentSessions(fixture(), changed)).toBe(false);
+  });
+
+  it('detects a changed session model', () => {
+    const changed = withSessions([
+      makeSession({ model: { id: 'other-x', providerID: 'opencode' } }),
+      olderSession(),
+    ]);
+    expect(sameAgentSessions(fixture(), changed)).toBe(false);
+  });
+
+  it('detects a changed session timestamp (age source)', () => {
+    const changed = withSessions([
+      makeSession({ time: { created: 100, updated: 301 } }),
+      olderSession(),
+    ]);
+    expect(sameAgentSessions(fixture(), changed)).toBe(false);
+  });
+
+  it('detects a changed running set', () => {
+    expect(sameAgentSessions(fixture(), fixture({ runningIDs: new Set(['ses_a']) }))).toBe(false);
+  });
+
+  it('detects different group keys', () => {
+    const changed = fixture({
+      groups: new Map<string, readonly SidebarSessionLike[]>([
+        ['construct', [makeSession(), olderSession()]],
+        ['arbiter', []],
+      ]),
+    });
+    expect(sameAgentSessions(fixture(), changed)).toBe(false);
+  });
+
+  it('detects an availability change', () => {
+    expect(sameAgentSessions(fixture(), fixture({ available: false }))).toBe(false);
+  });
+
+  it('keeps per-group order significant (newest-first rendering)', () => {
+    const reversed = withSessions([olderSession(), makeSession()]);
+    expect(sameAgentSessions(fixture(), reversed)).toBe(false);
+  });
+});
+
 describe('setupSidebar', () => {
   it('claims sidebar.content and releases on dispose', () => {
     const root = tempWorkspace();
@@ -973,6 +1132,115 @@ describe('setupSidebar', () => {
       await setup.renderOnce();
       frame = setup.captureCharFrame();
       expect(frame).toContain('construct');
+    } finally {
+      globalThis.setInterval = realSetInterval;
+      if (setup !== undefined) await setup.dispose().catch(() => undefined);
+      cleanup?.();
+    }
+  }, 30_000);
+
+  // Poll change-gate regression (terminal flashing): firing the captured
+  // 2s poll with unchanged host data must not re-set the signals, so the
+  // mounted tree is not rebuilt. Node identity is the seam: the internal
+  // signals are closure-private, but a set would re-run the accessor
+  // effects that (re)create row boxes, replacing render-tree nodes -
+  // walking `renderer.root` (as the hover test does) exposes that. A real
+  // change afterwards must still land in the same mount.
+  it('does not re-set the sidebar when the poll finds nothing changed', async () => {
+    const root = tempWorkspace();
+    const sessions: unknown[] = [
+      { id: 'ses_root', agent: 'guildmaster', title: 'root' },
+      {
+        id: 'ses_a',
+        agent: 'construct',
+        parentID: 'ses_root',
+        title: 'build the thing',
+        time: { updated: Date.now() },
+        model: { id: 'muse-x', providerID: 'opencode' },
+      },
+    ];
+    const { ctx, claim } = makeSessionCtx({
+      sessions,
+      family: ['ses_root', 'ses_a'],
+      status: (id) => (id === 'ses_a' ? 'running' : 'idle'),
+    });
+    (ctx as unknown as { location: unknown }).location = { directory: root };
+
+    const realSetInterval = globalThis.setInterval;
+    let poll: (() => void) | undefined;
+    globalThis.setInterval = ((callback: () => void) => {
+      poll = callback;
+      return 0;
+    }) as unknown as typeof setInterval;
+    let cleanup: (() => void) | undefined;
+    let setup: Awaited<ReturnType<typeof testRender>> | undefined;
+    try {
+      cleanup = setupSidebar(ctx);
+      globalThis.setInterval = realSetInterval;
+      const render = claim()?.render;
+      expect(render).toBeTypeOf('function');
+      try {
+        setup = await testRender(() => render!({ sessionID: 'ses_root' }) as JSX.Element, {
+          width: 40,
+          height: 40,
+        });
+      } catch (error) {
+        if (/ffi|native|zig|dlopen|shared library/i.test(String(error))) {
+          console.warn('poll gate test skipped: native renderer unavailable', error);
+          return;
+        }
+        throw error;
+      }
+      const settle = async (): Promise<void> => {
+        await setup!.flush();
+        await setup!.renderOnce();
+        await setup!.flush();
+      };
+      const treeNodes = (): unknown[] => {
+        const nodes: unknown[] = [];
+        const walk = (node: unknown): void => {
+          if (node === null || typeof node !== 'object') return;
+          nodes.push(node);
+          const record = node as Record<string, unknown>;
+          const children =
+            typeof record['getChildren'] === 'function'
+              ? (record['getChildren'] as () => unknown[])()
+              : [];
+          for (const child of children) walk(child);
+        };
+        walk(setup!.renderer.root);
+        return nodes;
+      };
+      await settle();
+      // Expand construct (row line 7) so session rows - the subtree driven
+      // by the agent-sessions signal - are mounted.
+      await setup.mockMouse.moveTo(2, 7);
+      await settle();
+      await setup.mockMouse.click(2, 7);
+      await settle();
+      expect(setup.captureCharFrame()).toContain('build the thing');
+
+      const before = treeNodes();
+      expect(before.length).toBeGreaterThan(0);
+
+      // Two unchanged polls (the callback the 2s timer fires): no re-set,
+      // so every render-tree node keeps its identity.
+      poll?.();
+      await settle();
+      poll?.();
+      await settle();
+      const after = treeNodes();
+      expect(after.length).toBe(before.length);
+      expect(after.every((node, index) => node === before[index])).toBe(true);
+      expect(setup.captureCharFrame()).toContain('build the thing');
+
+      // A real change still passes the gate and lands in the same mount.
+      (sessions[1] as { title: string }).title = 'renamed build';
+      poll?.();
+      await settle();
+      const frame = setup.captureCharFrame();
+      expect(frame).toContain('renamed build');
+      expect(frame).not.toContain('build the thing');
     } finally {
       globalThis.setInterval = realSetInterval;
       if (setup !== undefined) await setup.dispose().catch(() => undefined);
