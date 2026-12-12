@@ -27,6 +27,37 @@ export const DEFAULT_DONE_ALLOWLIST: readonly string[] = [
   'cargo test *',
 ];
 
+/**
+ * Tokenized default allowlist, split once at module load instead of per call.
+ * Assumes the readonly {@link DEFAULT_DONE_ALLOWLIST} constant is not mutated.
+ */
+const DEFAULT_ALLOWLIST_PATTERNS: readonly (readonly string[])[] = DEFAULT_DONE_ALLOWLIST.map((entry) =>
+  entry.trim().split(/\s+/),
+);
+
+/**
+ * Bounded cache for caller-supplied allowlists, keyed by their joined
+ * contents (JSON), never by array identity — so mutating a caller's array
+ * between calls yields a new key and fresh patterns. Cap 16 (oldest evicted
+ * first): allowlist sets in play are few, and the bound caps memory.
+ */
+const ALLOWLIST_CACHE_MAX = 16;
+const allowlistCache = new Map<string, readonly (readonly string[])[]>();
+
+function tokenizedAllowlist(allowlist: readonly string[]): readonly (readonly string[])[] {
+  if (allowlist === DEFAULT_DONE_ALLOWLIST) return DEFAULT_ALLOWLIST_PATTERNS;
+  const key = JSON.stringify(allowlist);
+  const cached = allowlistCache.get(key);
+  if (cached !== undefined) return cached;
+  const patterns = allowlist.map((entry) => entry.trim().split(/\s+/));
+  if (allowlistCache.size >= ALLOWLIST_CACHE_MAX) {
+    const oldest = allowlistCache.keys().next().value;
+    if (oldest !== undefined) allowlistCache.delete(oldest);
+  }
+  allowlistCache.set(key, patterns);
+  return patterns;
+}
+
 /** Characters that turn a plain invocation into a shell program. */
 const SHELL_META = /[;&|<>$`"'()\n\r%^]/;
 
@@ -43,7 +74,7 @@ export function tokenize(command: string): string[] | undefined {
 export function matchesAllowlist(command: string, allowlist: readonly string[] = DEFAULT_DONE_ALLOWLIST): boolean {
   const tokens = tokenize(command);
   if (!tokens) return false;
-  return allowlist.some((entry) => matchesPattern(tokens, entry.trim().split(/\s+/)));
+  return tokenizedAllowlist(allowlist).some((pattern) => matchesPattern(tokens, pattern));
 }
 
 function matchesPattern(tokens: readonly string[], pattern: readonly string[]): boolean {
@@ -178,13 +209,19 @@ export const ENV_ALLOWLIST: readonly string[] = [
   'NODE_ENV',
 ];
 
+/**
+ * Uppercased env allowlist as a Set, built once at module load instead of per
+ * call. Assumes the readonly {@link ENV_ALLOWLIST} constant is not mutated;
+ * the `env` argument itself is re-read on every call.
+ */
+const ENV_ALLOWLIST_SET: ReadonlySet<string> = new Set(ENV_ALLOWLIST.map((name) => name.toUpperCase()));
+
 /** Keep only allowlisted variables from `env`; undefined values are dropped. */
 export function scrubEnv(env: Record<string, string | undefined>): Record<string, string> {
-  const allowed = new Set(ENV_ALLOWLIST.map((name) => name.toUpperCase()));
   const out: Record<string, string> = {};
   for (const [key, value] of Object.entries(env)) {
     if (value === undefined) continue;
-    if (!allowed.has(key.toUpperCase())) continue;
+    if (!ENV_ALLOWLIST_SET.has(key.toUpperCase())) continue;
     out[key] = value;
   }
   return out;
