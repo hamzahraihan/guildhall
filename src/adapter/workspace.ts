@@ -37,9 +37,11 @@ export interface GitWorkspace extends Workspace {
   /**
    * Commit any uncommitted worker changes in the node's worktree onto its
    * branch, so `integrate` merges can see them. No-op when nothing changed
-   * or the node has no worktree.
+   * or the node has no worktree. `message` overrides the default commit
+   * message (used for salvage commits on terminal failure); existing
+   * callers pass none and are unchanged.
    */
-  commitNodeWorktree(nodeId: string): void;
+  commitNodeWorktree(nodeId: string, message?: string): void;
   /**
    * Merge `branches` (in the given order) into the result branch. On
    * conflict the merge is aborted, the result branch is left untouched, and
@@ -131,13 +133,13 @@ export function createGitWorkspace(options: { root: string; runId: string }): Gi
       return { root: addWorktree('result', resultBranch()) };
     },
 
-    commitNodeWorktree(nodeId) {
+    commitNodeWorktree(nodeId, message) {
       const dir = nodeId === 'result' ? acquired.get('result') : acquired.get(nodeId);
       if (!dir || !existsSync(dir)) return;
       runGit(dir, ['add', '-A']);
       const staged = runGit(dir, ['diff', '--cached', '--quiet']);
       if (staged.status === 0) return; // nothing to commit
-      gitOrThrow(dir, ['commit', '-q', '-m', `guildhall(${runId}): node ${nodeId}`]);
+      gitOrThrow(dir, ['commit', '-q', '-m', message ?? `guildhall(${runId}): node ${nodeId}`]);
     },
 
     mergeIntoResult(branches) {

@@ -21,7 +21,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { composeBrief, DATA_BLOCK_WARNING, type BriefNote } from '../core/brief.ts';
 import { isPlanName, planFilePath } from '../core/commands.ts';
 import type { Caps } from '../core/caps.ts';
@@ -492,6 +492,14 @@ export type Serializer = <T>(fn: () => Promise<T>) => Promise<T>;
 const defaultLeaseOwners = new WeakMap<GuildToolDeps, string>();
 
 /**
+ * Tool state by its shared serializer. `markProviderFailure` predates the
+ * ToolsState parameter (the plugin passes only the shared serializer), so
+ * this registry lets it find the cached workspaces/node roots for salvage
+ * without changing that exported signature for existing callers.
+ */
+const stateBySerialize = new WeakMap<Serializer, ToolsState>();
+
+/**
  * Default lease owner per deps object: repeated createGuildTools calls with
  * the same deps (and thus the same run) stay the same writer, while
  * distinct deps objects — a second session — are distinct writers.
@@ -507,7 +515,7 @@ function defaultLeaseOwner(deps: GuildToolDeps): string {
 
 /** Build the shared per-process tool state (serializer, baselines, leases). */
 export function createToolsState(deps: GuildToolDeps): ToolsState {
-  return {
+  const state: ToolsState = {
     serialize: deps.serialize ?? createSerializer(),
     baselines: new Map(),
     leases: new Map(),
@@ -522,10 +530,13 @@ export function createToolsState(deps: GuildToolDeps): ToolsState {
       return raw.filter((path) => !path.startsWith('.guild/'));
     },
   };
+  stateBySerialize.set(state.serialize, state);
+  return state;
 }
 
 export function createGuildTools(deps: GuildToolDeps, toolsState?: ToolsState): GuildTool[] {
   const state = toolsState ?? createToolsState(deps);
+  stateBySerialize.set(state.serialize, state);
   const tools: GuildTool[] = [graphTool(deps, state), reportTool(deps, state)];
   // `guild_task` needs a host session spawner; without one (bare deps, a
   // host without session.create) the tool is not advertised — at most the
@@ -685,6 +696,7 @@ function appendUsageDelta(
  */
 function applyBudgets(
   deps: GuildToolDeps,
+  state: ToolsState,
   store: LedgerStore,
   run: RunState,
   plan: Plan,
@@ -705,6 +717,7 @@ function applyBudgets(
         nodeId: spec.id,
         text: `node over per-node token budget (${record.state.tokens} >= ${spec.maxTokens} tokens); not retried`,
       });
+      salvageNodeWorktree(deps, state, deps.runDir, spec.id);
       record.state.reason = 'over_budget';
       halted.add(spec.id);
       lines.push(`failed: ${spec.id} (over_budget, per-node budget ${record.state.tokens} >= ${spec.maxTokens})`);
@@ -720,6 +733,7 @@ function applyBudgets(
         nodeId: id,
         text: `run token ceiling reached (${run.usage.tokens} >= ${ceiling} tokens); halting`,
       });
+      salvageNodeWorktree(deps, state, deps.runDir, id);
       record.state.state = 'failed';
       record.state.reason = 'over_budget';
       halted.add(id);
@@ -755,14 +769,14 @@ async function advance(
   // consuming the remaining attempts (issue #7, docs/spec.md section 7).
   // Token-budget failures settle the same way (issue #6 follow-up).
   const exhausted = exhaustedProviderNodes(deps, plan.nodes, store);
-  const budget = applyBudgets(deps, store, run, plan);
+  const budget = applyBudgets(deps, state, store, run, plan);
   for (const id of budget.halted) exhausted.add(id);
   const result = next(records, exhausted.size > 0 ? { exhausted } : undefined);
   for (const id of result.ready) store.append('node_ready', { id });
   for (const id of result.retry) store.append('node_ready', { id });
   for (const id of result.skipped) store.append('node_skipped', { id });
   applyTransitions(records, result);
-  const stallLines = await applyStalls(deps, store, records, readyBefore);
+  const stallLines = await applyStalls(deps, state, store, records, readyBefore);
   await finishIfSettled(deps, state, store, run);
   store.maybeSnapshot();
   const lines: string[] = [];
@@ -797,6 +811,48 @@ function workspaceForRun(deps: GuildToolDeps, state: ToolsState): GitWorkspace |
   const provider = deps.workspaceFor?.(deps.runId);
   if (provider) state.workspaces.set(deps.runDir, provider);
   return provider;
+}
+
+/**
+ * Best-effort salvage commit of a failed node's uncommitted worktree
+ * changes onto its branch, so run-finish releasing worktrees with
+ * `--force` never silently destroys failed work. No-op when no provider
+ * or root is cached for the run/node (shared-tree runs unchanged).
+ *
+ * Keying mirrors the direct-done commit in report phase B /
+ * `recordReview` approve — the cached provider for the run, committed by
+ * node id — with the integrate case resolved through the cached root:
+ * an integrate node's root is the result worktree, which the provider
+ * keys simply as `'result'` (`commitNodeWorktree` special-cases it), so
+ * a root ending in `result` (or a run whose result branch was made, on
+ * the briefFor integrate-conflict path where `nodeRootFor` has not
+ * cached the root yet) commits via that key while the message still
+ * names the node. Salvage runs on EVERY failed verdict append at the
+ * terminal-failure sites below, even a retryable one: a later retry
+ * simply commits again on top if it succeeds, and `commitNodeWorktree`
+ * already skips clean trees.
+ */
+function salvageNodeWorktree(deps: GuildToolDeps, state: ToolsState, runDir: string, nodeId: string): void {
+  try {
+    const provider = state.workspaces.get(runDir);
+    if (!provider) return;
+    const root = state.nodeRoots.get(`${runDir}:${nodeId}`);
+    let key: string;
+    if (root) {
+      key = basename(root) === 'result' ? 'result' : nodeId;
+    } else if (state.resultBranches.has(runDir)) {
+      key = 'result';
+    } else {
+      return;
+    }
+    provider.commitNodeWorktree(
+      key,
+      `guildhall(${deps.runId}): node ${nodeId} (salvage: uncommitted work preserved on failure)`,
+    );
+  } catch {
+    // Best-effort: the ledger verdict already appended stands; a failed
+    // salvage must never throw into or block it.
+  }
 }
 
 /** Changed paths inside one root (a worktree when isolated, else the shared tree). */
@@ -871,6 +927,7 @@ async function briefFor(
       const text = `integrate conflict merging ${branches.join(', ')}: ${conflicts.join(', ')}`;
       store.append('note_added', { nodeId, text });
       store.append('node_failed', { id: nodeId, reason: 'failed' });
+      salvageNodeWorktree(deps, state, deps.runDir, nodeId);
       const record = run.nodes[nodeId];
       if (record) {
         record.state.state = 'failed';
@@ -1105,6 +1162,12 @@ function reportTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
           sandboxed: deps.sandboxed ?? false,
           reviewAgent: reviewAgentName(deps),
         });
+        // Terminal failure verdicts salvage-commit uncommitted worktree
+        // changes after the `node_failed` append above (recordVerdict),
+        // before finishIfSettled can release worktrees with --force.
+        if (verdict.kind === 'failed' || verdict.kind === 'tampered') {
+          salvageNodeWorktree(deps, state, deps.runDir, nodeId);
+        }
         await finishIfSettled(deps, state, store, run);
         store.maybeSnapshot();
         state.baselines.delete(baselineKey);
@@ -1475,6 +1538,11 @@ export async function markProviderFailure(
       nodeId: ref.nodeId,
       text: `provider error: ${redactText(ref.message, deps.env ?? process.env)}`,
     });
+    // This signature predates ToolsState (plugin passes only the shared
+    // serializer); the registry populated by createToolsState/
+    // createGuildTools resolves the cached provider/root when present.
+    const salvageState = stateBySerialize.get(serialize);
+    if (salvageState) salvageNodeWorktree(deps, salvageState, deps.runDir, ref.nodeId);
     store.maybeSnapshot();
     return true;
   });
@@ -1690,6 +1758,7 @@ async function recordReview(
     store.append('note_added', { nodeId, text: `review rejected by ${who}${reasonText}` });
     verify(run.nodes, nodeId, { ok: false, reason: 'failed' });
     store.append('node_failed', { id: nodeId, reason: 'failed' });
+    salvageNodeWorktree(deps, state, deps.runDir, nodeId);
   }
   await finishIfSettled(deps, state, store, run);
   store.maybeSnapshot();
@@ -1866,6 +1935,7 @@ function peekQuestRun(deps: GuildToolDeps): boolean {
  */
 async function applyStalls(
   deps: GuildToolDeps,
+  state: ToolsState,
   store: LedgerStore,
   records: Record<string, NodeRecord>,
   readyBefore: ReadonlySet<string>,
@@ -1908,6 +1978,7 @@ async function applyStalls(
         attempt: record.state.attempts,
       });
       store.append('node_failed', { id: action.id, reason: 'timeout' });
+      salvageNodeWorktree(deps, state, deps.runDir, action.id);
       notifyLifecycle(deps, {
         title: 'Guildhall',
         variant: 'error',
