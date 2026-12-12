@@ -8,7 +8,7 @@ import { isAbsolute, join } from 'node:path';
 import { Plugin } from '@opencode/plugin';
 import { InjectionGate } from '../core/gate.ts';
 import { loadGuildhallConfig } from './config.ts';
-import { installGuildCommands } from './commands.ts';
+import { installGuildCommands, type GuildCommandsOptions } from './commands.ts';
 import {
   errorMessage,
   extractSessionID,
@@ -31,7 +31,7 @@ import {
   type GuildToast,
   type GuildToolDeps,
 } from './tools.ts';
-import { QuestSessions, installQuestCommand, installQuestHook } from './quest.ts';
+import { QuestSessions, installQuestCommand, installQuestHook, type QuestHookOptions } from './quest.ts';
 import { createInjector } from './inject.ts';
 import { createGitWorkspace, hasHead, isGitRepository } from './workspace.ts';
 import { createAgentboxSandbox, detectAgentbox, type AgentboxDetection } from './sandbox.ts';
@@ -137,7 +137,7 @@ export interface GuildhallOptions {
   cue?: string;
   /** True when each node gets an isolated workspace. */
   isolated?: boolean;
-  /** Interval (ms) for re-reading guildhall.jsonc agent toggles; 0 disables live reload. Defaults to 2000. */
+  /** Interval (ms) for re-reading guildhall.jsonc live-applied settings (agents, tiers, caps, done allowlist, cue); 0 disables live reload. Defaults to 2000. */
   agentPollMs?: number;
   /** Home directory for user-skill discovery (~/.config/opencode/skills). Defaults to os.homedir(). */
   homeDir?: string;
@@ -182,12 +182,22 @@ export default Plugin.define({
     // agentbox sandbox (issue #13) below. When a provider is absent the
     // null ports run and record their degradations, exactly as in M4.
     const { config, warnings } = loadGuildhallConfig({ workspaceRoot });
-    for (const warning of warnings) console.warn(`[guildhall] ${warning}`);
+    for (const warning of warnings) {
+      // "$schema" is an editor-only key published in guildhall.schema.json:
+      // the core validator does not consume it, so its unknown-key warning
+      // is suppressed here instead of nagging configs that follow the README.
+      if (warning.includes('"$schema"')) continue;
+      console.warn(`[guildhall] ${warning}`);
+    }
     // Agent toggles are live: the poll below re-reads guildhall.jsonc and
     // updates this holder, toolDeps.guildhallConfig, and the host agent
     // registry (hidden flags) without a restart.
     let currentAgents = config.agents;
     let currentAgentModels = config.agentModels;
+    // Live tier-chain gate for the dispatch hooks below: the poll updates it
+    // when chains are edited, so the synchronous tool-error path follows the
+    // current chains (the session-event subscription itself is setup-only).
+    let chainsOn = hasTierChains(config.tiers);
     const registeredAgents = new Set<string>();
     const cleanups: Array<() => void> = [];
     const runId = options.runId ?? 'current';
@@ -480,27 +490,62 @@ export default Plugin.define({
         '[guildhall] host skill domain unavailable; bundled skills (interview, to-graph, handoff) not registered',
       );
     }
-    // Live agent toggles: guildhall.jsonc changes (e.g. written by the TUI
-    // sidebar) re-apply through agent.reload() on the next poll tick.
-    // Malformed config keeps the last good toggles and warns once per
-    // distinct error; the run's other config stays as loaded at setup.
+    // Live config: guildhall.jsonc changes (e.g. written by the TUI sidebar
+    // or /preset) re-apply on the next poll tick. Applied live, to subsequent
+    // dispatches/verifications/prompts only (never retroactively): agent
+    // toggles and model pins (via agent.reload()), the preset selector, tier
+    // chains, caps, the done allowlist, and the quest cue. The command and
+    // quest installs below capture these option objects by reference and read
+    // them per invocation, so mutating them here reaches the installed hooks.
+    // Anything bound at setup stays deferred to the next run start (plugin
+    // reload): paths/planPath, shell, integration provider detection (sandbox
+    // and workspace), ledger snapshot interval, skills registration/grants,
+    // the notifications toggle, and the session-event subscription that
+    // tier-chain enabling after startup would need. A cue set through plugin
+    // options overrides the file and stays fixed. Malformed config keeps the
+    // last good config and warns once per distinct error.
+    const guildCommandsOptions: GuildCommandsOptions = {
+      plansDir,
+      maxNodes: config.caps.maxNodes,
+      stopRun: async (planName) => stopRun(toolDeps, toolsState, planName ? { plan: planName } : {}),
+      inject: injector,
+    };
+    const questHookOptions: QuestHookOptions = {
+      sessions: questSessions,
+      planPath,
+      ...(cue ? { cue } : {}),
+      inject: injector,
+    };
     const agentPollMs = options.agentPollMs ?? 2000;
     if (agentPollMs > 0) {
-      let lastSignature = JSON.stringify({ agents: currentAgents, agentModels: currentAgentModels });
+      const liveConfigSignature = (candidate: ReturnType<typeof loadGuildhallConfig>['config']): string =>
+        JSON.stringify({
+          agents: candidate.agents,
+          agentModels: candidate.agentModels,
+          preset: candidate.preset,
+          presets: candidate.presets,
+          tiers: candidate.tiers,
+          caps: candidate.caps,
+          doneAllowlist: candidate.doneAllowlist,
+          cue: options.cue ?? candidate.cue,
+        });
+      let lastSignature = liveConfigSignature(config);
       let lastWarning = '';
       const timer = setInterval(() => {
         void (async () => {
           try {
             const fresh = loadGuildhallConfig({ workspaceRoot });
-            const signature = JSON.stringify({
-              agents: fresh.config.agents,
-              agentModels: fresh.config.agentModels,
-            });
+            const signature = liveConfigSignature(fresh.config);
             if (signature === lastSignature) return;
             lastSignature = signature;
             currentAgents = fresh.config.agents;
             currentAgentModels = fresh.config.agentModels;
             toolDeps.guildhallConfig = fresh.config;
+            toolDeps.caps = fresh.config.caps;
+            toolDeps.doneAllowlist = fresh.config.doneAllowlist;
+            chainsOn = hasTierChains(fresh.config.tiers);
+            guildCommandsOptions.maxNodes = fresh.config.caps.maxNodes;
+            if (options.cue === undefined) questHookOptions.cue = fresh.config.cue;
             const reload = (context.agent as { reload?: unknown }).reload;
             if (typeof reload === 'function') {
               await reload.call(context.agent);
@@ -509,7 +554,7 @@ export default Plugin.define({
             const message = error instanceof Error ? error.message : String(error);
             if (message !== lastWarning) {
               lastWarning = message;
-              console.warn(`[guildhall] agent-toggle reload skipped: ${message}`);
+              console.warn(`[guildhall] live config reload skipped: ${message}`);
             }
           }
         })();
@@ -517,23 +562,9 @@ export default Plugin.define({
       timer.unref?.();
       cleanups.push(() => clearInterval(timer));
     }
-    await installGuildCommands(context, {
-      plansDir,
-      maxNodes: config.caps.maxNodes,
-      stopRun: async (planName) => stopRun(toolDeps, toolsState, planName ? { plan: planName } : {}),
-      inject: injector,
-    });
-    await installQuestHook(context, {
-      sessions: questSessions,
-      planPath,
-      ...(cue ? { cue } : {}),
-    });
-    await installQuestCommand(context, {
-      sessions: questSessions,
-      planPath,
-      ...(cue ? { cue } : {}),
-      inject: injector,
-    });
+    await installGuildCommands(context, guildCommandsOptions);
+    await installQuestHook(context, questHookOptions);
+    await installQuestCommand(context, questHookOptions);
     // Launch hook 5 (issue #11): one pointer line after compaction. The
     // model.request hook names compaction requests; the marker is spent
     // by the next prompt hook for that session, which appends the line
@@ -553,8 +584,8 @@ export default Plugin.define({
     // subagent call to its child session is also what attributes shell
     // calls to nodes. Chain fallback itself stays inert without configured
     // models — resolveChainPick passes through and input.model is only set
-    // when a chain names one.
-    const chainsOn = hasTierChains(config.tiers);
+    // when a chain names one. `chainsOn` is the live holder declared at
+    // setup, so chains edited after startup gate the sync-error path too.
     {
       await context.tool.hook('execute.before', async (event) => {
         if (event.tool === 'shell') {

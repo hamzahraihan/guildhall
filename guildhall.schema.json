@@ -1,0 +1,196 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "guildhall.schema.json",
+  "title": "Guildhall configuration (guildhall.jsonc)",
+  "description": "Schema for guildhall.jsonc. Point your editor at this file with the \"$schema\" key in guildhall.jsonc. Property keys mirror the core validator in src/core/config.ts (test/config.test.ts asserts parity); \"$schema\" is the one intentional schema-only key and is ignored by the plugin.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Editor-only pointer to this schema (for completion and validation in your editor). Ignored by Guildhall itself."
+    },
+    "tiers": { "$ref": "#/$defs/tiers" },
+    "shell": { "type": "string", "minLength": 1, "description": "Declared shell for done commands." },
+    "cue": {
+      "type": "string",
+      "pattern": "^\\S+$",
+      "description": "Single word (no whitespace) that starts a quest when a prompt begins with it."
+    },
+    "notifications": {
+      "type": "boolean",
+      "description": "Lifecycle toasts (run finished/failed/stopped, review pending). Defaults on."
+    },
+    "caps": { "$ref": "#/$defs/caps" },
+    "doneAllowlist": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "minLength": 1 },
+      "description": "Plain-invocation patterns done commands must match (last \"*\" token matches any remaining tokens)."
+    },
+    "agents": { "$ref": "#/$defs/agents" },
+    "skills": { "$ref": "#/$defs/skills" },
+    "paths": { "$ref": "#/$defs/paths" },
+    "ledger": { "$ref": "#/$defs/ledger" },
+    "integrations": { "$ref": "#/$defs/integrations" },
+    "preset": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Name of the active preset from the \"presets\" map."
+    },
+    "presets": {
+      "type": "object",
+      "propertyNames": { "minLength": 1 },
+      "additionalProperties": { "$ref": "#/$defs/presetEntry" },
+      "description": "Named partial configs; the active preset overlays the base config."
+    }
+  },
+  "$defs": {
+    "tierChain": {
+      "description": "Ordered model fallback chain for one tier: a bare model array, or an object with models plus optional backoff settings.",
+      "anyOf": [
+        {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["models"],
+          "properties": {
+            "models": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "string", "minLength": 1 }
+            },
+            "backoffMs": {
+              "type": "array",
+              "items": { "type": "number", "minimum": 0 },
+              "description": "Delay before each fallback step, ms."
+            },
+            "exhaustedBackoffMs": {
+              "type": "number",
+              "minimum": 0,
+              "description": "Delay applied when the chain is exhausted, ms."
+            }
+          }
+        }
+      ]
+    },
+    "tiers": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "fast": { "$ref": "#/$defs/tierChain" },
+        "standard": { "$ref": "#/$defs/tierChain" },
+        "deep": { "$ref": "#/$defs/tierChain" }
+      }
+    },
+    "caps": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "maxNodes": { "type": "integer", "minimum": 1 },
+        "maxAttempts": { "type": "integer", "minimum": 1 },
+        "maxTokens": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "agentToggle": {
+      "description": "Boolean shorthand, or an object with optional enabled flag and model pin (\"provider/model\" or \"provider/model#variant\").",
+      "anyOf": [
+        { "type": "boolean" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "model": { "type": "string", "minLength": 1 }
+          }
+        }
+      ]
+    },
+    "agents": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "guildmaster": { "$ref": "#/$defs/agentToggle" },
+        "scout": { "$ref": "#/$defs/agentToggle" },
+        "construct": { "$ref": "#/$defs/agentToggle" },
+        "designer": { "$ref": "#/$defs/agentToggle" },
+        "observer": { "$ref": "#/$defs/agentToggle" },
+        "reviewer": { "$ref": "#/$defs/agentToggle" },
+        "cartographer": { "$ref": "#/$defs/agentToggle" },
+        "arbiter": { "$ref": "#/$defs/agentToggle" }
+      }
+    },
+    "skills": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Per-agent skill grants (skill names each agent may load); an empty array grants none. Agents not listed here (designer, observer) take no grants.",
+      "properties": {
+        "guildmaster": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "scout": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "construct": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "reviewer": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "arbiter": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "cartographer": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+      }
+    },
+    "paths": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "plansDir": { "type": "string", "minLength": 1 },
+        "runsDir": { "type": "string", "minLength": 1 }
+      }
+    },
+    "ledger": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "snapshotEvery": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "integrations": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sandbox": {
+          "type": "string",
+          "minLength": 1,
+          "description": "\"auto\", \"off\", or a sandbox provider name (e.g. \"agentbox\")."
+        },
+        "workspace": {
+          "type": "string",
+          "minLength": 1,
+          "description": "\"auto\", \"off\", or a workspace provider name."
+        }
+      }
+    },
+    "presetEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "One presets.<name> entry: the base config sections plus \"extends\" naming another preset to inherit from (root first, this entry last).",
+      "properties": {
+        "tiers": { "$ref": "#/$defs/tiers" },
+        "shell": { "type": "string", "minLength": 1 },
+        "cue": { "type": "string", "pattern": "^\\S+$" },
+        "notifications": { "type": "boolean" },
+        "caps": { "$ref": "#/$defs/caps" },
+        "doneAllowlist": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "agents": { "$ref": "#/$defs/agents" },
+        "skills": { "$ref": "#/$defs/skills" },
+        "paths": { "$ref": "#/$defs/paths" },
+        "ledger": { "$ref": "#/$defs/ledger" },
+        "integrations": { "$ref": "#/$defs/integrations" },
+        "extends": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}
