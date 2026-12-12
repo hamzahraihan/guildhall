@@ -136,6 +136,14 @@ Registration is `transform(editor, callback)` for each domain and `hook(name, ca
 - Child sessions inherit the parent's `metadata` and permission rules unless overridden.
 - Session status, messages, diffs, context and inbox are all readable over REST, so a dead orchestrator can be reconstructed from the host as well as from the ledger.
 
+## Operational pointers
+
+- **Host log:** `~/.local/share/opencode/log/opencode.log` (Windows: `%USERPROFILE%\.local\share\opencode\log\opencode.log`). `role=server` covers sessions/plugins/permissions/tools; `role=cli` covers client startup. Plugin load failures appear as WARN `failed to load plugin` with an `err_<id>` ref. INFO level may not carry `session.*` event lines for `opencode run`.
+- **Session store:** `~/.local/share/opencode/opencode.db` is a SQLite database; current installs keep sessions in `session_v2` (the legacy `session` table may be stale/empty). Observed 2026-12-12: ~4.68 GiB, 724 sessions — query metadata/counts read-only, do not dump message/blob contents wholesale.
+- **Shared background service:** OpenCode clients connect to one shared service that owns config/plugins/permissions/tools. A long-running service/TUI can serve stale plugin state (e.g. agents listed but plugin missing from its list, or a previously failed package load never retried) even after config edits; use `opencode service status` / `opencode service restart` (`opencode --standalone` for an isolated fresh server) and start a fresh TUI window to pick up plugin/TUI changes.
+- **Plugin package cache:** npm-loaded plugins are installed under `~/.cache/opencode/npm/<package>@latest/<generation>/node_modules/...`; a generation cached before a fix (e.g. missing runtime dependency) keeps failing until a fresh generation is fetched. Local-path package entries load from the checkout's `exports` entrypoint instead. Useful checks from the project directory: `opencode plugin list`, `opencode debug agents`, `opencode debug config`.
+- **Config reload:** `opencode.json(c)` changes apply live (host watches config files, `/reload` forces full reload), but plugin setup-time decisions and TUI plugin entries may need a fresh service/TUI generation.
+
 ## Cold-start baseline
 
 Measured 2026-12-09 on OpenCode v2.4.3 with a fixed tokenizer
@@ -148,7 +156,7 @@ projects: bare (`{}` config) and with the guildhall plugin entry added.
 Tool schemas have no debug dump; they are counted from the exact shipped
 definitions (name + description + input/output schema JSON). The enforced
 gate (`src/adapter/coldstart.ts`, `test/coldstart.test.ts`) charges each
-agent's description + full system prompt and both tool schemas: **1,719
+agent's description + full system prompt and both tool schemas: **1,892
 tokens** (seven agents since Artificer and Chronicler joined, default on like
 Scout/Construct; Cartographer stays opt-in;
 the gate test enforces ≤ 3,000). The live host-serialized delta is larger because it also carries
@@ -163,8 +171,8 @@ JSON field names and permission rules:
 | **Total live delta** | **1,092** |
 
 Budget (spec section 13): at most 3,000 tokens over bare OpenCode. Both the
-gate count (1,719) and the live delta (1,092) are within budget; headroom is
-~1,281 tokens for the `/plan`, `/execute` and `/quest` command templates
+gate count (1,892) and the live delta (1,092) are within budget; headroom is
+~1,108 tokens for the `/plan`, `/execute` and `/quest` command templates
 (#5, #6), which the gate will catch if they grow. Skills contribute 0 (the
 plugin registers none). Caveat: the shared service kept the plugin's agents
 registered in a project after the plugin entry was removed from its config,
