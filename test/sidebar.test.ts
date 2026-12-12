@@ -245,6 +245,31 @@ describe('structured sidebar rows', () => {
     expect(rows.find((row) => row.label === 'agents')).toBeUndefined();
   });
 
+  it('leads with a preset row naming the active preset, and only then', () => {
+    const { config } = resolveGuildhallConfig([
+      {
+        source: 'x.jsonc',
+        text: JSON.stringify({
+          preset: 'deep-free',
+          presets: { cheap: { caps: { maxNodes: 3 } }, 'deep-free': { caps: { maxNodes: 9 } } },
+        }),
+      },
+    ]);
+    const rows = formatConfigSidebarRows(config);
+    expect(rows[0]).toEqual({
+      label: 'preset',
+      value: 'deep-free',
+      tone: 'accent',
+      line: 'preset: deep-free',
+    });
+    expect(formatConfigSidebarLines(config).join('\n')).toContain('preset: deep-free');
+    // No preset selected: no preset row (the default block is unchanged).
+    const none = resolveGuildhallConfig([
+      { source: 'x.jsonc', text: JSON.stringify({ presets: { cheap: {} } }) },
+    ]).config;
+    expect(formatConfigSidebarRows(none).find((row) => row.label === 'preset')).toBeUndefined();
+  });
+
   it('summarizes a run with state, counts, progress, degradations and branch', () => {
     const summary = formatRunSidebar(
       runState({
@@ -468,6 +493,27 @@ describe('collectSidebarData', () => {
       agents: Record<string, boolean>;
     };
     expect(parsed.agents).toEqual({ designer: false, observer: false });
+  });
+
+  it('shows the active preset row from the project config', () => {
+    const root = tempWorkspace();
+    mkdirSync(join(root, '.opencode'), { recursive: true });
+    writeFileSync(
+      join(root, '.opencode', 'guildhall.jsonc'),
+      JSON.stringify({
+        preset: 'deep-free',
+        presets: { cheap: {}, 'deep-free': { caps: { maxNodes: 9 } } },
+      }),
+    );
+    const data = collectSidebarData({ workspaceRoot: root, homeDir: join(root, 'home') });
+    expect(data.config.kind).toBe('ready');
+    if (data.config.kind === 'ready') {
+      const preset = data.config.rows.find((row) => row.label === 'preset');
+      expect(preset).toMatchObject({ value: 'deep-free', line: 'preset: deep-free' });
+    }
+    expect(collectSidebarLines({ workspaceRoot: root, homeDir: join(root, 'home') })).toContain(
+      'preset: deep-free',
+    );
   });
 
   it('surfaces a malformed config as an error payload, not a throw', () => {

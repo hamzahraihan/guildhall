@@ -57,7 +57,7 @@ npm run sim -- path/to/plan.md [--isolated] [--fail ids] [--fail-once ids] \
 
 The plugin registers two tools, `guild_graph` (next/status/brief) and
 `guild_report`, a prompt hook that expands the quest cue, and the `/plan`,
-`/execute` and `/quest` commands. It also
+`/execute`, `/quest` and (when presets are defined) `/preset` commands. It also
 registers the Guildmaster, Scout and Construct agents itself through the
 agent editor (v2 has no agent markdown directory), and defines two
 specialist subagents in the same registry: Designer (UI/UX lane,
@@ -102,6 +102,21 @@ are never required.
 `/plan` works in any primary session that can edit; `/execute` is meant to
 run as the Guildmaster.
 
+### `/preset`
+
+- `/preset` lists the configured presets (the active one marked);
+  `/preset <name>` switches to that preset. The command registers only
+  when at least one preset is defined at plugin load - with none defined
+  there is nothing to switch to.
+- A switch persists the top-level `preset` selector to the project
+  `.opencode/guildhall.jsonc` through the same read-modify-write path as
+  the sidebar agent toggles (only the selector changes; like a toggle
+  write, JSONC comments in the file are lost on the first switch). The
+  2s config poll then applies it live - holder refresh plus
+  `agent.reload()` - with no restart, and the sidebar's Preset row shows
+  the active name. A guarded toast reports success or failure; the
+  command never throws, and an unknown preset leaves the file untouched.
+
 ### Quest mode
 
 A prompt starting with the cue word (`quest` by default, configurable via
@@ -134,7 +149,8 @@ Guildhall reads its own config file: project `.opencode/guildhall.jsonc`
 wins over global `~/.config/opencode/guildhall.jsonc`, which wins over
 built-in defaults. Values set in `opencode.json` plugin options override
 the file. Keys: `tiers` (model fallback chains per tier), `shell`, `cue`,
-`notifications` (lifecycle toasts, default on),
+`preset`/`presets` (named partial-config profiles with optional
+`extends`; switch live with `/preset <name>`), `notifications` (lifecycle toasts, default on),
 `caps` (`maxNodes`, `maxAttempts`, `maxTokens`), `doneAllowlist`, `agents`
 (`cartographer`, `arbiter`, `designer`, `observer` toggles and per-agent
 `{enabled, model}` pins), `paths` (`plansDir`, `runsDir`),
@@ -184,7 +200,8 @@ preset row. It shows the newest run's folded state (active/finished/stopped,
 done progress, degradations, result branch), an AGENTS section listing all
 six agents with live per-agent session counts — click an agent to expand its sessions, then click
 a session to open that subagent's view — and the resolved `guildhall.jsonc`
-(tier chains, caps, sandbox/workspace modes, arbiter/cartographer toggles,
+(active preset name while one is selected, tier chains, caps,
+sandbox/workspace modes, arbiter/cartographer toggles,
 cue word), refreshed by a 2 s poll. A malformed config
 renders as an error line in the block instead of breaking the TUI. The entry
 registers no agents or tools, so the cold-start budget is unaffected.
