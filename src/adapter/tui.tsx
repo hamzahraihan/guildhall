@@ -4,7 +4,8 @@
  * `sidebar.content` slot and renders a Guildhall panel - a
  * collapsible header with an accent title chip and the plugin version, a
  * Run label/value row (plus degraded/result rows when present), one compact
- * clickable row per Guildhall agent (expanding a row lists that agent's
+ * clickable row per Guildhall agent (built-ins plus config-defined custom
+ * agents, expanding a row lists that agent's
  * sessions in the current session family; clicking a session opens its
  * subagent view), and the config label/value rows (leading with the
  * active Preset row while a preset is selected). No section headers.
@@ -40,6 +41,7 @@ import {
   formatConfigSidebarRows,
   formatRunSidebar,
   groupSessionsByAgent,
+  sidebarAgentIds,
   agentRowModelLabel,
   relativeTimeLabel,
   toggleExpandedAgent,
@@ -83,10 +85,19 @@ export interface SidebarData {
    * model column behind the newest session's host model.
    */
   readonly agentModels: Readonly<Record<string, string>>;
+  /**
+   * Config-defined custom agent ids, in config order (built-in shadows,
+   * blanks and repeats already removed via `sidebarAgentIds`). The AGENTS
+   * section displays these after the built-ins, with enabled state in
+   * `agents` and any definition model pin folded into `agentModels`, so
+   * customs render/group/toggle exactly like built-ins. Empty when the
+   * config defines none or failed to load.
+   */
+  readonly customAgentIds: readonly string[];
 }
 
 function sidebarAgentEnabled(config: GuildhallConfig | undefined): Record<string, boolean> {
-  return {
+  const enabled: Record<string, boolean> = {
     guildmaster: config?.agents.guildmaster ?? true,
     cartographer: config?.agents.cartographer ?? false,
     scout: config?.agents.scout ?? true,
@@ -96,6 +107,35 @@ function sidebarAgentEnabled(config: GuildhallConfig | undefined): Record<string
     reviewer: config?.agents.reviewer ?? true,
     arbiter: config?.agents.arbiter ?? false,
   };
+  // Customs carry their definition's resolved `enabled` (default true) in
+  // the same map, so a disabled custom renders muted/off like a built-in.
+  if (config !== undefined) {
+    const customs = sidebarCustomDefinitions(config);
+    for (const id of sidebarCustomAgentIds(customs)) {
+      enabled[id] = customs.get(id)?.enabled ?? true;
+    }
+  }
+  return enabled;
+}
+
+/** Custom definitions keyed by trimmed id (first wins), for display lookups. */
+function sidebarCustomDefinitions(
+  config: GuildhallConfig,
+): Map<string, GuildhallConfig['customAgents'][string]> {
+  const definitions = config.customAgents ?? {};
+  const byTrimmedId = new Map<string, GuildhallConfig['customAgents'][string]>();
+  for (const [id, definition] of Object.entries(definitions)) {
+    const trimmed = id.trim();
+    if (trimmed.length > 0 && !byTrimmedId.has(trimmed)) byTrimmedId.set(trimmed, definition);
+  }
+  return byTrimmedId;
+}
+
+/** Displayable custom ids of a config (trimmed, deduped, no built-in shadows). */
+function sidebarCustomAgentIds(
+  customs: ReadonlyMap<string, GuildhallConfig['customAgents'][string]>,
+): string[] {
+  return sidebarAgentIds([...customs.keys()]).slice(GUILDHALL_AGENT_IDS.length);
 }
 
 /** Newest run directory under `runsDir` (unfinished first), or undefined. */
@@ -153,19 +193,35 @@ export function collectSidebarData(options: CollectSidebarOptions): SidebarData 
         : join(workspaceRoot, config.paths.runsDir)
       : join(workspaceRoot, '.guild', 'runs');
   const agents = sidebarAgentEnabled(config);
-  const agentModels: Readonly<Record<string, string>> = config?.agentModels ?? {};
+  const customs: Map<string, GuildhallConfig['customAgents'][string]> =
+    config !== undefined ? sidebarCustomDefinitions(config) : new Map();
+  const customAgentIds = sidebarCustomAgentIds(customs);
+  // Right-column model fallback: built-in pins, then each custom
+  // definition's `model` pin, folded into the same map the rows read, so
+  // precedence stays newest session model > pin > nothing.
+  const agentModels: Record<string, string> = { ...(config?.agentModels ?? {}) };
+  for (const id of customAgentIds) {
+    const pin = customs.get(id)?.model;
+    if (pin !== undefined && pin.length > 0) agentModels[id] = pin;
+  }
   const runDir = newestRunDir(runsDir);
   if (runDir === undefined) {
-    return { config: configData, run: { kind: 'none' }, agents, agentModels };
+    return { config: configData, run: { kind: 'none' }, agents, agentModels, customAgentIds };
   }
   try {
     const run = LedgerStore.open({ dir: runDir, runId: basename(runDir) }).fold();
     if (Object.keys(run.nodes).length === 0) {
-      return { config: configData, run: { kind: 'none' }, agents, agentModels };
+      return { config: configData, run: { kind: 'none' }, agents, agentModels, customAgentIds };
     }
-    return { config: configData, run: { kind: 'run', run: formatRunSidebar(run) }, agents, agentModels };
+    return {
+      config: configData,
+      run: { kind: 'run', run: formatRunSidebar(run) },
+      agents,
+      agentModels,
+      customAgentIds,
+    };
   } catch {
-    return { config: configData, run: { kind: 'unreadable' }, agents, agentModels };
+    return { config: configData, run: { kind: 'unreadable' }, agents, agentModels, customAgentIds };
   }
 }
 
@@ -533,11 +589,83 @@ export interface AgentSessionsData {
   readonly runningIDs: ReadonlySet<string>;
 }
 
-const UNAVAILABLE_AGENT_SESSIONS: AgentSessionsData = {
-  available: false,
-  groups: groupSessionsByAgent([]),
-  runningIDs: new Set<string>(),
-};
+function unavailableAgentSessions(displayedIds: readonly string[]): AgentSessionsData {
+  return {
+    available: false,
+    groups: groupSessionsByAgent([], displayedIds),
+    runningIDs: new Set<string>(),
+  };
+}
+
+/** Options form of the displayed-id argument to `collectAgentSessions`. */
+export interface CollectAgentSessionsOptions {
+  readonly sessionID?: string;
+  readonly currentSessionID?: string;
+  /** Full displayed list (built-ins + customs, e.g. from `sidebarAgentIds`). */
+  readonly agentIds?: readonly string[];
+  readonly displayedAgentIds?: readonly string[];
+  /** Custom ids only; the full displayed list is derived via `sidebarAgentIds`. */
+  readonly customAgentIds?: readonly string[] | Readonly<Record<string, unknown>>;
+}
+
+function displayedIdsFromList(list: readonly string[]): string[] {
+  // A list naming any built-in is already a displayed list (or a deliberate
+  // subset, as in `groupSessionsByAgent` scoping): use it as given, deduped.
+  // A customs-only list expands to the full displayed list so customs group
+  // alongside built-ins instead of replacing them.
+  const seen = new Set<string>();
+  const deduped: string[] = [];
+  for (const id of list) {
+    if (typeof id !== 'string' || seen.has(id)) continue;
+    seen.add(id);
+    deduped.push(id);
+  }
+  return deduped.some((id) => (GUILDHALL_AGENT_IDS as readonly string[]).includes(id))
+    ? deduped
+    : sidebarAgentIds(deduped);
+}
+
+function parseCollectAgentSessionsArgs(
+  first: unknown,
+  second: unknown,
+): { readonly sessionID: string | undefined; readonly displayedIds: readonly string[] } {
+  let sessionID: string | undefined;
+  let displayedIds: readonly string[] = GUILDHALL_AGENT_IDS;
+  const consider = (value: unknown): void => {
+    if (typeof value === 'string') {
+      sessionID = value;
+    } else if (Array.isArray(value)) {
+      displayedIds = displayedIdsFromList(value as string[]);
+    } else if (isRecord(value)) {
+      const optionSession = value['sessionID'] ?? value['currentSessionID'];
+      if (typeof optionSession === 'string') sessionID = optionSession;
+      const list =
+        value['agentIds'] ??
+        value['displayedAgentIds'] ??
+        value['displayedIds'] ??
+        (value['customAgentIds'] !== undefined
+          ? sidebarAgentIds(value['customAgentIds'] as readonly string[])
+          : undefined);
+      if (Array.isArray(list)) {
+        displayedIds = displayedIdsFromList(list as string[]);
+      } else if (list !== undefined && isRecord(list)) {
+        displayedIds = displayedIdsFromList(Object.keys(list));
+      } else if (
+        value['agentIds'] === undefined &&
+        value['displayedAgentIds'] === undefined &&
+        value['displayedIds'] === undefined &&
+        value['customAgentIds'] === undefined &&
+        typeof optionSession !== 'string'
+      ) {
+        // A bare definitions record passed as the id list.
+        displayedIds = displayedIdsFromList(Object.keys(value));
+      }
+    }
+  };
+  consider(first);
+  consider(second);
+  return { sessionID, displayedIds };
+}
 
 function asString(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
@@ -613,18 +741,45 @@ function familySessionIDs(
  * Scoping: the current session's family when the host can name it, otherwise
  * every listed subagent session (those with a parent). Never throws; a host
  * without session data yields `available: false`.
+ *
+ * The displayed id list (built-ins plus customs, see `sidebarAgentIds`)
+ * may be passed as the third argument alongside the current session id -
+ * the long-standing two-argument form groups the built-ins only - or as
+ * the second argument, or in an options object. Customs in the list
+ * group, count and navigate exactly like built-ins.
  */
 export function collectAgentSessions(
   ctx: SidebarContextLike,
   currentSessionID?: string,
+  displayedIds?: readonly string[] | CollectAgentSessionsOptions,
+): AgentSessionsData;
+export function collectAgentSessions(
+  ctx: SidebarContextLike,
+  displayedIds?: readonly string[] | CollectAgentSessionsOptions,
+  currentSessionID?: string,
+): AgentSessionsData;
+export function collectAgentSessions(
+  ctx: SidebarContextLike,
+  currentSessionIDOrDisplayedIds?: string | readonly string[] | CollectAgentSessionsOptions,
+  displayedIdsOrCurrentSessionID?: string | readonly string[] | CollectAgentSessionsOptions,
 ): AgentSessionsData {
+  let displayedIds: readonly string[] = GUILDHALL_AGENT_IDS;
+  let currentSessionID: string | undefined;
+  try {
+    ({ sessionID: currentSessionID, displayedIds } = parseCollectAgentSessionsArgs(
+      currentSessionIDOrDisplayedIds,
+      displayedIdsOrCurrentSessionID,
+    ));
+  } catch {
+    // Fall through with the built-in defaults below.
+  }
   try {
     const sessionApi = ctx.data?.session;
     if (sessionApi === undefined || typeof sessionApi.list !== 'function') {
-      return UNAVAILABLE_AGENT_SESSIONS;
+      return unavailableAgentSessions(displayedIds);
     }
     const rawList = sessionApi.list();
-    if (!Array.isArray(rawList)) return UNAVAILABLE_AGENT_SESSIONS;
+    if (!Array.isArray(rawList)) return unavailableAgentSessions(displayedIds);
     const sessions: SidebarSessionLike[] = [];
     for (const raw of rawList) {
       const session = toSidebarSession(raw);
@@ -635,7 +790,7 @@ export function collectAgentSessions(
       familyIDs !== undefined
         ? sessions.filter((session) => familyIDs.has(session.id))
         : sessions.filter((session) => session.parentID !== undefined);
-    const groups = groupSessionsByAgent(scoped);
+    const groups = groupSessionsByAgent(scoped, displayedIds);
     const runningIDs = new Set<string>();
     if (typeof sessionApi.status === 'function') {
       for (const group of groups.values()) {
@@ -650,7 +805,7 @@ export function collectAgentSessions(
     }
     return { available: true, groups, runningIDs };
   } catch {
-    return UNAVAILABLE_AGENT_SESSIONS;
+    return unavailableAgentSessions(displayedIds);
   }
 }
 
@@ -694,9 +849,13 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
   };
   const version = readPackageVersion();
   const [data, setData] = createSignal<SidebarData>(collectSidebarData({ workspaceRoot }));
+  // Displayed AGENTS ids (built-ins, then customs in config order), read
+  // from the polled payload. Invoked at event/poll time and inside JSX
+  // accessor children only - never captured into a plain const snapshot.
+  const displayedAgentIds = (): string[] => sidebarAgentIds(data().customAgentIds);
   const [open, setOpen] = createSignal(true);
   const [agentSessions, setAgentSessions] = createSignal<AgentSessionsData>(
-    collectAgentSessions(ctx),
+    collectAgentSessions(ctx, undefined, displayedAgentIds()),
   );
   const [expandedAgent, setExpandedAgent] = createSignal<string | undefined>(undefined);
   // Hover paint key for interactive rows (`agent:<id>` / `session:<id>`),
@@ -708,7 +867,7 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
   let currentSessionID: string | undefined;
   const refreshSessions = (): void => {
     try {
-      setAgentSessions(collectAgentSessions(ctx, currentSessionID));
+      setAgentSessions(collectAgentSessions(ctx, currentSessionID, displayedAgentIds()));
     } catch {
       // collectAgentSessions never throws by contract; stay silent regardless.
     }
@@ -970,7 +1129,11 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
     const isHovered = (): boolean => hovered() === hoverKey;
     const toggle = (): void => {
       try {
-        if (!GUILDHALL_AGENT_IDS.includes(props.agentId)) return;
+        // Any displayed agent toggles: built-ins and config customs alike.
+        // `writeAgentToggle` preserves a custom's full object definition
+        // (it spreads the existing `agents.<id>` record and flips only
+        // `enabled`), so description/system/model survive the write.
+        if (!displayedAgentIds().includes(props.agentId)) return;
         const agentId = props.agentId as AgentToggleId;
         const flipped = !enabled();
         void writeAgentToggle(workspaceRoot, agentId, flipped)
@@ -1127,11 +1290,17 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
     );
   };
 
+  // Built-ins in fixed order, then customs in config order. The list is
+  // read inside an accessor-function child (see the reactivity rule on
+  // RunSection) so a poll that adds/removes a custom re-renders the
+  // section in place.
   const AgentsSection = () => (
     <box flexDirection="column">
-      <For each={GUILDHALL_AGENT_IDS}>
-        {(agentId) => <AgentRow agentId={agentId} />}
-      </For>
+      {() => (
+        <For each={displayedAgentIds()}>
+          {(agentId) => <AgentRow agentId={agentId} />}
+        </For>
+      )}
     </box>
   );
 

@@ -15,7 +15,11 @@ vi.mock('solid-js', async () => {
   return await import(specifier);
 });
 import { GUILD_AGENTS } from '../src/adapter/agents.ts';
-import { projectConfigPath, writeAgentToggle } from '../src/adapter/agentState.ts';
+import {
+  projectConfigPath,
+  writeAgentToggle,
+  type AgentToggleId,
+} from '../src/adapter/agentState.ts';
 import { resolveGuildhallConfig } from '../src/core/config.ts';
 import { LedgerStore } from '../src/core/ledger/store.ts';
 import {
@@ -30,6 +34,7 @@ import {
   latestAgentModelLabel,
   progressBar,
   sessionModelLabel,
+  sidebarAgentIds,
   relativeTimeLabel,
   shortModelName,
   toggleExpandedAgent,
@@ -356,6 +361,36 @@ describe('groupSessionsByAgent', () => {
   });
 });
 
+describe('sidebarAgentIds', () => {
+  it('is exactly the built-ins in fixed order when no customs are given', () => {
+    expect(sidebarAgentIds()).toEqual(GUILDHALL_AGENT_IDS);
+    expect(sidebarAgentIds([])).toEqual(GUILDHALL_AGENT_IDS);
+  });
+
+  it('appends customs in config order after the built-ins', () => {
+    expect(sidebarAgentIds(['zeta', 'alpha', 'mid'])).toEqual([
+      ...GUILDHALL_AGENT_IDS,
+      'zeta',
+      'alpha',
+      'mid',
+    ]);
+  });
+
+  it('skips blanks, repeats and built-in shadows, and trims survivors', () => {
+    expect(sidebarAgentIds(['', '   ', 'scout', 'construct', 'zeta', 'zeta', '  alpha  '])).toEqual([
+      ...GUILDHALL_AGENT_IDS,
+      'zeta',
+      'alpha',
+    ]);
+    // A record of definitions is read by its keys, in order.
+    expect(sidebarAgentIds({ zeta: {}, scout: {}, alpha: {} })).toEqual([
+      ...GUILDHALL_AGENT_IDS,
+      'zeta',
+      'alpha',
+    ]);
+  });
+});
+
 describe('relativeTimeLabel', () => {
   const now = 1_000_000_000;
 
@@ -493,6 +528,111 @@ describe('collectSidebarData', () => {
       agents: Record<string, boolean>;
     };
     expect(parsed.agents).toEqual({ designer: false, observer: false });
+  });
+
+  it('reports no customs and keeps built-in defaults when none are defined', () => {
+    const root = tempWorkspace();
+    const data = collectSidebarData({ workspaceRoot: root, homeDir: join(root, 'home') });
+    expect(data.customAgentIds).toEqual([]);
+    expect(sidebarAgentIds(data.customAgentIds)).toEqual(GUILDHALL_AGENT_IDS);
+  });
+
+  it('exposes config customs with enabled state and model pins in config order', () => {
+    const root = tempWorkspace();
+    mkdirSync(join(root, '.opencode'), { recursive: true });
+    writeFileSync(
+      join(root, '.opencode', 'guildhall.jsonc'),
+      JSON.stringify({
+        agents: {
+          myagent: {
+            description: 'Does custom things',
+            system: 'You do custom things.',
+            model: 'opencode/big-pickle',
+          },
+          helperx: {
+            description: 'Helps out',
+            system: 'You help out.',
+            enabled: false,
+          },
+        },
+      }),
+    );
+    const data = collectSidebarData({ workspaceRoot: root, homeDir: join(root, 'home') });
+    expect(data.customAgentIds).toEqual(['myagent', 'helperx']);
+    expect(sidebarAgentIds(data.customAgentIds)).toEqual([
+      ...GUILDHALL_AGENT_IDS,
+      'myagent',
+      'helperx',
+    ]);
+    // Enabled is in the same map built-ins use: myagent defaults on (the
+    // definition carries no `enabled`), helperx is explicitly off.
+    expect(data.agents.myagent).toBe(true);
+    expect(data.agents.helperx).toBe(false);
+    expect(data.agents.construct).toBe(true);
+    // The definition pin folds into agentModels for the right column;
+    // a definition without a model contributes nothing (no fabrication).
+    expect(data.agentModels.myagent).toBe('opencode/big-pickle');
+    expect(data.agentModels.helperx).toBeUndefined();
+    expect(agentRowModelLabel([], data.agentModels.myagent)).toBe('big-pickle');
+    expect(agentRowModelLabel([], data.agentModels.helperx)).toBeUndefined();
+  });
+
+  it('yields no customs when the config fails to load', () => {
+    const root = tempWorkspace();
+    mkdirSync(join(root, '.opencode'), { recursive: true });
+    writeFileSync(join(root, '.opencode', 'guildhall.jsonc'), '{invalid json');
+    const data = collectSidebarData({ workspaceRoot: root, homeDir: join(root, 'home') });
+    expect(data.config.kind).toBe('error');
+    expect(data.customAgentIds).toEqual([]);
+  });
+
+  it('toggle writes enabled:false preserving the full custom definition', async () => {
+    const root = tempWorkspace();
+    mkdirSync(join(root, '.opencode'), { recursive: true });
+    writeFileSync(
+      projectConfigPath(root),
+      JSON.stringify({
+        cue: 'gq',
+        agents: {
+          myagent: {
+            description: 'Does custom things',
+            system: 'You do custom things.',
+            mode: 'subagent',
+            model: 'opencode/big-pickle',
+            skills: ['tdd'],
+          },
+        },
+      }),
+    );
+    // `writeAgentToggle`'s id type covers registered agents; the sidebar
+    // routes customs through it at runtime, as here.
+    await writeAgentToggle(root, 'myagent' as unknown as AgentToggleId, false);
+    const parsed = JSON.parse(readFileSync(projectConfigPath(root), 'utf8')) as {
+      cue?: unknown;
+      agents: Record<string, unknown>;
+    };
+    expect(parsed.cue).toBe('gq');
+    expect(parsed.agents.myagent).toEqual({
+      description: 'Does custom things',
+      system: 'You do custom things.',
+      mode: 'subagent',
+      model: 'opencode/big-pickle',
+      skills: ['tdd'],
+      enabled: false,
+    });
+    // And the re-resolved payload now reads the custom as disabled.
+    const data = collectSidebarData({ workspaceRoot: root, homeDir: join(root, 'home') });
+    expect(data.customAgentIds).toEqual(['myagent']);
+    expect(data.agents.myagent).toBe(false);
+    // Re-enabling flips only `enabled` back, definition still intact.
+    await writeAgentToggle(root, 'myagent' as unknown as AgentToggleId, true);
+    const reparsed = JSON.parse(readFileSync(projectConfigPath(root), 'utf8')) as {
+      agents: Record<string, { enabled?: unknown; system?: unknown }>;
+    };
+    expect(reparsed.agents.myagent).toMatchObject({
+      system: 'You do custom things.',
+      enabled: true,
+    });
   });
 
   it('shows the active preset row from the project config', () => {
@@ -1207,6 +1347,169 @@ describe('setupSidebar', () => {
     }
   }, 30_000);
 
+  // Custom agents: config-defined rows render after the built-ins with dot,
+  // count and right-column model (newest session model beats the definition
+  // pin); expanding lists sessions that navigate; the State toggle writes
+  // `enabled` preserving the full definition; a custom disabled in config
+  // stays expandable and re-enables from its State row.
+  it('renders, navigates and toggles config custom agents like built-ins', async () => {
+    const root = tempWorkspace();
+    mkdirSync(join(root, '.opencode'), { recursive: true });
+    const configPath = projectConfigPath(root);
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        agents: {
+          myagent: {
+            description: 'Does custom things',
+            system: 'You do custom things.',
+            model: 'opencode/big-pickle',
+          },
+          helperx: {
+            description: 'Helps out',
+            system: 'You help out.',
+            enabled: false,
+          },
+        },
+      }),
+    );
+    const readParsed = (): { agents?: Record<string, Record<string, unknown>> } | undefined => {
+      try {
+        return JSON.parse(readFileSync(configPath, 'utf8')) as {
+          agents?: Record<string, Record<string, unknown>>;
+        };
+      } catch {
+        return undefined;
+      }
+    };
+    const { ctx, navigated, claim } = makeSessionCtx({
+      sessions: [
+        { id: 'ses_root', agent: 'guildmaster', title: 'root' },
+        {
+          id: 'ses_custom',
+          agent: 'myagent',
+          parentID: 'ses_root',
+          title: 'custom session',
+          time: { updated: Date.now() },
+          model: { id: 'custom-x', providerID: 'opencode' },
+        },
+      ],
+      family: ['ses_root', 'ses_custom'],
+    });
+    (ctx as unknown as { location: unknown }).location = { directory: root };
+    let cleanup: (() => void) | undefined;
+    let setup: Awaited<ReturnType<typeof testRender>> | undefined;
+    try {
+      cleanup = setupSidebar(ctx);
+      try {
+        setup = await testRender(
+          () => claim()!.render({ sessionID: 'ses_root' }) as JSX.Element,
+          { width: 40, height: 40 },
+        );
+      } catch (error) {
+        if (/ffi|native|zig|dlopen|shared library/i.test(String(error))) {
+          console.warn('custom agent test skipped: native renderer unavailable', error);
+          return;
+        }
+        throw error;
+      }
+      const settle = async (): Promise<void> => {
+        await setup!.flush();
+        await setup!.renderOnce();
+        await setup!.flush();
+      };
+      const frame = (): string => setup!.captureCharFrame();
+      const lineFor = (agentId: string): string =>
+        frame()
+          .split('\n')
+          .find((line) => line.includes(agentId)) ?? '';
+      const stateLine = (): string =>
+        frame()
+          .split('\n')
+          .find((line) => line.includes('State')) ?? '';
+      const waitForEnabled = async (id: string, enabled: boolean): Promise<void> => {
+        await setup!.waitFor(() => readParsed()?.agents?.[id]?.['enabled'] === enabled, {
+          maxPasses: 50,
+        });
+        await settle();
+      };
+      const clickAt = async (line: number): Promise<void> => {
+        await setup!.mockMouse.moveTo(2, line);
+        await settle();
+        await setup!.mockMouse.click(2, line);
+        await settle();
+      };
+
+      await settle();
+      // Both customs render after the eight built-ins (myagent line 12,
+      // helperx line 13, unexpanded): count on myagent, session model in
+      // the right column winning over its definition pin.
+      expect(lineFor('myagent')).toContain('▸1');
+      expect(lineFor('myagent')).toContain('custom-x');
+      expect(frame()).not.toContain('big-pickle');
+      expect(lineFor('helperx')).toContain('helperx');
+      expect(lineFor('helperx')).not.toContain('▸');
+
+      // Expand myagent: State row (line 13), then its session (line 14).
+      await clickAt(12);
+      expect(frame()).toContain('custom session');
+      expect(stateLine()).toContain('on');
+      // Right-click does not navigate; primary click does.
+      await setup!.mockMouse.click(2, 14, 2);
+      await settle();
+      expect(navigated).toEqual([]);
+      await setup!.mockMouse.click(2, 14);
+      await settle();
+      expect(navigated).toEqual([{ type: 'session', sessionID: 'ses_custom' }]);
+
+      // State toggle off: enabled:false written, definition preserved.
+      await clickAt(13);
+      await waitForEnabled('myagent', false);
+      expect(readParsed()?.agents?.['myagent']).toEqual({
+        description: 'Does custom things',
+        system: 'You do custom things.',
+        model: 'opencode/big-pickle',
+        enabled: false,
+      });
+      expect(stateLine()).toContain('off');
+      expect(frame()).toContain('myagent');
+
+      // Collapse myagent; expand the disabled helperx (line 13, State 14):
+      // muted/off but expandable, and its State row re-enables it.
+      await clickAt(12);
+      expect(stateLine()).toBe('');
+      await clickAt(13);
+      expect(stateLine()).toContain('off');
+      await clickAt(14);
+      await waitForEnabled('helperx', true);
+      expect(readParsed()?.agents?.['helperx']).toEqual({
+        description: 'Helps out',
+        system: 'You help out.',
+        enabled: true,
+      });
+      expect(stateLine()).toContain('on');
+
+      // Collapse helperx, re-expand the now-disabled myagent and re-enable
+      // it from its State row, definition still intact.
+      await clickAt(13);
+      expect(stateLine()).toBe('');
+      await clickAt(12);
+      expect(stateLine()).toContain('off');
+      await clickAt(13);
+      await waitForEnabled('myagent', true);
+      expect(readParsed()?.agents?.['myagent']).toEqual({
+        description: 'Does custom things',
+        system: 'You do custom things.',
+        model: 'opencode/big-pickle',
+        enabled: true,
+      });
+      expect(stateLine()).toContain('on');
+    } finally {
+      if (setup !== undefined) await setup.dispose().catch(() => undefined);
+      cleanup?.();
+    }
+  }, 30_000);
+
   // Write failure (workspace root is a file, so the config path cannot be
   // created): the toggle click surfaces a guarded error toast, never
   // throws, and the rendered row keeps its previous state.
@@ -1418,6 +1721,80 @@ describe('collectAgentSessions', () => {
 
     const { ctx } = makeSessionCtx({ sessions: [], listThrows: true });
     expect(collectAgentSessions(ctx, 'ses_root').available).toBe(false);
+  });
+
+  it('groups and counts custom-agent sessions when given the displayed id list', () => {
+    const { ctx, navigated } = makeSessionCtx({
+      sessions: [
+        { id: 'ses_root', agent: 'guildmaster', title: 'root' },
+        {
+          id: 'ses_custom_new',
+          agent: 'myagent',
+          parentID: 'ses_root',
+          title: 'custom newer',
+          time: { updated: 300 },
+          model: { id: 'custom-x', providerID: 'opencode' },
+        },
+        {
+          id: 'ses_custom_old',
+          agent: 'myagent',
+          parentID: 'ses_root',
+          title: 'custom older',
+          time: { updated: 100 },
+        },
+        {
+          id: 'ses_con',
+          agent: 'construct',
+          parentID: 'ses_root',
+          title: 'build',
+          time: { updated: 200 },
+        },
+      ],
+      family: ['ses_root', 'ses_custom_new', 'ses_custom_old', 'ses_con'],
+      status: (id) => (id === 'ses_custom_new' ? 'running' : 'idle'),
+    });
+    const displayed = sidebarAgentIds(['myagent']);
+    const data = collectAgentSessions(ctx, 'ses_root', displayed);
+    expect(data.available).toBe(true);
+    expect([...data.groups.keys()]).toEqual(displayed);
+    // Newest-first, same as built-ins, with the session model preserved.
+    expect(data.groups.get('myagent')?.map((s) => s.id)).toEqual([
+      'ses_custom_new',
+      'ses_custom_old',
+    ]);
+    expect(data.groups.get('construct')?.map((s) => s.id)).toEqual(['ses_con']);
+    expect([...data.runningIDs]).toEqual(['ses_custom_new']);
+    expect(latestAgentModelLabel(data.groups.get('myagent') ?? [])).toBe('custom-x');
+    // Right-column precedence for a custom: session model beats its pin.
+    expect(agentRowModelLabel(data.groups.get('myagent') ?? [], 'opencode/big-pickle')).toBe(
+      'custom-x',
+    );
+    // Navigation opens a custom session exactly like a built-in one.
+    expect(openSession(ctx, 'ses_custom_new')).toBe(true);
+    expect(navigated).toEqual([{ type: 'session', sessionID: 'ses_custom_new' }]);
+  });
+
+  it('drops custom sessions without the displayed list, and keeps customs in unavailable groups', () => {
+    const { ctx } = makeSessionCtx({
+      sessions: [
+        { id: 'ses_root', agent: 'guildmaster', title: 'root' },
+        { id: 'ses_c', agent: 'myagent', parentID: 'ses_root', title: 'custom' },
+      ],
+      family: ['ses_root', 'ses_c'],
+    });
+    // Back-compatible two-argument form: built-ins only.
+    const builtinOnly = collectAgentSessions(ctx, 'ses_root');
+    expect([...builtinOnly.groups.keys()]).toEqual(GUILDHALL_AGENT_IDS);
+    expect(builtinOnly.groups.get('myagent')).toBeUndefined();
+    // Customs-only shorthand still expands to the full displayed list.
+    const customsOnly = collectAgentSessions(ctx, 'ses_root', ['myagent']);
+    expect(customsOnly.groups.get('myagent')?.map((s) => s.id)).toEqual(['ses_c']);
+    expect(customsOnly.groups.get('construct')).toEqual([]);
+
+    const bare = { ui: { slot: () => () => undefined } } as unknown as SidebarContextLike;
+    const unavailable = collectAgentSessions(bare, 'ses_root', sidebarAgentIds(['myagent']));
+    expect(unavailable.available).toBe(false);
+    expect([...unavailable.groups.keys()]).toEqual([...GUILDHALL_AGENT_IDS, 'myagent']);
   });
 });
 

@@ -264,6 +264,32 @@ export const GUILDHALL_AGENT_IDS: readonly string[] = [
   'arbiter',
 ];
 
+/**
+ * AGENTS-section ids to display: the built-ins in their fixed order, then
+ * config-defined custom agents in config order. Blank ids (empty or
+ * whitespace-only), repeats, and ids shadowing a built-in are skipped;
+ * surviving custom ids are trimmed. Accepts the custom ids as a list
+ * (`Object.keys(config.customAgents)`) or, defensively, as the
+ * definitions record itself.
+ */
+export function sidebarAgentIds(
+  customIds: readonly string[] | Readonly<Record<string, unknown>> = [],
+): string[] {
+  const customList: readonly string[] = Array.isArray(customIds)
+    ? customIds
+    : Object.keys(customIds);
+  const seen = new Set<string>(GUILDHALL_AGENT_IDS);
+  const ids: string[] = [...GUILDHALL_AGENT_IDS];
+  for (const raw of customList) {
+    if (typeof raw !== 'string') continue;
+    const id = raw.trim();
+    if (id.length === 0 || seen.has(id)) continue;
+    seen.add(id);
+    ids.push(id);
+  }
+  return ids;
+}
+
 function sessionActivity(session: SidebarSessionLike): number {
   const updated = session.time?.updated;
   if (typeof updated === 'number' && Number.isFinite(updated)) return updated;
