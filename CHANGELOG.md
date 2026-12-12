@@ -4,6 +4,14 @@ All notable changes to Guildhall are documented here, following
 [Keep a Changelog](https://keepachangelog.com/) and
 [Semantic Versioning](https://semver.org/).
 
+## [1.1.1] - 2026-12-12
+
+### Fixed
+
+- npm-installed plugin failed to load (`gpt-tokenizer` was a
+  devDependency but is imported at runtime by the skill/cold-start
+  accounting; moved to dependencies).
+
 ## [1.1.0] - 2026-12-12
 
 ### Added
