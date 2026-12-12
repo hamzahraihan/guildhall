@@ -96,6 +96,18 @@ export interface SidebarData {
   readonly customAgentIds: readonly string[];
 }
 
+/**
+ * Change-gate for the 2s poll: true when two payloads render identically.
+ * `SidebarData` is plain JSON-able data from deterministic constructors
+ * (fixed key order, no functions/class instances), so JSON equality is the
+ * comparison. Without this gate every poll tick installed a fresh object,
+ * which solid always notifies on, repainting the sidebar every 2s even
+ * when nothing changed (the terminal flashing bug).
+ */
+export function sameSidebarData(a: SidebarData, b: SidebarData): boolean {
+  return a === b || JSON.stringify(a) === JSON.stringify(b);
+}
+
 function sidebarAgentEnabled(config: GuildhallConfig | undefined): Record<string, boolean> {
   const enabled: Record<string, boolean> = {
     guildmaster: config?.agents.guildmaster ?? true,
@@ -596,6 +608,51 @@ function unavailableAgentSessions(displayedIds: readonly string[]): AgentSession
   };
 }
 
+/**
+ * The rendering-relevant fields of one session row, serialized with a
+ * fixed field order: identity, the title text (falling back to the id when
+ * blank), the host model behind the agent-row right column, and the
+ * created/updated timestamps behind the age label and newest-first order.
+ * `agent` is captured by the group key and `parentID` is never rendered,
+ * so neither belongs in the signature.
+ */
+function sidebarSessionSignature(session: SidebarSessionLike): string {
+  return JSON.stringify([
+    session.id,
+    session.title ?? '',
+    session.model ?? null,
+    session.time?.created ?? null,
+    session.time?.updated ?? null,
+  ]);
+}
+
+/**
+ * Change-gate for the sessions poll: true when two payloads render
+ * identically. Map/Set identity and iteration order must not matter -
+ * running ids compare as sets and groups by key - while the order inside
+ * each group stays significant (rows render newest-first and the model
+ * column takes the newest session carrying a model).
+ */
+export function sameAgentSessions(a: AgentSessionsData, b: AgentSessionsData): boolean {
+  if (a === b) return true;
+  if (a.available !== b.available) return false;
+  if (a.runningIDs.size !== b.runningIDs.size) return false;
+  for (const id of a.runningIDs) {
+    if (!b.runningIDs.has(id)) return false;
+  }
+  if (a.groups.size !== b.groups.size) return false;
+  for (const [agentId, groupA] of a.groups) {
+    const groupB = b.groups.get(agentId);
+    if (groupB === undefined || groupA.length !== groupB.length) return false;
+    for (let index = 0; index < groupA.length; index += 1) {
+      if (sidebarSessionSignature(groupA[index]!) !== sidebarSessionSignature(groupB[index]!)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 /** Options form of the displayed-id argument to `collectAgentSessions`. */
 export interface CollectAgentSessionsOptions {
   readonly sessionID?: string;
@@ -864,16 +921,38 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
   const [hovered, setHovered] = createSignal<string | undefined>(undefined);
   // Latest session the slot rendered for; the poll scopes sessions to its family.
   let currentSessionID: string | undefined;
+  // Poll change-gate: a fresh-but-equal payload must not be installed, or
+  // solid notifies and the slot repaints every 2s even when nothing changed
+  // (terminal flashing). The current signal value is read at poll time -
+  // never a captured snapshot - and compared before setting. The one
+  // exception is a bounded heartbeat: session age labels derive from
+  // `Date.now()` at render, so an unchanged payload still needs a re-set
+  // at most once a minute for ages to advance while idle (~30x fewer
+  // repaints than the raw 2s poll). Real changes (including the immediate
+  // refresh after a State toggle) always pass the gate instantly.
+  const HEARTBEAT_MS = 60_000;
+  let lastDataSetAt = Date.now();
+  let lastSessionsSetAt = Date.now();
   const refreshSessions = (): void => {
     try {
-      setAgentSessions(collectAgentSessions(ctx, currentSessionID, displayedAgentIds()));
+      const next = collectAgentSessions(ctx, currentSessionID, displayedAgentIds());
+      const now = Date.now();
+      if (!sameAgentSessions(agentSessions(), next) || now - lastSessionsSetAt > HEARTBEAT_MS) {
+        setAgentSessions(next);
+        lastSessionsSetAt = now;
+      }
     } catch {
       // collectAgentSessions never throws by contract; stay silent regardless.
     }
   };
   const refresh = (): void => {
     try {
-      setData(collectSidebarData({ workspaceRoot }));
+      const next = collectSidebarData({ workspaceRoot });
+      const now = Date.now();
+      if (!sameSidebarData(data(), next) || now - lastDataSetAt > HEARTBEAT_MS) {
+        setData(next);
+        lastDataSetAt = now;
+      }
     } catch {
       // collectSidebarData never throws by contract; stay silent regardless.
     }
