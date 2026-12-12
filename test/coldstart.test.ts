@@ -1,4 +1,6 @@
+import { countTokens } from 'gpt-tokenizer';
 import { describe, expect, it } from 'vitest';
+import { GUILD_AGENTS } from '../src/adapter/agents.ts';
 import { COLDSTART_BUDGET_TOKENS, measureColdstart } from '../src/adapter/coldstart.ts';
 import {
   countSkillDescriptionTokens,
@@ -89,5 +91,61 @@ describe('cold-start token budget', () => {
     expect(defaultGranted.skillsTotal).toBeLessThan(withSkills.skillsTotal);
     expect(defaultGranted.total).toBeLessThanOrEqual(COLDSTART_BUDGET_TOKENS);
     expect(defaultGranted.withinBudget).toBe(true);
+  });
+
+  it('charges custom definitions and prompt overrides when a config provides them, within budget', () => {
+    const customAgents = {
+      'docs-scout': {
+        description: 'Docs scout: summarizes documentation.',
+        system: 'You are Docs Scout. Summarize docs only.',
+        mode: 'subagent',
+        enabled: true,
+      },
+    };
+    const agentPrompts = {
+      scout: { prompt: 'Replacement scout system.' },
+      construct: { promptAppend: 'Always run the narrow test first.' },
+    };
+    const charged = measureColdstart({ customAgents, agentPrompts });
+
+    // Custom definition: description + system, like a built-in.
+    expect(charged.agents['docs-scout']).toBe(
+      countTokens(customAgents['docs-scout'].description) + countTokens(customAgents['docs-scout'].system),
+    );
+    // prompt replaces scout's system; promptAppend extends construct's.
+    expect(charged.agents['scout']).toBe(
+      countTokens(GUILD_AGENTS.scout!.description) + countTokens('Replacement scout system.'),
+    );
+    expect(charged.agents['construct']).toBe(
+      countTokens(GUILD_AGENTS.construct!.description) +
+        countTokens(`${GUILD_AGENTS.construct!.system} Always run the narrow test first.`),
+    );
+    // Untouched built-ins keep the default charge.
+    expect(charged.agents['guildmaster']).toBe(breakdown.agents['guildmaster']);
+
+    const delta =
+      charged.total -
+      breakdown.total -
+      (charged.agents['docs-scout']! +
+        (charged.agents['scout']! - breakdown.agents['scout']!) +
+        (charged.agents['construct']! - breakdown.agents['construct']!));
+    expect(delta).toBe(0);
+
+    // The same surface arriving via a resolved config object charges identically.
+    const viaConfig = measureColdstart({
+      config: {
+        ...resolveGuildhallConfig([]).config,
+        customAgents,
+        agentPrompts,
+      } as never,
+    });
+    expect(viaConfig).toEqual(charged);
+
+    // Honest total with skills charged on top still fits the 3,000 budget,
+    // and the default (no-custom) measurement is unchanged.
+    const skillsTotal = measureColdstartWithSkills().skillsTotal;
+    expect(charged.total + skillsTotal).toBeLessThanOrEqual(COLDSTART_BUDGET_TOKENS);
+    expect(measureColdstart().total).toBe(breakdown.total);
+    expect(measureColdstartWithSkills().total).toBe(breakdown.total + skillsTotal);
   });
 });

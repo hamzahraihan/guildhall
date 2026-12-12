@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest';
 import { GUILD_AGENTS } from '../src/adapter/agents.ts';
 import plugin, { assertHostVersion } from '../src/adapter/plugin.ts';
 import {
+  agentForRole,
   completeBackgroundTask,
   createGuildTools,
   createToolsState,
@@ -415,6 +416,164 @@ describe('adapter tools', () => {
       cleanup?.();
     }
   }, 30_000);
+
+  describe('custom agents and prompt overrides', () => {
+    /** Mock host capturing agent drafts, skill registrations and reloads. */
+    function customHost(root: string, runId: string, agentPollMs: number) {
+      const drafts = new Map<string, Record<string, unknown>>();
+      const registeredSkills: string[] = [];
+      let reloads = 0;
+      type AgentEditor = {
+        update(id: string, fn: (agent: Record<string, unknown>) => void): void;
+      };
+      let transformCallback: ((editor: AgentEditor) => void) | undefined;
+      const editor: AgentEditor = {
+        update: (id, fn) => {
+          const agent = drafts.get(id) ?? {};
+          fn(agent);
+          drafts.set(id, agent);
+        },
+      };
+      const context = {
+        app: { version: '2.4.3' },
+        options: { runId, agentPollMs },
+        location: { directory: root },
+        agent: {
+          transform: (callback: (editor: AgentEditor) => void) => {
+            transformCallback = callback;
+            callback(editor);
+            return { dispose() {} };
+          },
+          reload: async () => {
+            reloads += 1;
+            transformCallback?.(editor);
+          },
+        },
+        command: { transform: () => ({ dispose() {} }) },
+        session: { hook: () => ({ dispose() {} }) },
+        tool: { transform: () => ({ dispose() {} }), hook: () => ({ dispose() {} }) },
+        shell: { hook: () => ({ dispose() {} }) },
+        skill: {
+          transform: (callback: (editor: { list(): unknown[]; add(skill: { name: string }): void }) => void) => {
+            callback({ list: () => [], add: (skill) => { registeredSkills.push(skill.name); } });
+            return { dispose() {} };
+          },
+        },
+      };
+      return { context, drafts, registeredSkills, reloads: () => reloads };
+    }
+
+    const HOST_BASE = [
+      { action: '*', resource: '*', effect: 'allow' },
+      { action: 'external_directory', resource: '*', effect: 'ask' },
+      { action: 'read', resource: '*.env', effect: 'ask' },
+      { action: 'read', resource: '*.env.*', effect: 'ask' },
+      { action: 'read', resource: '*.env.example', effect: 'allow' },
+    ];
+
+    it('registers a custom agent (fields + host-default permission base) and applies prompt replace/append to built-ins', async () => {
+      const { root } = fixture();
+      writeFileSync(
+        join(root, '.opencode', 'guildhall.jsonc'),
+        JSON.stringify({
+          integrations: { sandbox: 'off' },
+          agents: {
+            'docs-scout': {
+              description: 'Docs scout: summarizes documentation.',
+              system: 'You are Docs Scout. Summarize docs only.',
+              mode: 'subagent',
+              model: 'opencode/big-pickle',
+              skills: ['debug'],
+              permissions: [{ action: 'edit', resource: '*', effect: 'deny' }],
+            },
+            'off-helper': {
+              description: 'Off helper: starts disabled.',
+              system: 'You are Off Helper.',
+              enabled: false,
+            },
+            scout: { prompt: 'Replacement scout system.' },
+            construct: { promptAppend: 'Always run the narrow test first.' },
+          },
+        }),
+        'utf8',
+      );
+      const host = customHost(root, 'custom-agents', 0);
+      await plugin.setup(host.context as never);
+
+      const docs = host.drafts.get('docs-scout')!;
+      expect(docs['description']).toBe('Docs scout: summarizes documentation.');
+      expect(docs['mode']).toBe('subagent');
+      expect(docs['system']).toBe('You are Docs Scout. Summarize docs only.');
+      expect(docs['hidden']).toBe(false);
+      expect(docs['model']).toEqual({ providerID: 'opencode', id: 'big-pickle' });
+      // Host-default base prepended, the definition's own rule last.
+      expect(docs['permissions']).toEqual([...HOST_BASE, { action: 'edit', resource: '*', effect: 'deny' }]);
+      // Skills named by the definition register through the bundled path.
+      expect(host.registeredSkills).toContain('debug');
+      // A disabled custom never registers (no draft at all).
+      expect(host.drafts.has('off-helper')).toBe(false);
+
+      // prompt replaces the built-in system; promptAppend appends to it.
+      expect(host.drafts.get('scout')?.['system']).toBe('Replacement scout system.');
+      expect(host.drafts.get('construct')?.['system']).toBe(
+        `${GUILD_AGENTS.construct!.system} Always run the narrow test first.`,
+      );
+    });
+
+    it('applies custom-agent edits and disable/enable live through the config poll', async () => {
+      const { root } = fixture();
+      const configPath = join(root, '.opencode', 'guildhall.jsonc');
+      const writeCustom = (system: string, enabled?: boolean) =>
+        writeFileSync(
+          configPath,
+          JSON.stringify({
+            integrations: { sandbox: 'off' },
+            agents: {
+              'helper-x': {
+                description: 'Helper X: polls live.',
+                system,
+                ...(enabled === undefined ? {} : { enabled }),
+              },
+            },
+          }),
+          'utf8',
+        );
+      writeCustom('Version one.');
+      const host = customHost(root, 'custom-poll', 15);
+      const cleanup = (await plugin.setup(host.context as never)) as (() => void) | undefined;
+      const until = async (fn: () => boolean) => {
+        const deadline = Date.now() + 3000;
+        while (Date.now() < deadline && !fn()) {
+          await new Promise((resolve) => setTimeout(resolve, 15));
+        }
+        expect(fn()).toBe(true);
+      };
+      try {
+        expect(host.drafts.get('helper-x')?.['system']).toBe('Version one.');
+        expect(host.drafts.get('helper-x')?.['hidden']).toBe(false);
+
+        // Edit: system text changes live via holder + agent.reload().
+        writeCustom('Version two.');
+        await until(() => host.drafts.get('helper-x')?.['system'] === 'Version two.');
+        expect(host.reloads()).toBeGreaterThanOrEqual(1);
+
+        // Disable: hidden flag, definition retained.
+        writeCustom('Version two.', false);
+        await until(() => host.drafts.get('helper-x')?.['hidden'] === true);
+        expect(host.drafts.get('helper-x')?.['system']).toBe('Version two.');
+
+        // Re-enable: visible again with the new definition.
+        writeCustom('Version three.', true);
+        await until(
+          () =>
+            host.drafts.get('helper-x')?.['hidden'] === false &&
+            host.drafts.get('helper-x')?.['system'] === 'Version three.',
+        );
+      } finally {
+        cleanup?.();
+      }
+    }, 30_000);
+  });
 
   describe('/preset command', () => {
     const PRESET_CONFIG = {
@@ -1049,6 +1208,44 @@ describe('guild_task background tasks', () => {
     );
     expect(h.spawns[0]!.agent).toBe('construct');
     expect(h.spawns[0]!.prompt).toContain('# Task merge1 (integrate, standard tier)');
+  });
+
+  it('dispatches a registered custom agent id as its role; unknown ids fall back to construct', async () => {
+    const h = harness();
+    h.deps.guildhallConfig = {
+      ...resolveGuildhallConfig([]).config,
+      customAgents: {
+        'docs-scout': {
+          description: 'Docs scout: summarizes documentation.',
+          system: 'You are Docs Scout. Summarize docs only.',
+          mode: 'subagent',
+          enabled: true,
+        },
+      },
+    } as unknown as NonNullable<GuildToolDeps['guildhallConfig']>;
+
+    const dispatched = await h.task.execute(
+      { action: 'dispatch', taskId: 'custom1', role: 'docs-scout', prompt: 'Summarize the docs.' },
+      {},
+    );
+    expect(dispatched.output).toContain('task custom1: running');
+    expect(dispatched.output).toContain('role=docs-scout');
+    expect(dispatched.output).toContain('agent=docs-scout');
+    expect(h.spawns[0]!.agent).toBe('docs-scout');
+    expect(h.spawns[0]!.prompt).toContain('# Task custom1 (docs-scout, standard tier)');
+
+    // Unknown role: no rejection — the existing mapping falls back to construct.
+    await h.task.execute(
+      { action: 'dispatch', taskId: 'mystery1', role: 'mystery-role', prompt: 'Do it anyway.' },
+      {},
+    );
+    expect(h.spawns[1]!.agent).toBe('construct');
+
+    // The mapping itself: custom ids run as themselves, plan roles unchanged.
+    expect(agentForRole('docs-scout', new Set(['docs-scout']))).toBe('docs-scout');
+    expect(agentForRole('docs-scout')).toBe('construct');
+    expect(agentForRole('integrate')).toBe('construct');
+    expect(agentForRole('scout')).toBe('scout');
   });
 
   it('cancels a running task: interrupts the session, releases the binding, idempotent after', async () => {

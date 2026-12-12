@@ -3,9 +3,11 @@
  * See docs/m0-contract.md for the verified host contract. This is the thin
  * adapter: domain logic lives in src/core, tool bodies in ./tools.ts.
  */
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { Plugin } from '@opencode/plugin';
+import { parseJsonc, type GuildhallConfig } from '../core/config.ts';
 import { InjectionGate } from '../core/gate.ts';
 import { loadGuildhallConfig } from './config.ts';
 import { installGuildCommands, type GuildCommandsOptions } from './commands.ts';
@@ -19,15 +21,20 @@ import {
   TierDispatchTracker,
 } from './dispatch.ts';
 import {
+  agentPromptsOf,
   completeBackgroundTask,
   createGuildTools,
   createSerializer,
   createToolsState,
+  customAgentsOf,
+  effectiveAgentSystem,
   failBackgroundTask,
   markProviderFailure,
   openStore,
   resolveRunDeps,
   stopRun,
+  type AgentPromptOverrideLike,
+  type CustomAgentLike,
   type GuildToast,
   type GuildToolDeps,
 } from './tools.ts';
@@ -170,6 +177,143 @@ function hostToastSurface(context: unknown): { show(toast: GuildToast): unknown 
   return pick(ui?.['toast']) ?? pick(root['toast']) ?? pick(tui?.['toast']);
 }
 
+/**
+ * Host default permissions (schema agent defaults in the host), repeated
+ * verbatim in agents.ts under every built-in's own rules. A custom agent's
+ * permissions REPLACE the host ruleset when assigned wholesale, so the same
+ * base is prepended to the definition's own rules (last-match-wins keeps the
+ * definition's denies/allows in effect). Mirrors agents.ts deliberately:
+ * that module's copy stays unexported and this registration path is the only
+ * other consumer.
+ */
+const HOST_DEFAULT_PERMISSIONS: readonly { action: string; resource: string; effect: string }[] = [
+  { action: '*', resource: '*', effect: 'allow' },
+  { action: 'external_directory', resource: '*', effect: 'ask' },
+  { action: 'read', resource: '*.env', effect: 'ask' },
+  { action: 'read', resource: '*.env.*', effect: 'ask' },
+  { action: 'read', resource: '*.env.example', effect: 'allow' },
+];
+
+interface CustomAgentConfig {
+  readonly customAgents: Readonly<Record<string, CustomAgentLike>>;
+  readonly agentPrompts: Readonly<Record<string, AgentPromptOverrideLike>>;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Raw custom-agent extraction for a resolved config that predates the
+ * `customAgents`/`agentPrompts` fields (the fields are absent entirely, not
+ * merely empty). Reads the same global-then-project files loadGuildhallConfig
+ * discovered and merges their `agents` sections (records merge per id, arrays
+ * replace), then classifies entries exactly as the core resolver does:
+ * built-in ids contribute prompt/promptAppend overrides, other ids are custom
+ * definitions requiring description + system. Preset overlays are not folded
+ * in this fallback path — on a current core the resolved fields always exist
+ * and this function never runs. Unreadable/malformed files contribute nothing
+ * (the resolver's own errors/warnings already surfaced the problem).
+ */
+function rawCustomAgentConfig(workspaceRoot: string, homeDir: string | undefined): CustomAgentConfig {
+  const home = homeDir ?? homedir();
+  const paths = [
+    join(home, '.config', 'opencode', 'guildhall.jsonc'),
+    join(workspaceRoot, '.opencode', 'guildhall.jsonc'),
+  ];
+  const mergedAgents: Record<string, Record<string, unknown>> = {};
+  for (const path of paths) {
+    if (!existsSync(path)) continue;
+    let parsed: unknown;
+    try {
+      parsed = parseJsonc(readFileSync(path, 'utf8'), path);
+    } catch {
+      continue;
+    }
+    if (!isPlainRecord(parsed) || !isPlainRecord(parsed['agents'])) continue;
+    for (const [id, entry] of Object.entries(parsed['agents'] as Record<string, unknown>)) {
+      if (!isPlainRecord(entry)) continue;
+      mergedAgents[id] = { ...mergedAgents[id], ...entry };
+    }
+  }
+  const customAgents: Record<string, CustomAgentLike> = {};
+  const agentPrompts: Record<string, AgentPromptOverrideLike> = {};
+  for (const [id, entry] of Object.entries(mergedAgents)) {
+    if (Object.hasOwn(GUILD_AGENTS, id)) {
+      const override: { prompt?: string; promptAppend?: string } = {};
+      if (typeof entry['prompt'] === 'string' && entry['prompt'] !== '') override.prompt = entry['prompt'];
+      if (typeof entry['promptAppend'] === 'string' && entry['promptAppend'] !== '') {
+        override.promptAppend = entry['promptAppend'];
+      }
+      if (override.prompt !== undefined || override.promptAppend !== undefined) agentPrompts[id] = override;
+      continue;
+    }
+    if (typeof entry['description'] !== 'string' || entry['description'] === '') continue;
+    if (typeof entry['system'] !== 'string' || entry['system'] === '') continue;
+    const definition: {
+      description: string;
+      system: string;
+      mode: string;
+      enabled: boolean;
+      model?: string;
+      permissions?: readonly { action: string; resource: string; effect: string }[];
+      skills?: readonly string[];
+    } = {
+      description: entry['description'],
+      system: entry['system'],
+      mode: typeof entry['mode'] === 'string' ? entry['mode'] : 'subagent',
+      enabled: typeof entry['enabled'] === 'boolean' ? entry['enabled'] : true,
+    };
+    if (typeof entry['model'] === 'string' && entry['model'] !== '') definition.model = entry['model'];
+    if (Array.isArray(entry['permissions'])) {
+      const rules: { action: string; resource: string; effect: string }[] = [];
+      for (const rule of entry['permissions'] as unknown[]) {
+        if (!isPlainRecord(rule)) continue;
+        if (typeof rule['action'] !== 'string' || typeof rule['resource'] !== 'string') continue;
+        if (rule['effect'] !== 'allow' && rule['effect'] !== 'deny' && rule['effect'] !== 'ask') continue;
+        rules.push({ action: rule['action'], resource: rule['resource'], effect: rule['effect'] });
+      }
+      definition.permissions = rules;
+    }
+    if (Array.isArray(entry['skills'])) {
+      definition.skills = (entry['skills'] as unknown[]).filter(
+        (name): name is string => typeof name === 'string' && name !== '',
+      );
+    }
+    customAgents[id] = definition;
+  }
+  return { customAgents, agentPrompts };
+}
+
+/**
+ * The custom-agent surface of one resolved config: its `customAgents` /
+ * `agentPrompts` fields when the resolver provides them (the normal path),
+ * else the raw-file fallback above. Never throws on shape surprises.
+ */
+function customAgentConfigOf(
+  config: GuildhallConfig,
+  workspaceRoot: string,
+  homeDir: string | undefined,
+): CustomAgentConfig {
+  const record = config as unknown as Record<string, unknown>;
+  if ('customAgents' in record || 'agentPrompts' in record) {
+    return { customAgents: customAgentsOf(config), agentPrompts: agentPromptsOf(config) };
+  }
+  return rawCustomAgentConfig(workspaceRoot, homeDir);
+}
+
+/** The config tools see: the resolved config plus its custom-agent surface (idempotent post-core). */
+function configWithCustomAgents(
+  config: GuildhallConfig,
+  custom: CustomAgentConfig,
+): GuildhallConfig {
+  return {
+    ...config,
+    customAgents: custom.customAgents,
+    agentPrompts: custom.agentPrompts,
+  } as GuildhallConfig;
+}
+
 export default Plugin.define({
   id: 'guildhall',
   async setup(context) {
@@ -194,6 +338,9 @@ export default Plugin.define({
     // registry (hidden flags) without a restart.
     let currentAgents = config.agents;
     let currentAgentModels = config.agentModels;
+    // Custom agents + built-in prompt overrides ride the same live holder:
+    // the poll refreshes these and agent.reload() re-applies the transform.
+    let currentCustom = customAgentConfigOf(config, workspaceRoot, options.homeDir);
     // Live tier-chain gate for the dispatch hooks below: the poll updates it
     // when chains are edited, so the synchronous tool-error path follows the
     // current chains (the session-event subscription itself is setup-only).
@@ -285,7 +432,7 @@ export default Plugin.define({
           }
         : {}),
       snapshotEvery: config.ledger.snapshotEvery,
-      guildhallConfig: config,
+      guildhallConfig: configWithCustomAgents(config, currentCustom),
       notifications: options.notifications ?? config.notifications,
       ...(toastSurface
         ? {
@@ -439,10 +586,13 @@ export default Plugin.define({
         }
         registeredAgents.add(id);
         const modelRef = parseModelRef(currentAgentModels[id as keyof typeof currentAgentModels]);
+        // Prompt overrides (agents.<id>.prompt/promptAppend): prompt replaces
+        // the built-in system, promptAppend is appended after it.
+        const effectiveSystem = effectiveAgentSystem(agentConfig.system, currentCustom.agentPrompts[id]);
         editor.update(id, (agent) => {
           agent.description = agentConfig.description;
           agent.mode = agentConfig.mode;
-          agent.system = agentConfig.system;
+          agent.system = effectiveSystem;
           agent.hidden = false;
           if (modelRef) {
             agent.model = modelRef as never;
@@ -452,6 +602,44 @@ export default Plugin.define({
           if (agentConfig.permissions) {
             agent.permissions = agentConfig.permissions.map((permission) => ({ ...permission }));
           }
+        });
+      }
+      // Custom agents from config (agents.<id> for non-built-in ids): each
+      // enabled definition registers with its own description/mode/system and
+      // model pin, permissions = host-default base prepended to the
+      // definition's optional rules. Disable hides (never removes, so
+      // re-enabling is a flag flip), and a definition deleted from config
+      // hides too — the sweep below covers ids no longer defined.
+      for (const [id, definition] of Object.entries(currentCustom.customAgents)) {
+        if (definition.enabled === false) {
+          if (!registeredAgents.has(id)) continue;
+          editor.update(id, (agent) => {
+            agent.hidden = true;
+          });
+          continue;
+        }
+        registeredAgents.add(id);
+        const modelRef = parseModelRef(definition.model);
+        editor.update(id, (agent) => {
+          agent.description = definition.description;
+          agent.mode = (definition.mode ?? 'subagent') as never;
+          agent.system = definition.system;
+          agent.hidden = false;
+          if (modelRef) {
+            agent.model = modelRef as never;
+          } else {
+            delete agent.model;
+          }
+          agent.permissions = [
+            ...HOST_DEFAULT_PERMISSIONS.map((permission) => ({ ...permission })),
+            ...(definition.permissions ?? []).map((permission) => ({ ...permission })),
+          ] as never;
+        });
+      }
+      for (const id of [...registeredAgents]) {
+        if (Object.hasOwn(GUILD_AGENTS, id) || Object.hasOwn(currentCustom.customAgents, id)) continue;
+        editor.update(id, (agent) => {
+          agent.hidden = true;
         });
       }
     });
@@ -473,11 +661,20 @@ export default Plugin.define({
           ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
         }),
       });
+      // Custom agents name their own skill grants in their definition; those
+      // names join the same granted set through the existing registration
+      // path (a custom naming no skills grants none). Disabled customs grant
+      // nothing, like disabled built-ins.
+      const grantedSkills = grantedSkillNames(config.skills, enabledAgents);
+      for (const definition of Object.values(currentCustom.customAgents)) {
+        if (definition.enabled === false) continue;
+        for (const name of definition.skills ?? []) grantedSkills.add(name);
+      }
       let skillResult: RegisterBundledSkillsResult | undefined;
       await context.skill.transform((editor) => {
         skillResult = registerBundledSkills(editor as never, {
           existingSkillNames: userSkillNames,
-          grantedSkillNames: grantedSkillNames(config.skills, enabledAgents),
+          grantedSkillNames: grantedSkills,
         });
       });
       if (skillResult && skillResult.shadowed.length > 0) {
@@ -524,10 +721,18 @@ export default Plugin.define({
     };
     const agentPollMs = options.agentPollMs ?? 2000;
     if (agentPollMs > 0) {
-      const liveConfigSignature = (candidate: ReturnType<typeof loadGuildhallConfig>['config']): string =>
+      // Custom definitions and prompt overrides are part of the signature: an
+      // edit to either (or a disable/enable flip) re-applies live through the
+      // holder + agent.reload() below, exactly like built-in toggles.
+      const liveConfigSignature = (
+        candidate: ReturnType<typeof loadGuildhallConfig>['config'],
+        custom: CustomAgentConfig,
+      ): string =>
         JSON.stringify({
           agents: candidate.agents,
           agentModels: candidate.agentModels,
+          customAgents: custom.customAgents,
+          agentPrompts: custom.agentPrompts,
           preset: candidate.preset,
           presets: candidate.presets,
           tiers: candidate.tiers,
@@ -535,18 +740,20 @@ export default Plugin.define({
           doneAllowlist: candidate.doneAllowlist,
           cue: options.cue ?? candidate.cue,
         });
-      let lastSignature = liveConfigSignature(config);
+      let lastSignature = liveConfigSignature(config, currentCustom);
       let lastWarning = '';
       const timer = setInterval(() => {
         void (async () => {
           try {
             const fresh = loadGuildhallConfig({ workspaceRoot });
-            const signature = liveConfigSignature(fresh.config);
+            const freshCustom = customAgentConfigOf(fresh.config, workspaceRoot, options.homeDir);
+            const signature = liveConfigSignature(fresh.config, freshCustom);
             if (signature === lastSignature) return;
             lastSignature = signature;
             currentAgents = fresh.config.agents;
             currentAgentModels = fresh.config.agentModels;
-            toolDeps.guildhallConfig = fresh.config;
+            currentCustom = freshCustom;
+            toolDeps.guildhallConfig = configWithCustomAgents(fresh.config, freshCustom);
             toolDeps.caps = fresh.config.caps;
             toolDeps.doneAllowlist = fresh.config.doneAllowlist;
             chainsOn = hasTierChains(fresh.config.tiers);

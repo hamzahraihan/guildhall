@@ -10,10 +10,26 @@
  * schema JSON, and skills charge 0 because the plugin registers none.
  * Config-file text (guildhall.jsonc) is user configuration, not plugin
  * prompt surface, and is not counted.
+ *
+ * Custom agents and built-in prompt overrides (passed via the optional
+ * `config`/`customAgents`/`agentPrompts` of `measureColdstart`) ARE plugin
+ * prompt surface once provided, so they are charged the same way: a custom
+ * definition charges description + system, a built-in charges its effective
+ * (prompt-replaced / promptAppend-appended) system exactly as plugin.ts
+ * registers it. With no customs provided the count is unchanged, which is
+ * what `measureColdstartWithSkills` in skills.ts (built on this counter)
+ * reports for the default config.
  */
 import { countTokens } from 'gpt-tokenizer';
 import { GUILD_AGENTS } from './agents.ts';
-import { createGuildTools } from './tools.ts';
+import {
+  agentPromptsOf,
+  createGuildTools,
+  customAgentsOf,
+  effectiveAgentSystem,
+  type AgentPromptOverrideLike,
+  type CustomAgentLike,
+} from './tools.ts';
 
 export const COLDSTART_BUDGET_TOKENS = 3000;
 export const TOKENIZER_ID = 'gpt-tokenizer o200k_base';
@@ -25,10 +41,30 @@ export interface ColdstartBreakdown {
   readonly total: number;
 }
 
-export function measureColdstart(): ColdstartBreakdown {
+/** Optional custom-agent surface to charge; absent means the default built-ins only. */
+export interface MeasureColdstartOptions {
+  /** A resolved guildhall config (its `customAgents`/`agentPrompts` are read structurally). */
+  readonly config?: Parameters<typeof customAgentsOf>[0];
+  /** Custom agent definitions by id; overrides `config.customAgents` when given. */
+  readonly customAgents?: Readonly<Record<string, CustomAgentLike>>;
+  /** Built-in prompt overrides by id; overrides `config.agentPrompts` when given. */
+  readonly agentPrompts?: Readonly<Record<string, AgentPromptOverrideLike>>;
+}
+
+export function measureColdstart(options: MeasureColdstartOptions = {}): ColdstartBreakdown {
+  const customAgents = options.customAgents ?? customAgentsOf(options.config);
+  const agentPrompts = options.agentPrompts ?? agentPromptsOf(options.config);
   const agents: Record<string, number> = {};
   for (const [id, agent] of Object.entries(GUILD_AGENTS)) {
-    agents[id] = countTokens(agent.description) + countTokens(agent.system);
+    agents[id] =
+      countTokens(agent.description) + countTokens(effectiveAgentSystem(agent.system, agentPrompts[id]));
+  }
+  // Charged conservatively like the opt-in built-ins: every definition a
+  // config provides, enabled or not (plugin.ts only registers enabled ones,
+  // but the definition text is still config surface a reviewer must budget).
+  for (const [id, definition] of Object.entries(customAgents)) {
+    if (Object.hasOwn(GUILD_AGENTS, id)) continue;
+    agents[id] = countTokens(definition.description) + countTokens(definition.system);
   }
   const tools: Record<string, number> = {};
   // Construction is side-effect free; execute() is never called here.
