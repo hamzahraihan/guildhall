@@ -33,8 +33,8 @@ describe('guildhall config defaults', () => {
       guildmaster: true,
       scout: true,
       construct: true,
-      designer: true,
-      observer: true,
+      artificer: true,
+      chronicler: true,
       reviewer: true,
       arbiter: false,
       cartographer: false,
@@ -240,8 +240,8 @@ describe('merge precedence', () => {
       guildmaster: true,
       scout: true,
       construct: true,
-      designer: true,
-      observer: true,
+      artificer: true,
+      chronicler: true,
       reviewer: true,
       arbiter: true,
       cartographer: false,
@@ -253,14 +253,14 @@ describe('merge precedence', () => {
 
   it('agent toggles default on except arbiter/cartographer and reject wrong types', () => {
     const off = resolveGuildhallConfig([
-      { source: 'c.jsonc', text: '{ "agents": { "scout": false, "construct": false, "designer": false, "observer": false } }' },
+      { source: 'c.jsonc', text: '{ "agents": { "scout": false, "construct": false, "artificer": false, "chronicler": false } }' },
     ]).config;
     expect(off.agents).toEqual({
       guildmaster: true,
       scout: false,
       construct: false,
-      designer: false,
-      observer: false,
+      artificer: false,
+      chronicler: false,
       reviewer: true,
       arbiter: false,
       cartographer: false,
@@ -291,10 +291,10 @@ describe('merge precedence', () => {
     const { config } = resolveGuildhallConfig([
       {
         source: 'c.jsonc',
-        text: '{ "agents": { "construct": { "model": "opencode/big-pickle" }, "scout": false, "observer": { "model": "opencode/big-pickle" }, "arbiter": { "enabled": true, "model": "anthropic/claude-x#high" } } }',
+        text: '{ "agents": { "construct": { "model": "opencode/big-pickle" }, "scout": false, "chronicler": { "model": "opencode/big-pickle" }, "arbiter": { "enabled": true, "model": "anthropic/claude-x#high" } } }',
       },
     ]);
-    expect(config.agentModels).toEqual({ construct: 'opencode/big-pickle', observer: 'opencode/big-pickle', arbiter: 'anthropic/claude-x#high' });
+    expect(config.agentModels).toEqual({ construct: 'opencode/big-pickle', chronicler: 'opencode/big-pickle', arbiter: 'anthropic/claude-x#high' });
     expect(config.agents.construct).toBe(true); // object without enabled keeps default-on
     expect(config.agents.arbiter).toBe(true);
     expect(config.agents.scout).toBe(false);
@@ -323,6 +323,69 @@ describe('merge precedence', () => {
     ]);
     expect(config.agents.construct).toBe(false);
     expect(config.agentModels.construct).toBe('opencode/big-pickle');
+  });
+});
+
+describe('deprecated pre-rename agent keys', () => {
+  it('maps old-key boolean and object entries onto the new ids with a deprecation warning', () => {
+    const { config, warnings } = resolveGuildhallConfig([
+      {
+        source: 'c.jsonc',
+        text: '{ "agents": { "designer": false, "observer": { "enabled": false, "model": "opencode/big-pickle", "promptAppend": "Extra rule." } } }',
+      },
+    ]);
+    expect(config.agents.artificer).toBe(false);
+    expect(config.agents.chronicler).toBe(false);
+    expect(config.agentModels).toEqual({ chronicler: 'opencode/big-pickle' });
+    expect(config.agentPrompts).toEqual({ chronicler: { promptAppend: 'Extra rule.' } });
+    expect(config.customAgents).toEqual({});
+    expect(warnings.some((warning) => warning.includes('"agents.designer"') && warning.includes('deprecated'))).toBe(true);
+    expect(warnings.some((warning) => warning.includes('"agents.observer"') && warning.includes('deprecated'))).toBe(true);
+    expect(warnings.some((warning) => warning.includes('"agents.artificer"'))).toBe(true);
+    expect(warnings.some((warning) => warning.includes('"agents.chronicler"'))).toBe(true);
+  });
+
+  it('lets the new key win over the old key when both are present', () => {
+    const { config, warnings } = resolveGuildhallConfig([
+      {
+        source: 'c.jsonc',
+        text: '{ "agents": { "designer": false, "artificer": true, "observer": { "model": "old-model" }, "chronicler": { "model": "new-model" } } }',
+      },
+    ]);
+    expect(config.agents.artificer).toBe(true);
+    expect(config.agentModels).toEqual({ chronicler: 'new-model' });
+    // The old keys are still reported as deprecated.
+    expect(warnings.some((warning) => warning.includes('"agents.designer"'))).toBe(true);
+    expect(warnings.some((warning) => warning.includes('"agents.observer"'))).toBe(true);
+  });
+
+  it('registers an old-key object containing system as a legacy custom agent under the old id', () => {
+    const { config, warnings } = resolveGuildhallConfig([
+      {
+        source: 'c.jsonc',
+        text: '{ "agents": { "designer": { "description": "Legacy designer custom.", "system": "You are the legacy designer." }, "observer": { "description": "Legacy observer custom.", "system": "You are the legacy observer.", "enabled": false } } }',
+      },
+    ]);
+    expect(config.customAgents).toEqual({
+      designer: {
+        description: 'Legacy designer custom.',
+        system: 'You are the legacy designer.',
+        mode: 'subagent',
+        enabled: true,
+      },
+      observer: {
+        description: 'Legacy observer custom.',
+        system: 'You are the legacy observer.',
+        mode: 'subagent',
+        enabled: false,
+      },
+    });
+    // The built-ins under the new ids are untouched by the legacy customs.
+    expect(config.agents.artificer).toBe(true);
+    expect(config.agents.chronicler).toBe(true);
+    expect(config.agentModels).toEqual({});
+    expect(warnings.some((warning) => warning.includes('"agents.designer"') && warning.includes('deprecated'))).toBe(true);
+    expect(warnings.some((warning) => warning.includes('"agents.observer"') && warning.includes('deprecated'))).toBe(true);
   });
 });
 
@@ -502,8 +565,8 @@ describe('custom agents and built-in prompt overrides', () => {
       guildmaster: true,
       scout: false,
       construct: true,
-      designer: true,
-      observer: true,
+      artificer: true,
+      chronicler: true,
       reviewer: true,
       arbiter: true,
       cartographer: false,
@@ -859,7 +922,12 @@ describe('guildhall.schema.json parity with the core validator', () => {
       sorted(keySetContaining('exhaustedBackoffMs')),
     );
     expect(sorted(Object.keys(defProperties('caps')))).toEqual(sorted(keySetContaining('maxTokens')));
-    expect(sorted(Object.keys(defProperties('agents')))).toEqual(sorted(keySetContaining('cartographer')));
+    // Agents: built-in ids mirror the validator's set exactly, plus the two
+    // deprecated pre-rename ids (designer/observer) kept so existing files
+    // still validate; config.ts maps or registers them via its legacy aliases.
+    expect(
+      sorted(Object.keys(defProperties('agents')).filter((key) => key !== 'designer' && key !== 'observer')),
+    ).toEqual(sorted(keySetContaining('cartographer')));
     expect(sorted(Object.keys(objectVariant('agentToggle')['properties'] as Record<string, unknown>))).toEqual(
       sorted(keySetContaining('enabled')),
     );
@@ -911,6 +979,16 @@ describe('guildhall.schema.json parity with the core validator', () => {
     expect(pattern.test('bad id')).toBe(false);
     expect(pattern.test('9lives')).toBe(false);
     expect(pattern.test('')).toBe(false);
+  });
+
+  it('keeps deprecated pre-rename agent ids valid as toggle or custom definition', () => {
+    const agents = defProperties('agents');
+    for (const [oldId, newId] of [['designer', 'artificer'], ['observer', 'chronicler']] as const) {
+      const entry = agents[oldId] as { deprecated?: boolean; anyOf?: Array<{ $ref?: string }> };
+      expect(entry.deprecated, oldId).toBe(true);
+      expect(entry.anyOf?.map((variant) => variant.$ref)).toEqual(['#/$defs/agentToggle', '#/$defs/customAgent']);
+      expect(agents[newId]).toEqual({ $ref: '#/$defs/agentToggle' });
+    }
   });
 
   it('requires description/system on a custom agent and action/resource/effect on its rules', () => {

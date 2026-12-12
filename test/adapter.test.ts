@@ -175,13 +175,13 @@ describe('adapter tools', () => {
       shell: { hook: () => ({ dispose() {} }) },
     };
     await plugin.setup(context as never);
-    // Designer and Observer default on like Scout and Construct; only the
+    // Artificer and Chronicler default on like Scout and Construct; only the
     // Arbiter and Cartographer stay opt-in.
     expect(updated.sort()).toEqual([
+      'artificer:subagent',
+      'chronicler:subagent',
       'construct:subagent',
-      'designer:subagent',
       'guildmaster:primary',
-      'observer:subagent',
       'reviewer:subagent',
       'scout:subagent',
     ]);
@@ -218,24 +218,24 @@ describe('adapter tools', () => {
     };
     await plugin.setup(context as never);
     expect(updated.sort()).toEqual([
+      'artificer:subagent',
       'cartographer:primary',
+      'chronicler:subagent',
       'construct:subagent',
-      'designer:subagent',
       'guildmaster:primary',
-      'observer:subagent',
       'reviewer:subagent',
       'scout:subagent',
     ]);
   });
 
-  it('defines designer and observer specialist agents in GUILD_AGENTS', () => {
-    const designer = GUILD_AGENTS.designer!;
-    expect(designer.mode).toBe('subagent');
-    expect(designer.description).toContain('UI/UX');
+  it('defines artificer and chronicler specialist agents in GUILD_AGENTS', () => {
+    const artificer = GUILD_AGENTS.artificer!;
+    expect(artificer.mode).toBe('subagent');
+    expect(artificer.description).toContain('UI/UX');
     // Edit-scoped UI/UX lane: may edit (within a node's write set), never delegates.
     // Host-default base first (last-match-wins keeps the denies below), so
     // unmatched actions do not fall back to `ask` and flood prompts.
-    expect(designer.permissions).toEqual([
+    expect(artificer.permissions).toEqual([
       { action: '*', resource: '*', effect: 'allow' },
       { action: 'external_directory', resource: '*', effect: 'ask' },
       { action: 'read', resource: '*.env', effect: 'ask' },
@@ -244,16 +244,16 @@ describe('adapter tools', () => {
       { action: 'edit', resource: '*', effect: 'allow' },
       { action: 'subagent', resource: '*', effect: 'deny' },
     ]);
-    expect(designer.system).toContain('UI/UX');
-    expect(designer.system).toContain('write set');
-    expect(designer.system).toContain('guild_report');
-    expect(designer.system).toContain('Never spawn subagents');
+    expect(artificer.system).toContain('UI/UX');
+    expect(artificer.system).toContain('write set');
+    expect(artificer.system).toContain('guild_report');
+    expect(artificer.system).toContain('Never spawn subagents');
 
-    const observer = GUILD_AGENTS.observer!;
-    expect(observer.mode).toBe('subagent');
+    const chronicler = GUILD_AGENTS.chronicler!;
+    expect(chronicler.mode).toBe('subagent');
     // Vision lane: read-only, never delegates; model comes from the
-    // existing per-agent pin mechanism (agents.observer.model).
-    expect(observer.permissions).toEqual([
+    // existing per-agent pin mechanism (agents.chronicler.model).
+    expect(chronicler.permissions).toEqual([
       { action: '*', resource: '*', effect: 'allow' },
       { action: 'external_directory', resource: '*', effect: 'ask' },
       { action: 'read', resource: '*.env', effect: 'ask' },
@@ -263,9 +263,9 @@ describe('adapter tools', () => {
       { action: 'shell', resource: '*', effect: 'deny' },
       { action: 'subagent', resource: '*', effect: 'deny' },
     ]);
-    expect(observer.system).toContain('read-only');
-    expect(observer.system).toContain('agents.observer.model');
-    expect(observer.system).toContain('Never spawn subagents');
+    expect(chronicler.system).toContain('read-only');
+    expect(chronicler.system).toContain('agents.chronicler.model');
+    expect(chronicler.system).toContain('Never spawn subagents');
   });
 
   it('prepends host defaults to guildmaster (shell deny last) and scout (external_directory allow last)', () => {

@@ -20,11 +20,11 @@ describe('cold-start token budget', () => {
     // enables it.
     expect(Object.keys(breakdown.agents).sort()).toEqual([
       'arbiter',
+      'artificer',
       'cartographer',
+      'chronicler',
       'construct',
-      'designer',
       'guildmaster',
-      'observer',
       'reviewer',
       'scout',
     ]);

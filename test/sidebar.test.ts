@@ -336,7 +336,7 @@ describe('groupSessionsByAgent', () => {
     { id: 'ses_scout', agent: 'scout', parentID: 'ses_root', time: { updated: 50 } },
     { id: 'ses_root', agent: 'guildmaster' },
     { id: 'ses_noagent', parentID: 'ses_root' },
-    { id: 'ses_stranger', agent: 'designer', parentID: 'ses_root' },
+    { id: 'ses_stranger', agent: 'artificer', parentID: 'ses_root' },
   ];
 
   it('groups newest-first with an entry for every Guildhall agent', () => {
@@ -353,11 +353,11 @@ describe('groupSessionsByAgent', () => {
     expect(groups.get('scout')).toHaveLength(1);
   });
 
-  it('groups designer and observer sessions when their ids are requested', () => {
-    const groups = groupSessionsByAgent(sessions, ['designer', 'observer']);
-    expect([...groups.keys()]).toEqual(['designer', 'observer']);
-    expect(groups.get('designer')?.map((s) => s.id)).toEqual(['ses_stranger']);
-    expect(groups.get('observer')).toEqual([]);
+  it('groups artificer and chronicler sessions when their ids are requested', () => {
+    const groups = groupSessionsByAgent(sessions, ['artificer', 'chronicler']);
+    expect([...groups.keys()]).toEqual(['artificer', 'chronicler']);
+    expect(groups.get('artificer')?.map((s) => s.id)).toEqual(['ses_stranger']);
+    expect(groups.get('chronicler')).toEqual([]);
   });
 });
 
@@ -454,7 +454,7 @@ describe('session model labels (agent row right column)', () => {
       sessions: [
         {
           id: 'ses_a',
-          agent: 'designer-x',
+          agent: 'artificer-x',
           parentID: 'ses_root',
           model: { id: 'muse-ember-1.1-free', providerID: 'opencode' },
         },
@@ -487,15 +487,15 @@ describe('collectSidebarData', () => {
     const data = collectSidebarData({ workspaceRoot: root, homeDir: join(root, 'home') });
     expect(data.run).toEqual({ kind: 'none' });
     expect(data.config.kind).toBe('ready');
-    // Agent enabled state: guildmaster/scout/construct/designer/observer/
+    // Agent enabled state: guildmaster/scout/construct/artificer/chronicler/
     // reviewer default on, arbiter/cartographer off.
     expect(data.agents).toEqual({
       guildmaster: true,
       cartographer: false,
       scout: true,
       construct: true,
-      designer: true,
-      observer: true,
+      artificer: true,
+      chronicler: true,
       reviewer: true,
       arbiter: false,
     });
@@ -515,19 +515,19 @@ describe('collectSidebarData', () => {
     expect(data.agents.scout).toBe(true);
   });
 
-  it('persists designer/observer State toggles like scout/construct', async () => {
+  it('persists artificer/chronicler State toggles like scout/construct', async () => {
     const root = tempWorkspace();
     // Both specialists are toggleable sidebar agents (AgentToggleId is
     // derived from GUILD_AGENTS), so writeAgentToggle accepts them and
     // round-trips agents.<id> in the project config.
-    expect(GUILD_AGENTS.designer).toBeDefined();
-    expect(GUILD_AGENTS.observer).toBeDefined();
-    await writeAgentToggle(root, 'designer', false);
-    await writeAgentToggle(root, 'observer', false);
+    expect(GUILD_AGENTS.artificer).toBeDefined();
+    expect(GUILD_AGENTS.chronicler).toBeDefined();
+    await writeAgentToggle(root, 'artificer', false);
+    await writeAgentToggle(root, 'chronicler', false);
     const parsed = JSON.parse(readFileSync(projectConfigPath(root), 'utf8')) as {
       agents: Record<string, boolean>;
     };
-    expect(parsed.agents).toEqual({ designer: false, observer: false });
+    expect(parsed.agents).toEqual({ artificer: false, chronicler: false });
   });
 
   it('reports no customs and keeps built-in defaults when none are defined', () => {
