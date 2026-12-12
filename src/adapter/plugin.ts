@@ -87,6 +87,41 @@ export function assertHostVersion(version: string): void {
  * the opencode.json entry is the closest, most explicit configuration.
  */
 /**
+ * Hard bound for the compacted-session set (launch hook 5). A mark is spent
+ * by that session's next prompt, but a session that compacts and never
+ * prompts again would otherwise leak for the life of the process. Marks
+ * past the cap evict the oldest: under cap pressure the evicted session's
+ * one-line compaction pointer is simply dropped — the pointer is a hint,
+ * and nothing else changes (no ledger, graph or prompt state depends on
+ * the mark). The primary eviction is the host's durable `session.deleted`
+ * event (wired in setup below); the cap is the backstop for hosts/sessions
+ * where that event never arrives.
+ *
+ * Host-type evidence (@opencode/plugin 2.0.12, dist/promise/session.d.ts):
+ * `SessionHooks` exposes prompt/context/compaction/generate/title,
+ * model.request, the http and experimental.ws pairs, and retry only —
+ * no disposal, delete
+ * or idle session hook — and `SessionDomain` has no delete/dispose method.
+ * The event stream (`context.event.subscribe`, already used for
+ * session.execution.* below) carries `session.deleted` with
+ * `data: { sessionID }` (@opencode/schema event-manifest). `session.idle`
+ * exists too but is deliberately not used: it fires between turns, while
+ * the pointer must survive until the session's next prompt.
+ */
+export const MAX_COMPACTED_SESSIONS = 32;
+
+/** Arm the compaction pointer for a session, evicting the oldest mark past the cap. Re-compaction refreshes the session's position. */
+export function markCompactedSession(compacted: Set<string>, sessionID: string): void {
+  compacted.delete(sessionID);
+  compacted.add(sessionID);
+  while (compacted.size > MAX_COMPACTED_SESSIONS) {
+    const oldest = compacted.keys().next().value;
+    if (oldest === undefined) break;
+    compacted.delete(oldest);
+  }
+}
+
+/**
  * The one-line post-compaction pointer (launch hook 5): names the active
  * run and points at `guild_graph status`; carries no graph state. Only
  * while a run exists, is unfinished and unstopped. Peeking never creates
@@ -149,7 +184,7 @@ function releaseDoneBindings(baseDeps: GuildToolDeps, tracker: TierDispatchTrack
   }
 }
 
-/**
+{}/**
  * Best-effort final-reply text from a host session payload (a
  * `session.get` result or a completion event): any of the string fields a
  * host may carry the reply under. Unrecognised shapes yield undefined —
@@ -822,13 +857,44 @@ export default Plugin.define({
     // prompt, and only while a run is actually active.
     const compactedSessions = new Set<string>();
     await context.session.hook('model.request', (event) => {
-      if (event.kind === 'compaction') compactedSessions.add(event.sessionID);
+      if (event.kind === 'compaction') markCompactedSession(compactedSessions, event.sessionID);
     });
     await context.session.hook('prompt', (input) => {
       if (!compactedSessions.delete(input.sessionID)) return;
       const pointer = compactionPointer(toolDeps, tracker, input.sessionID);
       if (pointer) input.prompt.text = `${input.prompt.text}\n${pointer}`;
     });
+    // Session-set eviction on disposal: the host type surface has no
+    // session.dispose/delete hook (see markCompactedSession above), but
+    // the durable `session.deleted` event names the gone session. Both
+    // session-scoped sets drop it here: a deleted session can never prompt
+    // (so no compaction pointer is owed) and can never cue, dispatch or
+    // report again (so no quest refusal decision can read its mark).
+    // This subscription is separate from the tier/task one below because
+    // that one stays gated on chains/tasks; this one only needs the event
+    // stream to exist. Absent stream = the caps remain the backstop.
+    const subscribeForDeletion = (context.event as { subscribe?: unknown } | undefined)?.subscribe;
+    if (typeof subscribeForDeletion === 'function') {
+      const controller = new AbortController();
+      void (async () => {
+        try {
+          for await (const hostEvent of context.event.subscribe({ signal: controller.signal })) {
+            const event = hostEvent as { type?: string; data?: { sessionID?: unknown } };
+            if (event.type !== 'session.deleted') continue;
+            const sessionID = event.data?.sessionID;
+            if (typeof sessionID !== 'string' || sessionID === '') continue;
+            compactedSessions.delete(sessionID);
+            questSessions.release(sessionID);
+          }
+        } catch {
+          // Stream ended or the host is shutting down; the caps bound both
+          // sets without the disposal signal.
+        }
+      })();
+      cleanups.push(() => {
+        controller.abort();
+      });
+    }
     // Tier-chain fallback (issue #7) and done-command shell enforcement
     // (issue #8). The tracker hooks install unconditionally: binding a
     // subagent call to its child session is also what attributes shell
@@ -895,6 +961,12 @@ export default Plugin.define({
           ) {
             releaseDoneBindings(toolDeps, tracker);
           }
+          // No quest-mark release on a completed guild_graph call: the
+          // call's run being finished/stopped says nothing about a mark
+          // this session took by cueing a NEW quest that has not seeded
+          // yet (peekQuestRun cannot distinguish that mark). Quest marks
+          // leave only via session.deleted (below) or the QuestSessions
+          // cap, both of which bound the set finitely.
           return;
         }
         if (event.status === 'completed') {
