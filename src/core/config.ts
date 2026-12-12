@@ -46,7 +46,6 @@ export type BuiltInAgentId =
   | 'construct'
   | 'artificer'
   | 'chronicler'
-  | 'reviewer'
   | 'cartographer'
   | 'arbiter';
 
@@ -91,14 +90,13 @@ export interface GuildhallConfig {
   readonly notifications: boolean;
   readonly caps: Caps;
   readonly doneAllowlist: readonly string[];
-  /** Agent toggles. guildmaster/scout/construct/artificer/chronicler/reviewer default on; arbiter and cartographer default off (spec section 9). */
+  /** Agent toggles. guildmaster/scout/construct/artificer/chronicler/arbiter default on; cartographer defaults off (spec section 9). */
   readonly agents: {
     readonly guildmaster: boolean;
     readonly scout: boolean;
     readonly construct: boolean;
     readonly artificer: boolean;
     readonly chronicler: boolean;
-    readonly reviewer: boolean;
     readonly arbiter: boolean;
     readonly cartographer: boolean;
   };
@@ -126,7 +124,6 @@ export type SkillGrantAgent =
   | 'guildmaster'
   | 'scout'
   | 'construct'
-  | 'reviewer'
   | 'arbiter'
   | 'cartographer';
 
@@ -134,7 +131,6 @@ export const SKILL_GRANT_AGENTS: readonly SkillGrantAgent[] = [
   'guildmaster',
   'scout',
   'construct',
-  'reviewer',
   'arbiter',
   'cartographer',
 ];
@@ -144,7 +140,6 @@ export interface SkillGrants {
   readonly guildmaster: readonly string[];
   readonly scout: readonly string[];
   readonly construct: readonly string[];
-  readonly reviewer: readonly string[];
   readonly arbiter: readonly string[];
   readonly cartographer: readonly string[];
 }
@@ -152,14 +147,13 @@ export interface SkillGrants {
 /**
  * Defaults matching the agent skill table (AGENTS.md): the Guildmaster gets
  * the bundled interview/to-graph/handoff skills, the opt-in Cartographer
- * interview/to-graph, Construct keeps tdd/verify and the opt-in Arbiter
- * verify; Scout and the built-in Reviewer get none.
+ * interview/to-graph, Construct keeps tdd/verify and the Arbiter verify;
+ * Scout gets none.
  */
 export const DEFAULT_SKILL_GRANTS: SkillGrants = {
   guildmaster: ['interview', 'to-graph', 'handoff'],
   scout: [],
   construct: ['tdd', 'verify'],
-  reviewer: [],
   arbiter: ['verify'],
   cartographer: ['interview', 'to-graph'],
 };
@@ -224,7 +218,7 @@ const PRESET_ENTRY_KEYS = new Set([
 ]);
 
 /** Built-in agent ids; any other `agents.<id>` defines a custom agent. */
-const BUILT_IN_AGENT_ID_SET = new Set(['guildmaster', 'scout', 'construct', 'artificer', 'chronicler', 'reviewer', 'cartographer', 'arbiter']);
+const BUILT_IN_AGENT_ID_SET = new Set(['guildmaster', 'scout', 'construct', 'artificer', 'chronicler', 'cartographer', 'arbiter']);
 
 /**
  * Deprecated pre-rename agent ids and their replacements. Back-compat rule
@@ -238,6 +232,7 @@ const BUILT_IN_AGENT_ID_SET = new Set(['guildmaster', 'scout', 'construct', 'art
 const LEGACY_AGENT_ID_ALIASES: Readonly<Record<string, BuiltInAgentId>> = {
   designer: 'artificer',
   observer: 'chronicler',
+  reviewer: 'arbiter',
 };
 
 /** Keys allowed inside one built-in `agents.<id>` object entry. */
@@ -978,7 +973,7 @@ function resolve(
   };
   const agentModelPins = (): GuildhallConfig['agentModels'] => {
     const pins: Record<string, string> = {};
-    for (const key of ['guildmaster', 'scout', 'construct', 'artificer', 'chronicler', 'reviewer', 'cartographer', 'arbiter']) {
+    for (const key of ['guildmaster', 'scout', 'construct', 'artificer', 'chronicler', 'cartographer', 'arbiter']) {
       const entry = effectiveAgentEntry(key);
       if (isRecord(entry) && typeof entry['model'] === 'string' && entry['model'] !== '') pins[key] = entry['model'];
     }
@@ -986,7 +981,7 @@ function resolve(
   };
   const agentPromptOverrides = (): GuildhallConfig['agentPrompts'] => {
     const overrides: Partial<Record<string, BuiltInAgentPromptOverride>> = {};
-    for (const key of ['guildmaster', 'scout', 'construct', 'artificer', 'chronicler', 'reviewer', 'cartographer', 'arbiter']) {
+    for (const key of ['guildmaster', 'scout', 'construct', 'artificer', 'chronicler', 'cartographer', 'arbiter']) {
       const entry = effectiveAgentEntry(key);
       if (!isRecord(entry)) continue;
       const override: { prompt?: string; promptAppend?: string } = {};
@@ -1081,8 +1076,7 @@ function resolve(
       construct: agentEnabled('construct', true),
       artificer: agentEnabled('artificer', true),
       chronicler: agentEnabled('chronicler', true),
-      reviewer: agentEnabled('reviewer', true),
-      arbiter: agentEnabled('arbiter', false),
+      arbiter: agentEnabled('arbiter', true),
       cartographer: agentEnabled('cartographer', false),
     },
     agentModels: agentModelPins(),

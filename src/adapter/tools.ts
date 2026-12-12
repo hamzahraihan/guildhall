@@ -356,10 +356,10 @@ export function effectiveAgentSystem(
 
 /**
  * Host agent matched to a background-task role: a registered custom agent id
- * runs as itself; scout and reviewer run as themselves; construct and
- * integrate run as construct (mirrors the Guildmaster's node dispatch rule in
- * agents.ts). Any other (unknown) id falls back through the same mapping, so
- * it lands on construct.
+ * runs as itself; scout and arbiter run as themselves; the legacy `reviewer`
+ * role alias dispatches the arbiter; construct and integrate run as construct
+ * (mirrors the Guildmaster's node dispatch rule in agents.ts). Any other
+ * (unknown) id falls back through the same mapping, so it lands on construct.
  */
 export function agentForRole(role: string, customAgentIds?: Iterable<string>): string {
   if (customAgentIds) {
@@ -371,7 +371,7 @@ export function agentForRole(role: string, customAgentIds?: Iterable<string>): s
     case 'scout':
       return 'scout';
     case 'reviewer':
-      return 'reviewer';
+      return 'arbiter';
     case 'arbiter':
       return 'arbiter';
     default:
@@ -384,7 +384,7 @@ export type BackgroundTaskStateName = 'running' | 'done' | 'failed' | 'cancelled
 /** In-memory record for one ad-hoc background task (outside any run graph). */
 export interface BackgroundTaskRecord {
   taskId: string;
-  /** Plan role, `reviewer`, or a registered custom agent id (see agentForRole). Graph plan roles stay scout/construct/integrate. */
+  /** Plan role, `reviewer` (legacy alias for the arbiter), or a registered custom agent id (see agentForRole). Graph plan roles stay scout/construct/integrate. */
   role: string;
   agent: string;
   tier: Tier;
@@ -467,7 +467,7 @@ const TASK_INPUT = {
     action: { type: 'string', enum: ['dispatch', 'status', 'cancel', 'reply'] },
     taskId: { type: 'string', description: 'Task id; generated on dispatch when omitted. Required for status/cancel/reply.' },
     id: { type: 'string', description: 'Alias for taskId.' },
-    role: { type: 'string', description: 'Worker role for dispatch: scout, construct, integrate, reviewer, or a registered custom agent id; matched to its agent (integrate uses construct, unknown ids fall back to construct). Default construct.' },
+    role: { type: 'string', description: 'Worker role for dispatch: scout, construct, integrate, reviewer, arbiter, or a registered custom agent id; matched to its agent (integrate uses construct, reviewer dispatches the arbiter, unknown ids fall back to construct). Default construct.' },
     tier: { type: 'string', enum: ['fast', 'standard', 'deep'], description: 'Tier chain for dispatch. Default standard.' },
     prompt: { type: 'string', description: 'Task prompt for dispatch.' },
     goal: { type: 'string', description: 'Alias for prompt on dispatch.' },
@@ -575,15 +575,15 @@ export function isQuestSession(deps: GuildToolDeps, sessionID: string | undefine
 }
 
 /**
- * The reviewer agent for this run (issue #10): the opt-in Arbiter when
- * configured, otherwise the built-in read-only reviewer. Surfaced on
+ * The reviewer agent for this run (issue #10): the Arbiter, the sole
+ * default-on independent reviewer. Returns undefined only when the arbiter
+ * is explicitly disabled (`agents.arbiter === false`). Surfaced on
  * `review:` lines so the Guildmaster dispatches the right agent.
  */
 export function reviewAgentName(deps: GuildToolDeps): string | undefined {
   const agents = deps.guildhallConfig?.agents;
-  if (agents?.arbiter === true) return 'arbiter';
-  if (agents?.reviewer !== false) return 'reviewer';
-  return undefined;
+  if (agents?.arbiter === false) return undefined;
+  return 'arbiter';
 }
 
 /** Nodes parked in `verifying` are awaiting an independent review verdict. */
@@ -932,7 +932,7 @@ async function reviewBriefFor(
     : 'Done command: none (this node had no done command)';
   const planLine = planName ? `\nPass plan: "${planName}" to guild_graph as well.` : '';
   const text = [
-    `# Review ${spec.id} (reviewer, deep tier)`,
+    `# Review ${spec.id} (arbiter, deep tier)`,
     '',
     `Independent review of node ${spec.id} (${spec.role}, ${spec.tier} tier, risk: ${spec.risk}). The worker's report passed the deterministic gates; your verdict decides whether the node is done.`,
     `Workspace: ${root}`,
@@ -1611,15 +1611,15 @@ function recordVerdict(
   if (verdict.kind === 'done') {
     if (verdict.needsReview) {
       if (!info.reviewAgent) {
-        // Both reviewer agents are toggled off (agent toggles): settle done
-        // honestly instead of parking forever, and say so in the ledger.
+        // The arbiter is toggled off: settle done honestly instead of
+        // parking forever, and say so in the ledger.
         store.append('note_added', {
           nodeId,
-          text: 'review unavailable (reviewer and arbiter are disabled): settling done without independent review',
+          text: 'review unavailable (arbiter is disabled): settling done without independent review',
         });
         verify(run.nodes, nodeId, { ok: true });
         store.append('node_done', { id: nodeId });
-        return `node ${nodeId}: done (review unavailable: reviewer and arbiter disabled)`;
+        return `node ${nodeId}: done (review unavailable: arbiter disabled)`;
       }
       const reasons: string[] = [];
       if (spec.risk === 'high') reasons.push('high risk');
@@ -1677,7 +1677,7 @@ async function recordReview(
   if (record.state.state !== 'verifying') {
     throw new Error(`node ${nodeId} is not awaiting review (state ${record.state.state})`);
   }
-  const who = agent ?? reviewAgentName(deps) ?? 'reviewer';
+  const who = agent ?? reviewAgentName(deps) ?? 'arbiter';
   const reasonText = summary ? `: ${summary}` : '';
   if (verdict === 'approve') {
     // Approved work lands on the node branch before node_done flips

@@ -75,7 +75,7 @@ export interface SidebarData {
   /**
    * Enabled state per toggleable agent, from the same resolved config the
    * rows above were formatted from (guildmaster/scout/construct/artificer/
-   * chronicler/reviewer default on, arbiter/cartographer off;
+   * chronicler/arbiter default on, cartographer off;
    * those defaults again when the config failed to load).
    */
   readonly agents: Readonly<Record<string, boolean>>;
@@ -104,8 +104,7 @@ function sidebarAgentEnabled(config: GuildhallConfig | undefined): Record<string
     construct: config?.agents.construct ?? true,
     artificer: config?.agents.artificer ?? true,
     chronicler: config?.agents.chronicler ?? true,
-    reviewer: config?.agents.reviewer ?? true,
-    arbiter: config?.agents.arbiter ?? false,
+    arbiter: config?.agents.arbiter ?? true,
   };
   // Customs carry their definition's resolved `enabled` (default true) in
   // the same map, so a disabled custom renders muted/off like a built-in.
@@ -1124,7 +1123,7 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
   // is read from the current signal at fire time, never captured.
   const StateRow = (props: { readonly agentId: string }) => {
     const enabled = (): boolean =>
-      data().agents[props.agentId] ?? (props.agentId !== 'arbiter' && props.agentId !== 'cartographer');
+      data().agents[props.agentId] ?? props.agentId !== 'cartographer';
     const hoverKey = `state:${props.agentId}`;
     const isHovered = (): boolean => hovered() === hoverKey;
     const toggle = (): void => {
@@ -1187,7 +1186,7 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
     // re-enabled from their State row) but render muted: plain dot, faded
     // name. Enabled state comes from the polled config payload.
     const enabled = (): boolean =>
-      data().agents[props.agentId] ?? (props.agentId !== 'arbiter' && props.agentId !== 'cartographer');
+      data().agents[props.agentId] ?? props.agentId !== 'cartographer';
     const dotGlyph = (): string =>
       !enabled() ? '• ' : running() ? '● ' : hasHistory() ? '✦ ' : '• ';
     const dotColor = (): SidebarColor | undefined => {

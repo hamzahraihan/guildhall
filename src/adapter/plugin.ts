@@ -554,14 +554,11 @@ export default Plugin.define({
     // The agent editor's update() creates the agent when the id is absent
     // (docs/build/plugins/server), so the default agents register with the
     // plugin instead of needing an opencode.json agents map. The Arbiter is
-    // opt-in (agents.arbiter): when enabled it replaces the built-in reviewer
-    // as the agent named on review lines (issue #10).
+    // the sole, default-on reviewer named on review lines (issue #10).
     // Declarative registration: the callback reads the CURRENT toggle
     // holder, so agent.reload() after a config flip re-applies it —
     // enabled agents register visible, disabled ones hide (never removed,
-    // so re-enabling is a flag flip). The Arbiter stays opt-in
-    // (agents.arbiter defaults off): when enabled it replaces the built-in
-    // reviewer as the agent named on review lines (issue #10).
+    // so re-enabling is a flag flip).
     // Parse "provider/model[#variant]" into the Agent.Info.model struct the
     // host draft expects ({id, providerID, variant?} with branded ids).
     const parseModelRef = (value: string | undefined) => {

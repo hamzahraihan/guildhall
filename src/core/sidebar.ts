@@ -260,7 +260,6 @@ export const GUILDHALL_AGENT_IDS: readonly string[] = [
   'construct',
   'artificer',
   'chronicler',
-  'reviewer',
   'arbiter',
 ];
 

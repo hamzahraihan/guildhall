@@ -169,7 +169,6 @@
         "construct": { "$ref": "#/$defs/agentToggle" },
         "artificer": { "$ref": "#/$defs/agentToggle" },
         "chronicler": { "$ref": "#/$defs/agentToggle" },
-        "reviewer": { "$ref": "#/$defs/agentToggle" },
         "cartographer": { "$ref": "#/$defs/agentToggle" },
         "arbiter": { "$ref": "#/$defs/agentToggle" },
         "designer": {
@@ -179,6 +178,11 @@
         },
         "observer": {
           "description": "Deprecated pre-rename id for \"chronicler\": a boolean or {enabled, model, prompt, promptAppend} entry maps onto chronicler, while a custom-agent definition (with \"system\") registers as a legacy custom agent under the old id.",
+          "deprecated": true,
+          "anyOf": [{ "$ref": "#/$defs/agentToggle" }, { "$ref": "#/$defs/customAgent" }]
+        },
+        "reviewer": {
+          "description": "Deprecated pre-rename id for \"arbiter\": a boolean or {enabled, model, prompt, promptAppend} entry maps onto arbiter, while a custom-agent definition (with \"system\") registers as a legacy custom agent under the old id.",
           "deprecated": true,
           "anyOf": [{ "$ref": "#/$defs/agentToggle" }, { "$ref": "#/$defs/customAgent" }]
         }
@@ -195,7 +199,6 @@
         "guildmaster": { "type": "array", "items": { "type": "string", "minLength": 1 } },
         "scout": { "type": "array", "items": { "type": "string", "minLength": 1 } },
         "construct": { "type": "array", "items": { "type": "string", "minLength": 1 } },
-        "reviewer": { "type": "array", "items": { "type": "string", "minLength": 1 } },
         "arbiter": { "type": "array", "items": { "type": "string", "minLength": 1 } },
         "cartographer": { "type": "array", "items": { "type": "string", "minLength": 1 } }
       }
