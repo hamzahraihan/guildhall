@@ -44,8 +44,8 @@ export type BuiltInAgentId =
   | 'guildmaster'
   | 'scout'
   | 'construct'
-  | 'designer'
-  | 'observer'
+  | 'artificer'
+  | 'chronicler'
   | 'reviewer'
   | 'cartographer'
   | 'arbiter';
@@ -91,13 +91,13 @@ export interface GuildhallConfig {
   readonly notifications: boolean;
   readonly caps: Caps;
   readonly doneAllowlist: readonly string[];
-  /** Agent toggles. guildmaster/scout/construct/designer/observer/reviewer default on; arbiter and cartographer default off (spec section 9). */
+  /** Agent toggles. guildmaster/scout/construct/artificer/chronicler/reviewer default on; arbiter and cartographer default off (spec section 9). */
   readonly agents: {
     readonly guildmaster: boolean;
     readonly scout: boolean;
     readonly construct: boolean;
-    readonly designer: boolean;
-    readonly observer: boolean;
+    readonly artificer: boolean;
+    readonly chronicler: boolean;
     readonly reviewer: boolean;
     readonly arbiter: boolean;
     readonly cartographer: boolean;
@@ -224,7 +224,21 @@ const PRESET_ENTRY_KEYS = new Set([
 ]);
 
 /** Built-in agent ids; any other `agents.<id>` defines a custom agent. */
-const BUILT_IN_AGENT_ID_SET = new Set(['guildmaster', 'scout', 'construct', 'designer', 'observer', 'reviewer', 'cartographer', 'arbiter']);
+const BUILT_IN_AGENT_ID_SET = new Set(['guildmaster', 'scout', 'construct', 'artificer', 'chronicler', 'reviewer', 'cartographer', 'arbiter']);
+
+/**
+ * Deprecated pre-rename agent ids and their replacements. Back-compat rule
+ * for `agents.<old-id>` entries: a boolean or `{enabled, model, prompt,
+ * promptAppend}` object maps onto the new id (the new key wins when both are
+ * present in the effective config) and validation emits a deprecation
+ * warning naming the old key; an object containing `system` is instead a
+ * custom-agent definition and registers as a legacy custom agent under the
+ * old id (also with a deprecation warning).
+ */
+const LEGACY_AGENT_ID_ALIASES: Readonly<Record<string, BuiltInAgentId>> = {
+  designer: 'artificer',
+  observer: 'chronicler',
+};
 
 /** Keys allowed inside one built-in `agents.<id>` object entry. */
 const BUILTIN_AGENT_ENTRY_KEYS = new Set(['enabled', 'model', 'prompt', 'promptAppend']);
@@ -570,7 +584,19 @@ function validateConfigBody(
     for (const key of Object.keys(agents)) {
       const entry = agents[key];
       const basePath = `${p('agents')}.${key}`;
-      if (BUILT_IN_AGENT_ID_SET.has(key)) {
+      // Deprecated pre-rename ids (see LEGACY_AGENT_ID_ALIASES): warn naming
+      // the old key. A `system`-bearing object falls through to the custom
+      // definition validation below and registers under the old id; any
+      // other shape is validated as the replacement built-in's entry and
+      // mapped onto the new id at resolution.
+      const legacyReplacement = LEGACY_AGENT_ID_ALIASES[key];
+      const isLegacyCustomShape = isRecord(entry) && entry['system'] !== undefined;
+      if (legacyReplacement !== undefined) {
+        warnings.push(
+          `deprecated config key "${basePath}" in ${source}: use "${p('agents')}.${legacyReplacement}" instead`,
+        );
+      }
+      if (BUILT_IN_AGENT_ID_SET.has(key) || (legacyReplacement !== undefined && !isLegacyCustomShape)) {
         // Built-in ids: boolean shorthand or {enabled, model, prompt, promptAppend}.
         // The custom-definition keys system/description/mode are collisions here:
         // built-ins steer prompts through prompt/promptAppend instead.
@@ -922,25 +948,46 @@ function resolve(
   if (typeof capsRaw['maxTokens'] === 'number') caps.maxTokens = capsRaw['maxTokens'];
 
   const agentsRaw = isRecord(merged['agents']) ? merged['agents'] : {};
+  // Effective built-in entry for an id, folding in a deprecated pre-rename
+  // entry (LEGACY_AGENT_ID_ALIASES): the new key wins when both are present
+  // (per-field for two object entries, wholesale otherwise), while a legacy
+  // `system`-bearing object is a custom definition and never folds in.
+  const legacyIdFor = (Object.entries(LEGACY_AGENT_ID_ALIASES) as Array<[string, BuiltInAgentId]>).reduce<
+    Partial<Record<BuiltInAgentId, string>>
+  >((acc, [oldId, newId]) => {
+    acc[newId] = oldId;
+    return acc;
+  }, {});
+  const effectiveAgentEntry = (key: string): unknown => {
+    const entry = agentsRaw[key];
+    const legacyKey = legacyIdFor[key as BuiltInAgentId];
+    if (legacyKey === undefined) return entry;
+    const legacyEntry = agentsRaw[legacyKey];
+    if (!isRecord(legacyEntry) && typeof legacyEntry !== 'boolean') return entry;
+    if (isRecord(legacyEntry) && legacyEntry['system'] !== undefined) return entry;
+    if (entry === undefined) return legacyEntry;
+    if (isRecord(entry) && isRecord(legacyEntry)) return { ...legacyEntry, ...entry };
+    return entry;
+  };
   // Agent entries accept boolean shorthand or {enabled?, model?} objects.
   const agentEnabled = (key: string, defaultOn: boolean): boolean => {
-    const entry = agentsRaw[key];
+    const entry = effectiveAgentEntry(key);
     if (typeof entry === 'boolean') return entry;
     if (isRecord(entry) && typeof entry['enabled'] === 'boolean') return entry['enabled'];
     return defaultOn;
   };
   const agentModelPins = (): GuildhallConfig['agentModels'] => {
     const pins: Record<string, string> = {};
-    for (const key of ['guildmaster', 'scout', 'construct', 'designer', 'observer', 'reviewer', 'cartographer', 'arbiter']) {
-      const entry = agentsRaw[key];
+    for (const key of ['guildmaster', 'scout', 'construct', 'artificer', 'chronicler', 'reviewer', 'cartographer', 'arbiter']) {
+      const entry = effectiveAgentEntry(key);
       if (isRecord(entry) && typeof entry['model'] === 'string' && entry['model'] !== '') pins[key] = entry['model'];
     }
     return pins;
   };
   const agentPromptOverrides = (): GuildhallConfig['agentPrompts'] => {
     const overrides: Partial<Record<string, BuiltInAgentPromptOverride>> = {};
-    for (const key of ['guildmaster', 'scout', 'construct', 'designer', 'observer', 'reviewer', 'cartographer', 'arbiter']) {
-      const entry = agentsRaw[key];
+    for (const key of ['guildmaster', 'scout', 'construct', 'artificer', 'chronicler', 'reviewer', 'cartographer', 'arbiter']) {
+      const entry = effectiveAgentEntry(key);
       if (!isRecord(entry)) continue;
       const override: { prompt?: string; promptAppend?: string } = {};
       if (typeof entry['prompt'] === 'string' && entry['prompt'] !== '') override.prompt = entry['prompt'];
@@ -955,6 +1002,9 @@ function resolve(
     const definitions: Record<string, CustomAgentDefinition> = {};
     for (const [key, entry] of Object.entries(agentsRaw)) {
       if (BUILT_IN_AGENT_ID_SET.has(key) || !isRecord(entry)) continue;
+      // A legacy pre-rename entry without `system` mapped onto its replacement
+      // built-in above; only `system`-bearing ones are legacy customs.
+      if (LEGACY_AGENT_ID_ALIASES[key] !== undefined && entry['system'] === undefined) continue;
       const definition: {
         description: string;
         system: string;
@@ -1029,8 +1079,8 @@ function resolve(
       guildmaster: agentEnabled('guildmaster', true),
       scout: agentEnabled('scout', true),
       construct: agentEnabled('construct', true),
-      designer: agentEnabled('designer', true),
-      observer: agentEnabled('observer', true),
+      artificer: agentEnabled('artificer', true),
+      chronicler: agentEnabled('chronicler', true),
       reviewer: agentEnabled('reviewer', true),
       arbiter: agentEnabled('arbiter', false),
       cartographer: agentEnabled('cartographer', false),

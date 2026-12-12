@@ -167,20 +167,30 @@
         "guildmaster": { "$ref": "#/$defs/agentToggle" },
         "scout": { "$ref": "#/$defs/agentToggle" },
         "construct": { "$ref": "#/$defs/agentToggle" },
-        "designer": { "$ref": "#/$defs/agentToggle" },
-        "observer": { "$ref": "#/$defs/agentToggle" },
+        "artificer": { "$ref": "#/$defs/agentToggle" },
+        "chronicler": { "$ref": "#/$defs/agentToggle" },
         "reviewer": { "$ref": "#/$defs/agentToggle" },
         "cartographer": { "$ref": "#/$defs/agentToggle" },
-        "arbiter": { "$ref": "#/$defs/agentToggle" }
+        "arbiter": { "$ref": "#/$defs/agentToggle" },
+        "designer": {
+          "description": "Deprecated pre-rename id for \"artificer\": a boolean or {enabled, model, prompt, promptAppend} entry maps onto artificer, while a custom-agent definition (with \"system\") registers as a legacy custom agent under the old id.",
+          "deprecated": true,
+          "anyOf": [{ "$ref": "#/$defs/agentToggle" }, { "$ref": "#/$defs/customAgent" }]
+        },
+        "observer": {
+          "description": "Deprecated pre-rename id for \"chronicler\": a boolean or {enabled, model, prompt, promptAppend} entry maps onto chronicler, while a custom-agent definition (with \"system\") registers as a legacy custom agent under the old id.",
+          "deprecated": true,
+          "anyOf": [{ "$ref": "#/$defs/agentToggle" }, { "$ref": "#/$defs/customAgent" }]
+        }
       },
       "patternProperties": {
-        "^(?!guildmaster$|scout$|construct$|designer$|observer$|reviewer$|cartographer$|arbiter$)[A-Za-z][A-Za-z0-9_-]*$": { "$ref": "#/$defs/customAgent" }
+        "^(?!guildmaster$|scout$|construct$|artificer$|chronicler$|designer$|observer$|reviewer$|cartographer$|arbiter$)[A-Za-z][A-Za-z0-9_-]*$": { "$ref": "#/$defs/customAgent" }
       }
     },
     "skills": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Per-agent skill grants (skill names each agent may load); an empty array grants none. Agents not listed here (designer, observer) take no grants.",
+      "description": "Per-agent skill grants (skill names each agent may load); an empty array grants none. Agents not listed here (artificer, chronicler) take no grants.",
       "properties": {
         "guildmaster": { "type": "array", "items": { "type": "string", "minLength": 1 } },
         "scout": { "type": "array", "items": { "type": "string", "minLength": 1 } },
