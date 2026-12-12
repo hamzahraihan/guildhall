@@ -4,7 +4,7 @@
  * the adapter, and plugin wiring (cue + caps reach the tools).
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1109,6 +1109,77 @@ describe('adapter file discovery', () => {
     const badPath = join(root, '.opencode', 'guildhall.jsonc');
     writeFileSync(badPath, '{ "shell": }', 'utf8');
     expect(() => loadGuildhallConfig({ workspaceRoot: root, homeDir: home })).toThrow(badPath);
+  });
+});
+
+describe('adapter config cache', () => {
+  // Object identity proves no re-parse: resolveGuildhallConfig allocates a
+  // fresh config object on every call, so `second.config === first.config`
+  // can only hold when the cached result is reused without re-reading,
+  // JSONC-stripping or re-validating the unchanged file.
+  it('does not re-parse an unchanged file on a second call', () => {
+    const root = tempDir('guildhall-config-cache-');
+    const home = tempDir('guildhall-config-cache-home-');
+    mkdirSync(join(root, '.opencode'), { recursive: true });
+    const projectPath = join(root, '.opencode', 'guildhall.jsonc');
+    writeFileSync(projectPath, '{ "cue": "cachedcue" }', 'utf8');
+    const when = new Date('2020-01-01T00:00:00Z');
+    utimesSync(projectPath, when, when);
+
+    const first = loadGuildhallConfig({ workspaceRoot: root, homeDir: home });
+    const second = loadGuildhallConfig({ workspaceRoot: root, homeDir: home });
+    expect(first.config.cue).toBe('cachedcue');
+    expect(second.config).toBe(first.config);
+    expect(second.warnings).toBe(first.warnings);
+    expect(second.sources).toEqual(first.sources);
+  });
+
+  it('picks up a changed file (content, size and mtime) and a disappearance', () => {
+    const root = tempDir('guildhall-config-cache-changed-');
+    const home = tempDir('guildhall-config-cache-changed-home-');
+    mkdirSync(join(root, '.opencode'), { recursive: true });
+    const projectPath = join(root, '.opencode', 'guildhall.jsonc');
+    writeFileSync(projectPath, '{ "cue": "aaaa" }', 'utf8');
+    const before = new Date('2020-01-01T00:00:00Z');
+    utimesSync(projectPath, before, before);
+    const first = loadGuildhallConfig({ workspaceRoot: root, homeDir: home });
+    expect(first.config.cue).toBe('aaaa');
+
+    // New content with a different size and an explicitly later mtime, so the
+    // cache key (path + mtimeMs + size) cannot collide with the first read.
+    writeFileSync(projectPath, '{ "cue": "bbbbbbbb" }', 'utf8');
+    const after = new Date('2020-01-01T00:01:00Z');
+    utimesSync(projectPath, after, after);
+    const second = loadGuildhallConfig({ workspaceRoot: root, homeDir: home });
+    expect(second.config.cue).toBe('bbbbbbbb');
+    expect(second.config).not.toBe(first.config);
+    // The new result is itself cached for the next unchanged poll.
+    expect(loadGuildhallConfig({ workspaceRoot: root, homeDir: home }).config).toBe(second.config);
+
+    rmSync(projectPath);
+    const gone = loadGuildhallConfig({ workspaceRoot: root, homeDir: home });
+    expect(gone.config.cue).toBe('quest');
+    expect(gone.sources).toEqual([]);
+  });
+
+  it('retries a failed parse on the next call instead of caching the failure', () => {
+    const root = tempDir('guildhall-config-cache-bad-');
+    const home = tempDir('guildhall-config-cache-bad-home-');
+    mkdirSync(join(root, '.opencode'), { recursive: true });
+    const projectPath = join(root, '.opencode', 'guildhall.jsonc');
+    const bad = '{ "cue":   }';
+    const fixed = '{"cue":"ok"}';
+    expect(fixed).toHaveLength(bad.length); // same size, so only the retry can explain success below
+    const when = new Date('2020-01-01T00:00:00Z');
+    writeFileSync(projectPath, bad, 'utf8');
+    utimesSync(projectPath, when, when);
+    expect(() => loadGuildhallConfig({ workspaceRoot: root, homeDir: home })).toThrow(projectPath);
+
+    // Same size and mtime as the failed read: the failure must not have been
+    // cached under that fingerprint, so this call re-reads and succeeds.
+    writeFileSync(projectPath, fixed, 'utf8');
+    utimesSync(projectPath, when, when);
+    expect(loadGuildhallConfig({ workspaceRoot: root, homeDir: home }).config.cue).toBe('ok');
   });
 });
 describe('plugin wiring', () => {
