@@ -353,6 +353,7 @@ Inside a git repo (config `integrations.workspace` is `auto` unless set to
 `guild/<runId>/<nodeId>` — parallel constructs never touch the shared tree.
 Scouts read the main tree. When a construct reports `done` (or a review
 approves), the plugin commits its worktree changes onto the node branch.
+Terminal node failures salvage-commit uncommitted worktree changes onto the node branch (marked '(salvage: ...)') so failed work survives worktree release for inspection/salvage.
 An `integrate` node's brief triggers a deterministic plugin-side merge of
 its dependencies' branches (topological order) into `guild/<runId>/result`;
 a conflict aborts atomically, fails the node, and records the conflicting
