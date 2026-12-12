@@ -5,10 +5,28 @@
  * (serialize more, reject ambiguous plans).
  */
 
+/**
+ * Bounded cache of compiled patterns. Patterns are few and repeat across
+ * paths in overlap/judge checks, so reuse avoids recompiling per match.
+ * Cap 256: comfortably covers a plan's pattern set while bounding memory;
+ * the oldest inserted pattern is evicted first (FIFO). Cached regexes carry
+ * no flags, so sharing one across `test` calls is stateless. A pattern that
+ * fails to compile throws before caching, exactly as uncached.
+ */
+const GLOB_CACHE_MAX = 256;
+const globCache = new Map<string, RegExp>();
+
 /** Compile a glob to a RegExp over forward-slash paths. Supports *, **, ?, [...] and {a,b}. */
 export function globToRegExp(glob: string): RegExp {
-  const source = globSegmentSource(glob);
-  return new RegExp(`^${source}$`);
+  const cached = globCache.get(glob);
+  if (cached !== undefined) return cached;
+  const compiled = new RegExp(`^${globSegmentSource(glob)}$`);
+  if (globCache.size >= GLOB_CACHE_MAX) {
+    const oldest = globCache.keys().next().value;
+    if (oldest !== undefined) globCache.delete(oldest);
+  }
+  globCache.set(glob, compiled);
+  return compiled;
 }
 
 function globSegmentSource(glob: string): string {

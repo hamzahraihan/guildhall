@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { globsOverlap, matchesGlob } from '../src/core/globs.ts';
+import { globToRegExp, globsOverlap, matchesGlob } from '../src/core/globs.ts';
 
 describe('matchesGlob', () => {
   it('matches ** across segments', () => {
@@ -19,6 +19,30 @@ describe('matchesGlob', () => {
 
   it('normalizes backslashes', () => {
     expect(matchesGlob('src/**', 'src\\nested\\file.ts')).toBe(true);
+  });
+
+  it('reuses cached compilation without changing results', () => {
+    const first = globToRegExp('src/*.ts');
+    const second = globToRegExp('src/*.ts');
+    expect(second.source).toBe(first.source);
+    // Repeat matches (cache hits) agree with the first, uncached result.
+    for (let i = 0; i < 5; i++) {
+      expect(matchesGlob('src/*.ts', 'src/a.ts')).toBe(true);
+      expect(matchesGlob('src/*.ts', 'src/a.js')).toBe(false);
+    }
+  });
+
+  it('stays correct after cache churn beyond the bound (256 entries)', () => {
+    // Distinct patterns far beyond the cap force eviction of the oldest.
+    for (let i = 0; i < 600; i++) {
+      expect(matchesGlob(`src/file${i}.ts`, `src/file${i}.ts`)).toBe(true);
+      expect(matchesGlob(`src/file${i}.ts`, `src/other${i}.ts`)).toBe(false);
+    }
+    // Early and late patterns alike still match exactly as uncached.
+    expect(matchesGlob('src/**/*.ts', 'src/a/b/c.ts')).toBe(true);
+    expect(matchesGlob('src/file0.ts', 'src/file0.ts')).toBe(true);
+    expect(matchesGlob('src/file599.ts', 'src/file599.ts')).toBe(true);
+    expect(matchesGlob('src/file599.ts', 'src/file0.ts')).toBe(false);
   });
 });
 

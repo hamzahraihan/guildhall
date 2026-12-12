@@ -111,6 +111,45 @@ function compactionPointer(
 }
 
 /**
+ * Dispatch-tracker eviction: drop the bindings of every node the ledger
+ * records terminal-`done`, so bound sessions do not accumulate for the life
+ * of the process (and feed /stop forever). Best-effort: eviction never
+ * throws into the tool/session path that triggered it.
+ *
+ * Consumer audit (every `tracker.resolve`/`boundSessions` user): all of
+ * them are safe once the node is done, and none needs a done binding kept.
+ * `modelForSession` is read only at report time for a still-`ready` node;
+ * `liveSession` gates the resume sweep of `running` nodes only; stall
+ * nudges read the ledger sessionID and consider only running/verifying/
+ * ready nodes; /stop unions `childSessions` with the ledger sessionIDs, so
+ * live sessions still interrupt and finished ones need no interrupt; and
+ * shell/truncation attribution plus the compaction pointer fall back to
+ * the ledger (`findSessionNode`) by sessionID, which outlives the tracker.
+ * Nodes in any non-`done` state (notably `verifying`, awaiting review) are
+ * retained untouched.
+ */
+function releaseDoneBindings(baseDeps: GuildToolDeps, tracker: TierDispatchTracker): void {
+  try {
+    const checked = new Set<string>();
+    for (const sessionID of tracker.boundSessions()) {
+      const binding = tracker.resolve(sessionID);
+      if (!binding || binding.taskId) continue;
+      const key = `${binding.planName ?? ''}:${binding.nodeId}`;
+      if (checked.has(key)) continue;
+      checked.add(key);
+      const deps = resolveRunDeps(baseDeps, binding.planName ? { plan: binding.planName } : {});
+      if (!existsSync(deps.runDir)) continue;
+      if (openStore(deps).fold().nodes[binding.nodeId]?.state.state === 'done') {
+        tracker.releaseNode(binding.nodeId, binding.planName);
+      }
+    }
+  } catch {
+    // Best-effort: the ledger stays the source of truth; a missed eviction
+    // only keeps the old (leaky) behaviour for that node.
+  }
+}
+
+/**
  * Best-effort final-reply text from a host session payload (a
  * `session.get` result or a completion event): any of the string fields a
  * host may carry the reply under. Unrecognised shapes yield undefined —
@@ -843,6 +882,19 @@ export default Plugin.define({
           // Launch hook 4 for the other tools a node worker uses: only
           // attributed, oversized results are truncated (and persisted).
           truncateToolResult(toolDeps, tracker, event.sessionID, event.id, event);
+          // Tracker eviction, after truncation so this call's own attribution
+          // stands: a completed report/review from a bound session is where
+          // terminal-done becomes known (direct verdict here, review
+          // approval via guild_graph). Unbound callers (the Guildmaster's
+          // own status/next polls) skip the scan; the succeeded backstop
+          // below covers reviewers/workers whose after-hook never fires.
+          if (
+            event.status === 'completed' &&
+            (event.tool === 'guild_report' || event.tool === 'guild_graph') &&
+            tracker.resolve(event.sessionID)
+          ) {
+            releaseDoneBindings(toolDeps, tracker);
+          }
           return;
         }
         if (event.status === 'completed') {
@@ -896,13 +948,20 @@ export default Plugin.define({
             if (!binding) continue;
             if (event.type === 'session.execution.succeeded') {
               // Only background tasks settle here; node completion stays the
-              // report/review path, exactly as before.
+              // report/review path, exactly as before. For node bindings this
+              // is only the latest-safe eviction backstop: the execution has
+              // ended, so no further tool calls can arrive from the session,
+              // and releaseDoneBindings still retains the binding unless the
+              // ledger already records the node terminal-done (e.g. a
+              // reviewer whose approval settled it).
               if (binding.taskId) {
                 const result = sessionReplyText(event.data);
                 await completeBackgroundTask(toolDeps, toolsState, {
                   sessionID,
                   ...(result !== undefined ? { result } : {}),
                 });
+              } else {
+                releaseDoneBindings(toolDeps, tracker);
               }
               continue;
             }

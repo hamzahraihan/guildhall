@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -178,6 +178,66 @@ describe('LedgerStore', () => {
     store.append('note_added', { text: 'after snapshot' });
     expect(LedgerStore.open({ dir, runId: 'run2' }).fold().usage.tokens).toBe(before.usage.tokens);
     expect(LedgerStore.open({ dir, runId: 'run2' }).readAll()).toHaveLength(7);
+  });
+
+  it('tail reads match full reads at every seq, across snapshots', () => {
+    const dir = join(tempDir(), 'run-tail');
+    const store = LedgerStore.open({ dir, runId: 'run-tail' });
+    store.append('run_started', {});
+    store.append('node_added', { spec: spec('a'), fingerprint: 'f-a' });
+    store.append('node_added', { spec: spec('b', { dependsOn: ['a'] }), fingerprint: 'f-b' });
+    store.snapshot(); // archive events-3.gz, snapshot seq 3
+    store.append('node_ready', { id: 'a' });
+    store.append('node_dispatched', { id: 'a', sessionID: 'ses_a', attempt: 1 });
+    store.snapshot(); // archive events-5.gz, snapshot seq 5
+    store.append('node_done', { id: 'a' });
+    store.append('usage', { id: 'a', tokens: 7 });
+
+    const reopened = LedgerStore.open({ dir, runId: 'run-tail' });
+    const all = reopened.readAll();
+    expect(all.map((e) => e.seq)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    // since inside/at/after each archive boundary, plus 0 and past-the-end.
+    for (const since of [0, 1, 3, 4, 5, 6, 7, 99]) {
+      expect(reopened.readAllSince(since)).toEqual(all.filter((e) => e.seq > since));
+      // Fold from the snapshot + tail equals folding the whole ledger.
+      expect(reopened.fold()).toEqual(fold(all));
+    }
+    expect(reopened.snapshotSeq()).toBe(5);
+    expect(reopened.tailSeq()).toBe(7);
+  });
+
+  it('fold and tail reads skip gunzipping snapshot-covered archives', () => {
+    const dir = join(tempDir(), 'run-covered');
+    const store = LedgerStore.open({ dir, runId: 'run-covered' });
+    store.append('run_started', {});
+    store.append('node_added', { spec: spec('a'), fingerprint: 'f-a' });
+    store.append('node_ready', { id: 'a' });
+    store.snapshot(); // snapshot seq 3 covers archive events-3.gz
+    const expected = LedgerStore.open({ dir, runId: 'run-covered' }).fold();
+
+    // Corrupt the covered archive: a full read must fail, but open/fold and
+    // tail reads (which never gunzip it) keep working with the same state.
+    writeFileSync(join(dir, 'archive', 'events-3.jsonl.gz'), 'not gzip at all');
+    const reopened = LedgerStore.open({ dir, runId: 'run-covered' });
+    expect(() => reopened.readAll()).toThrow();
+    expect(reopened.fold()).toEqual(expected);
+    expect(reopened.readAllSince(3)).toEqual([]);
+    reopened.append('usage', { id: 'a', tokens: 11 });
+    expect(reopened.readAllSince(3).map((e) => e.seq)).toEqual([4]);
+    expect(reopened.fold().usage.tokens).toBe(11);
+  });
+
+  it('tail fingerprint changes on external appends and snapshots', () => {
+    const dir = join(tempDir(), 'run-fp');
+    const writer = LedgerStore.open({ dir, runId: 'run-fp' });
+    writer.append('run_started', {});
+    const before = writer.tailFingerprint();
+    const other = LedgerStore.open({ dir, runId: 'run-fp' });
+    other.append('note_added', { text: 'from another writer' });
+    expect(other.tailFingerprint()).not.toBe(before);
+    const afterAppend = other.tailFingerprint();
+    other.snapshot();
+    expect(other.tailFingerprint()).not.toBe(afterAppend);
   });
 
   it('redacts payloads before writing', () => {

@@ -52,6 +52,7 @@ import {
   sameAgentSessions,
   sameSidebarData,
   setupSidebar,
+  sidebarPollFingerprint,
   type AgentSessionsData,
   type SidebarContextLike,
   type SidebarData,
@@ -971,6 +972,193 @@ describe('sameAgentSessions', () => {
     const reversed = withSessions([olderSession(), makeSession()]);
     expect(sameAgentSessions(fixture(), reversed)).toBe(false);
   });
+});
+
+describe('sidebarPollFingerprint', () => {
+  function workspaceWithRun(): { root: string; runDir: string; store: LedgerStore } {
+    const root = tempWorkspace();
+    const runDir = join(root, '.guild', 'runs', 'r1');
+    const store = LedgerStore.open({ dir: runDir, runId: 'r1' });
+    store.append('run_started', { planPath: '.guild/plans/r1.md' });
+    store.append('node_added', { spec: spec('a'), fingerprint: 'fp-a' });
+    return { root, runDir, store };
+  }
+
+  it('is undefined when there is no run ledger to fold', () => {
+    const root = tempWorkspace();
+    expect(
+      sidebarPollFingerprint({ workspaceRoot: root, homeDir: join(root, 'home') }),
+    ).toBeUndefined();
+  });
+
+  it('is stable while nothing changes and changes when the ledger grows', () => {
+    const { root, store } = workspaceWithRun();
+    const options = { workspaceRoot: root, homeDir: join(root, 'home') };
+    const before = sidebarPollFingerprint(options);
+    expect(before).toBeDefined();
+    expect(sidebarPollFingerprint(options)).toBe(before);
+    store.append('node_ready', { id: 'a' });
+    expect(sidebarPollFingerprint(options)).not.toBe(before);
+  });
+
+  it('changes when a run finishes or the config changes', () => {
+    const { root, runDir } = workspaceWithRun();
+    const options = { workspaceRoot: root, homeDir: join(root, 'home') };
+    const before = sidebarPollFingerprint(options);
+    writeFileSync(join(runDir, 'summary.json'), '{}');
+    const afterSummary = sidebarPollFingerprint(options);
+    expect(afterSummary).not.toBe(before);
+    mkdirSync(join(root, '.opencode'), { recursive: true });
+    writeFileSync(join(root, '.opencode', 'guildhall.jsonc'), JSON.stringify({ cue: 'gq' }));
+    expect(sidebarPollFingerprint(options)).not.toBe(afterSummary);
+  });
+});
+
+describe('adaptive sidebar poll', () => {
+  // Expanded + unchanged fingerprint: the captured 2s poll must skip the
+  // heavy collection (session list is the observable seam; the fold is
+  // gated by the same fingerprint). A ledger append reopens the gate.
+  it('skips session collection while the fingerprint is unchanged', () => {
+    const root = tempWorkspace();
+    const runDir = join(root, '.guild', 'runs', 'r1');
+    const store = LedgerStore.open({ dir: runDir, runId: 'r1' });
+    store.append('run_started', { planPath: '.guild/plans/r1.md' });
+    store.append('node_added', { spec: spec('a'), fingerprint: 'fp-a' });
+    store.append('node_ready', { id: 'a' });
+
+    let listCalls = 0;
+    const ctx = {
+      location: { directory: root },
+      data: {
+        session: {
+          list: () => {
+            listCalls += 1;
+            return [];
+          },
+        },
+      },
+      ui: { slot: () => () => undefined },
+    } as unknown as SidebarContextLike;
+
+    const realSetInterval = globalThis.setInterval;
+    let poll: (() => void) | undefined;
+    globalThis.setInterval = ((callback: () => void) => {
+      poll = callback;
+      return 0;
+    }) as unknown as typeof setInterval;
+    let cleanup: (() => void) | undefined;
+    try {
+      cleanup = setupSidebar(ctx);
+      const afterSetup = listCalls;
+      expect(afterSetup).toBeGreaterThan(0);
+      poll?.();
+      poll?.();
+      expect(listCalls).toBe(afterSetup);
+      store.append('node_dispatched', { id: 'a', sessionID: 'ses_1', attempt: 1 });
+      poll?.();
+      expect(listCalls).toBe(afterSetup + 1);
+      poll?.();
+      expect(listCalls).toBe(afterSetup + 1);
+    } finally {
+      globalThis.setInterval = realSetInterval;
+      cleanup?.();
+    }
+  });
+
+  // Collapsed: polls must not collect at all, even when the ledger moved.
+  // Expanding must refresh immediately (no waiting for the next poll), so
+  // the run row shows the counts appended while collapsed.
+  it('pauses while collapsed and refreshes immediately on expand', async () => {
+    const root = tempWorkspace();
+    const runDir = join(root, '.guild', 'runs', 'r1');
+    const store = LedgerStore.open({ dir: runDir, runId: 'r1' });
+    store.append('run_started', { planPath: '.guild/plans/r1.md' });
+    store.append('node_added', { spec: spec('a'), fingerprint: 'fp-a' });
+    store.append('node_ready', { id: 'a' });
+    store.append('node_dispatched', { id: 'a', sessionID: 'ses_a', attempt: 1 });
+
+    const sessions: unknown[] = [
+      { id: 'ses_root', agent: 'guildmaster', title: 'root' },
+      {
+        id: 'ses_a',
+        agent: 'construct',
+        parentID: 'ses_root',
+        title: 'build the thing',
+        time: { updated: Date.now() },
+      },
+    ];
+    const { ctx, claim } = makeSessionCtx({
+      sessions,
+      family: ['ses_root', 'ses_a'],
+    });
+    (ctx as unknown as { location: unknown }).location = { directory: root };
+    let listCalls = 0;
+    const sessionRecord = (ctx.data as unknown as { session: Record<string, unknown> }).session;
+    const originalList = sessionRecord['list'] as () => unknown;
+    sessionRecord['list'] = () => {
+      listCalls += 1;
+      return originalList();
+    };
+
+    const realSetInterval = globalThis.setInterval;
+    let poll: (() => void) | undefined;
+    globalThis.setInterval = ((callback: () => void) => {
+      poll = callback;
+      return 0;
+    }) as unknown as typeof setInterval;
+    let cleanup: (() => void) | undefined;
+    let setup: Awaited<ReturnType<typeof testRender>> | undefined;
+    try {
+      cleanup = setupSidebar(ctx);
+      globalThis.setInterval = realSetInterval;
+      const render = claim()?.render;
+      expect(render).toBeTypeOf('function');
+      try {
+        setup = await testRender(() => render!({ sessionID: 'ses_root' }) as JSX.Element, {
+          width: 56,
+          height: 40,
+        });
+      } catch (error) {
+        if (/ffi|native|zig|dlopen|shared library/i.test(String(error))) {
+          console.warn('adaptive poll test skipped: native renderer unavailable', error);
+          return;
+        }
+        throw error;
+      }
+      const settle = async (): Promise<void> => {
+        await setup!.flush();
+        await setup!.renderOnce();
+        await setup!.flush();
+      };
+      await settle();
+      expect(setup.captureCharFrame()).toContain('0/1 done');
+
+      // Collapse via the header row (frame line 1).
+      await setup.mockMouse.click(2, 1);
+      await settle();
+      expect(setup.captureCharFrame()).not.toContain('construct');
+      const collapsedBaseline = listCalls;
+
+      // Ledger moves while collapsed; polls stay paused.
+      store.append('node_added', { spec: spec('b'), fingerprint: 'fp-b' });
+      store.append('node_ready', { id: 'b' });
+      poll?.();
+      await settle();
+      expect(listCalls).toBe(collapsedBaseline);
+
+      // Expanding refreshes immediately, without another poll.
+      await setup.mockMouse.click(2, 1);
+      await settle();
+      expect(listCalls).toBeGreaterThan(collapsedBaseline);
+      const frame = setup.captureCharFrame();
+      expect(frame).toContain('construct');
+      expect(frame).toContain('0/2 done');
+    } finally {
+      globalThis.setInterval = realSetInterval;
+      if (setup !== undefined) await setup.dispose().catch(() => undefined);
+      cleanup?.();
+    }
+  }, 30_000);
 });
 
 describe('setupSidebar', () => {

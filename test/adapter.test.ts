@@ -15,6 +15,7 @@ import {
   createGuildTools,
   createToolsState,
   failBackgroundTask,
+  gitChangedPaths,
   stopRun,
   type GuildToast,
   type GuildToolDeps,
@@ -1339,6 +1340,39 @@ describe('guild_task background tasks', () => {
     expect(failed.output).toContain('tier chain exhausted');
   });
 
+  it('evicts settled tasks once surfaced (and sweeps at dispatch), keeping live ones', async () => {
+    const h = harness();
+    await h.task.execute({ action: 'dispatch', taskId: 'ev1', prompt: 'One.' }, {});
+    expect(h.state.tasks.has('ev1')).toBe(true);
+    expect(
+      await completeBackgroundTask(h.deps, h.state, { sessionID: 'ses_task_1', result: 'result one' }),
+    ).toBe(true);
+    // Settling alone must not destroy the unread result (status is its only path).
+    expect(h.state.tasks.has('ev1')).toBe(true);
+    const done = await h.task.execute({ action: 'status', taskId: 'ev1' }, {});
+    expect(done.output).toContain('task ev1: done');
+    expect(done.output).toContain('result one');
+    // Surfaced -> evicted (prompt + result freed); a second read is a miss.
+    expect(h.state.tasks.has('ev1')).toBe(false);
+    await expect(h.task.execute({ action: 'status', taskId: 'ev1' }, {})).rejects.toThrow(/task ev1 not found/);
+
+    // Live tasks are never evicted by a running status read.
+    await h.task.execute({ action: 'dispatch', taskId: 'ev2', prompt: 'Two.' }, {});
+    const running = await h.task.execute({ action: 'status', taskId: 'ev2' }, {});
+    expect(running.output).toContain('task ev2: running');
+    expect(h.state.tasks.has('ev2')).toBe(true);
+    // Settled-but-unread leftovers are swept by the next dispatch.
+    await completeBackgroundTask(h.deps, h.state, { sessionID: 'ses_task_2', result: 'result two' });
+    await h.task.execute({ action: 'dispatch', taskId: 'ev3', prompt: 'Three.' }, {});
+    expect(h.state.tasks.has('ev2')).toBe(false);
+    expect(h.state.tasks.has('ev3')).toBe(true);
+    // A cancelled settle surfaces via status, then evicts the same way.
+    await h.task.execute({ action: 'cancel', taskId: 'ev3' }, {});
+    const cancelled = await h.task.execute({ action: 'status', taskId: 'ev3' }, {});
+    expect(cancelled.output).toContain('task ev3: cancelled');
+    expect(h.state.tasks.has('ev3')).toBe(false);
+  });
+
   it('rejects unknown tasks, duplicate ids and missing prompts', async () => {
     const h = harness();
     await expect(h.task.execute({ action: 'status', taskId: 'nope' }, {})).rejects.toThrow(/task nope not found/);
@@ -1456,6 +1490,88 @@ describe('guild_task background tasks', () => {
       pushEvent(null);
     }
   }, 30_000);
+});
+
+describe('ledger cache (ledger-cache)', () => {
+  it('never serves stale state: external appends and snapshots show up', async () => {
+    const { deps } = fixture();
+    const state = createToolsState(deps);
+    const graph = createGuildTools(deps, state).find((entry) => entry.name === 'guild_graph')!;
+    const seeded = await graph.execute({ action: 'next' }, {});
+    expect(seeded.output).toContain('ready: a');
+    expect(state.runCache?.get(deps.runDir)).toBeDefined();
+
+    const before = await graph.execute({ action: 'status' }, {});
+    expect(before.output).toContain('tokens: 0');
+
+    // Another writer appends through its own store instance.
+    const other = LedgerStore.open({ dir: deps.runDir, runId: deps.runId, now: () => 0 });
+    other.append('usage', { id: 'a', tokens: 42 });
+    const afterAppend = await graph.execute({ action: 'status' }, {});
+    expect(afterAppend.output).toContain('tokens: 42');
+
+    // Another writer snapshots (archives the tail, truncates the live log):
+    // the cached state must survive the snapshot-only refresh unchanged.
+    other.snapshot();
+    const afterSnapshot = await graph.execute({ action: 'status' }, {});
+    expect(afterSnapshot.output).toContain('tokens: 42');
+
+    // Appends after that external snapshot still land (seq continues there).
+    LedgerStore.open({ dir: deps.runDir, runId: deps.runId, now: () => 0 }).append('node_failed', {
+      id: 'a',
+      reason: 'failed',
+    });
+    const afterSecondAppend = await graph.execute({ action: 'status' }, {});
+    expect(afterSecondAppend.output).toContain('tokens: 42');
+    expect(afterSecondAppend.output).toMatch(/\ba\s+failed/);
+  });
+
+  it('never serves stale state when an append lands mid-seed, between fingerprint capture and the read', async () => {
+    const { deps } = fixture();
+    // Pre-seed the ledger on disk with a throwaway toolset, so a FRESH
+    // state's first read is a cache seed over a non-empty ledger.
+    const seeder = createGuildTools(deps).find((entry) => entry.name === 'guild_graph')!;
+    await seeder.execute({ action: 'next' }, {});
+
+    const state = createToolsState(deps);
+    const graph = createGuildTools(deps, state).find((entry) => entry.name === 'guild_graph')!;
+    const originalReadAll = LedgerStore.prototype.readAll;
+    let appended = false;
+    LedgerStore.prototype.readAll = function (this: LedgerStore) {
+      const events = originalReadAll.call(this);
+      if (!appended) {
+        appended = true;
+        // Another writer appends AFTER this read captured its events but
+        // BEFORE seedRunCache can key the cache: with a post-read
+        // fingerprint the cache would be keyed by this append's tail while
+        // holding pre-append state, and serve it stale forever.
+        LedgerStore.open({ dir: deps.runDir, runId: deps.runId, now: () => 0 }).append('usage', {
+          id: 'a',
+          tokens: 99,
+        });
+      }
+      return events;
+    };
+    try {
+      const during = await graph.execute({ action: 'status' }, {});
+      expect(appended).toBe(true);
+      expect(during.output).toContain('tokens: 99');
+    } finally {
+      LedgerStore.prototype.readAll = originalReadAll;
+    }
+    const after = await graph.execute({ action: 'status' }, {});
+    expect(after.output).toContain('tokens: 99');
+  });
+
+  it('gitChangedPaths resolves changed paths asynchronously and rejects outside a repo', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'guildhall-gitpaths-'));
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    writeFileSync(join(root, 'new.txt'), 'hello\n');
+    await expect(gitChangedPaths(root)).resolves.toEqual(['new.txt']);
+
+    const bare = mkdtempSync(join(tmpdir(), 'guildhall-nogit-'));
+    await expect(gitChangedPaths(bare)).rejects.toThrow(/git status failed/);
+  });
 });
 
 describe('quest cue', () => {

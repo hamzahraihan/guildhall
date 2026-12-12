@@ -16,9 +16,12 @@
  * instead of ellipsizing mid-phrase. Only the run row's tail (after the
  * state word) still truncates.
  *
- * Data is gathered from disk on a 2 s poll; the host re-renders the slot
- * reactively off the signal. A malformed config degrades to an error row
- * instead of throwing into the TUI.
+ * Data is gathered from disk on a 2 s poll, but the heavy collection
+ * (config load, ledger fold, full session list/statuses) is gated by a
+ * cheap fingerprint of the config files and run dirs and paused while the
+ * panel is collapsed - see `sidebarPollFingerprint`. The host re-renders
+ * the slot reactively off the signal. A malformed config degrades to an
+ * error row instead of throwing into the TUI.
  *
  * Theme: `Plugin.Context.theme` is a host-provided ResolvedTheme. Colors
  * are derived exactly as slim derives them (`hue.interactive[200]` accent,
@@ -31,6 +34,7 @@
 import type { ColorInput } from '@opentui/core';
 import { Plugin } from '@opencode/plugin/tui';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { For, createSignal } from 'solid-js';
@@ -176,6 +180,96 @@ function newestRunDir(runsDir: string): string | undefined {
   return candidates[0]?.dir;
 }
 
+/** Runs directory for a resolved config (the fallback when it failed to load). */
+function sidebarRunsDir(workspaceRoot: string, config: GuildhallConfig | undefined): string {
+  return config !== undefined
+    ? isAbsolute(config.paths.runsDir)
+      ? config.paths.runsDir
+      : join(workspaceRoot, config.paths.runsDir)
+    : join(workspaceRoot, '.guild', 'runs');
+}
+
+/** `[mtimeMs, size]` for a file, or null when it cannot be statted. */
+function fileStatFingerprint(path: string): readonly [number, number] | null {
+  try {
+    const stat = statSync(path);
+    return [stat.mtimeMs, stat.size];
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Cheap fingerprint of everything the heavy sidebar collection reads:
+ * the two candidate config files (mtime+size) and, per run dir that has a
+ * ledger (`events.jsonl` or `snapshot.json`), its name and directory mtime
+ * (the newest-run selection), the mtime+size of `events.jsonl`,
+ * `snapshot.json` and `summary.json` (the finished flag), and the archive
+ * segment names/stats the fold replays. Statting/listings only - no file
+ * is read, parsed or folded, and no new ledger-store API is needed.
+ *
+ * Returns undefined when there is no run ledger to fold (no runs dir, or
+ * no dir holding a ledger file): folding then costs nothing and the host
+ * session list is the only freshness signal, so the poll must not gate on
+ * it. Never throws; any failure degrades to undefined (collect heavily).
+ */
+export function sidebarPollFingerprint(options: CollectSidebarOptions): string | undefined {
+  try {
+    let config: GuildhallConfig | undefined;
+    try {
+      config = loadGuildhallConfig({
+        workspaceRoot: options.workspaceRoot,
+        ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+      }).config;
+    } catch {
+      config = undefined;
+    }
+    const runsDir = sidebarRunsDir(options.workspaceRoot, config);
+    if (!existsSync(runsDir)) return undefined;
+    const home = options.homeDir ?? homedir();
+    const configStats = [
+      fileStatFingerprint(join(home, '.config', 'opencode', 'guildhall.jsonc')),
+      fileStatFingerprint(join(options.workspaceRoot, '.opencode', 'guildhall.jsonc')),
+    ];
+    const runs: unknown[] = [];
+    for (const entry of readdirSync(runsDir).sort()) {
+      const dir = join(runsDir, entry);
+      let dirMtimeMs: number;
+      try {
+        const stat = statSync(dir);
+        if (!stat.isDirectory()) continue;
+        dirMtimeMs = stat.mtimeMs;
+      } catch {
+        continue;
+      }
+      const events = fileStatFingerprint(join(dir, 'events.jsonl'));
+      const snapshot = fileStatFingerprint(join(dir, 'snapshot.json'));
+      if (events === null && snapshot === null) continue;
+      const archiveDir = join(dir, 'archive');
+      let archive: unknown[] = [];
+      try {
+        archive = readdirSync(archiveDir)
+          .sort()
+          .map((name) => [name, fileStatFingerprint(join(archiveDir, name))]);
+      } catch {
+        archive = [];
+      }
+      runs.push([
+        entry,
+        dirMtimeMs,
+        events,
+        snapshot,
+        fileStatFingerprint(join(dir, 'summary.json')),
+        archive,
+      ]);
+    }
+    if (runs.length === 0) return undefined;
+    return JSON.stringify([configStats, runs]);
+  } catch {
+    return undefined;
+  }
+}
+
 /** Gather the structured sidebar payload from disk. Never throws. */
 export function collectSidebarData(options: CollectSidebarOptions): SidebarData {
   const { workspaceRoot } = options;
@@ -197,12 +291,7 @@ export function collectSidebarData(options: CollectSidebarOptions): SidebarData 
     configData = { kind: 'error', message: detail };
   }
 
-  const runsDir =
-    config !== undefined
-      ? isAbsolute(config.paths.runsDir)
-        ? config.paths.runsDir
-        : join(workspaceRoot, config.paths.runsDir)
-      : join(workspaceRoot, '.guild', 'runs');
+  const runsDir = sidebarRunsDir(workspaceRoot, config);
   const agents = sidebarAgentEnabled(config);
   const customs: Map<string, GuildhallConfig['customAgents'][string]> =
     config !== undefined ? sidebarCustomDefinitions(config) : new Map();
@@ -933,6 +1022,13 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
   const HEARTBEAT_MS = 60_000;
   let lastDataSetAt = Date.now();
   let lastSessionsSetAt = Date.now();
+  // Adaptive-poll gate state: fingerprint captured at the last successful
+  // heavy collect. While it is unchanged (and the 60s heartbeat has not
+  // expired, which bounds staleness for session-only changes and still
+  // advances the age labels) the poll skips both the ledger fold and the
+  // session collection instead of only skipping the repaint.
+  let lastHeavyCollectAt = Date.now();
+  let lastPollFingerprint: string | undefined = sidebarPollFingerprint({ workspaceRoot });
   const refreshSessions = (): void => {
     try {
       const next = collectAgentSessions(ctx, currentSessionID, displayedAgentIds());
@@ -945,7 +1041,21 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
       // collectAgentSessions never throws by contract; stay silent regardless.
     }
   };
-  const refresh = (): void => {
+  const refresh = (force = false): void => {
+    // Collapsed panels are hidden: pause the heavy collection entirely
+    // (the 2s timer still fires but returns immediately, no fs or host
+    // session calls). Expanding forces a refresh - see the header handler
+    // - so the panel shows current state immediately on expand.
+    if (!force && !open()) return;
+    const fingerprintBefore = sidebarPollFingerprint({ workspaceRoot });
+    if (
+      !force &&
+      fingerprintBefore !== undefined &&
+      fingerprintBefore === lastPollFingerprint &&
+      Date.now() - lastHeavyCollectAt <= HEARTBEAT_MS
+    ) {
+      return;
+    }
     try {
       const next = collectSidebarData({ workspaceRoot });
       const now = Date.now();
@@ -957,6 +1067,15 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
       // collectSidebarData never throws by contract; stay silent regardless.
     }
     refreshSessions();
+    lastHeavyCollectAt = Date.now();
+    // Only cache the fingerprint when the inputs did not move during the
+    // collect itself; a mid-collect change recollects on the next poll
+    // (the heartbeat above bounds that window regardless).
+    const fingerprintAfter = sidebarPollFingerprint({ workspaceRoot });
+    lastPollFingerprint =
+      fingerprintAfter !== undefined && fingerprintAfter === fingerprintBefore
+        ? fingerprintAfter
+        : undefined;
   };
   const timer = setInterval(refresh, 2000);
 
@@ -1215,7 +1334,7 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
         const agentId = props.agentId as AgentToggleId;
         const flipped = !enabled();
         void writeAgentToggle(workspaceRoot, agentId, flipped)
-          .then(() => refresh())
+          .then(() => refresh(true))
           .catch((error: unknown) => showToggleError(agentId, error));
       } catch (error) {
         showToggleError(props.agentId, error);
@@ -1431,7 +1550,11 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
             alignItems="center"
             onMouseUp={(event: unknown) => {
               if (!isPrimaryActivation(event)) return;
-              setOpen((value) => !value);
+              const nextOpen = !open();
+              setOpen(nextOpen);
+              // Expanding after a quiet/collapsed period shows current
+              // state immediately instead of waiting for the next poll.
+              if (nextOpen) refresh(true);
             }}
           >
             <box flexDirection="row" alignItems="center">
