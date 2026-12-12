@@ -484,9 +484,17 @@ export default Plugin.define({
     // sidebar) re-apply through agent.reload() on the next poll tick.
     // Malformed config keeps the last good toggles and warns once per
     // distinct error; the run's other config stays as loaded at setup.
+    // The signature also carries the active preset (and the defined
+    // names): a /preset switch that changes only tiers or caps must still
+    // refresh the holder and reload, exactly like an agent-toggle flip.
     const agentPollMs = options.agentPollMs ?? 2000;
     if (agentPollMs > 0) {
-      let lastSignature = JSON.stringify({ agents: currentAgents, agentModels: currentAgentModels });
+      let lastSignature = JSON.stringify({
+        agents: currentAgents,
+        agentModels: currentAgentModels,
+        preset: config.preset,
+        presets: config.presets,
+      });
       let lastWarning = '';
       const timer = setInterval(() => {
         void (async () => {
@@ -495,6 +503,8 @@ export default Plugin.define({
             const signature = JSON.stringify({
               agents: fresh.config.agents,
               agentModels: fresh.config.agentModels,
+              preset: fresh.config.preset,
+              presets: fresh.config.presets,
             });
             if (signature === lastSignature) return;
             lastSignature = signature;
@@ -522,6 +532,12 @@ export default Plugin.define({
       maxNodes: config.caps.maxNodes,
       stopRun: async (planName) => stopRun(toolDeps, toolsState, planName ? { plan: planName } : {}),
       inject: injector,
+      workspaceRoot,
+      // /preset registers only when presets were defined at load; its
+      // toast rides the same guarded host surface as the lifecycle
+      // toasts (the command swallows any failure itself).
+      presets: config.presets,
+      ...(toolDeps.notify ? { notify: toolDeps.notify } : {}),
     });
     await installQuestHook(context, {
       sessions: questSessions,

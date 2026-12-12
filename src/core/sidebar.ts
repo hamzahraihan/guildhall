@@ -81,7 +81,9 @@ function tierBit(config: GuildhallConfig, tier: Tier): string {
  * pairs sharing one state share the suffix (`sandbox · workspace auto`).
  * Longer configured values wrap in the TUI rather than ellipsizing
  * mid-phrase. Agent on/off state lives in the interactive AGENTS section,
- * so the config rows carry no agents row.
+ * so the config rows carry no agents row. When a preset is active the
+ * block leads with a `preset` row naming it; with none selected the rows
+ * are exactly as before presets existed.
  */
 export function formatConfigSidebarRows(config: GuildhallConfig): SidebarRow[] {
   const caps = config.caps;
@@ -98,12 +100,21 @@ export function formatConfigSidebarRows(config: GuildhallConfig): SidebarRow[] {
     sandbox === workspace
       ? `sandbox · workspace ${sandbox}`
       : `sandbox ${sandbox} · workspace ${workspace}`;
-  return [
+  const rows: SidebarRow[] = [
     { label: 'tiers', value: tiersValue, tone: 'default', line: `tiers: ${tiersValue}` },
     { label: 'caps', value: capsValue, tone: 'default', line: `caps: ${capsValue}` },
     { label: 'env', value: envValue, tone: 'default', line: envValue },
     { label: 'cue', value: config.cue, tone: 'default', line: `cue: ${config.cue}` },
   ];
+  if (config.preset !== undefined) {
+    rows.unshift({
+      label: 'preset',
+      value: config.preset,
+      tone: 'accent',
+      line: `preset: ${config.preset}`,
+    });
+  }
+  return rows;
 }
 
 /** Structured run summary (state word, counts, progress bar, degradations, result branch). */

@@ -1,10 +1,20 @@
 /**
- * `/plan` and `/execute` command wiring (issue #5, docs/spec.md section 8).
+ * `/plan`, `/execute`, `/stop` and `/preset` command wiring (issue #5,
+ * docs/spec.md section 8).
  * The command definitions only turn the invocation into the static core
  * prompt templates and prompt the same session with them; all follow-up
  * behavior happens in that agent turn through guild_graph/guild_report.
+ * `/preset` is the exception: it is a local config switch, so it writes
+ * the project guildhall.jsonc itself (the agent-state write path), toasts
+ * the outcome, and prompts the session with the result - never throwing.
  */
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 import type { Plugin } from '@opencode/plugin';
+import { ConfigError, parseJsonc, type GuildhallConfig } from '../core/config.ts';
+import { projectConfigPath } from './agentState.ts';
+import { loadGuildhallConfig } from './config.ts';
+import type { GuildNotifier, GuildToast } from './tools.ts';
 import {
   executePrompt,
   executeUsageText,
@@ -30,9 +40,92 @@ export interface GuildCommandsOptions {
    * the host session prompt is called directly.
    */
   inject?: Injector;
+  /** Workspace root whose project guildhall.jsonc `/preset` writes. */
+  workspaceRoot?: string;
+  /**
+   * Preset names defined when the plugin loaded. `/preset` registers only
+   * when at least one is defined (like `guild_task`, registration is
+   * capability-gated): with no presets there is nothing to switch to, and
+   * no command surface is spent on it. The command itself always reads
+   * the live config, so presets added later still list and switch.
+   */
+  presets?: readonly string[];
+  /**
+   * Guarded toast sink for `/preset` outcomes (success and failure).
+   * Every call is swallowed on throw/rejection: a toast can never break
+   * the switch or the command.
+   */
+  notify?: GuildNotifier;
 }
 
-/** Register the `plan` and `execute` commands with the host. */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Parse the `/preset` argument: the first token is the preset name to
+ * switch to; no argument (or the explicit `list`) lists instead.
+ */
+export function presetCommandArg(text: string): string | null {
+  const [first = ''] = text.trim().split(/\s+/);
+  return first === '' || first === 'list' ? null : first;
+}
+
+/** Plain-text listing of the configured presets, the active one marked. */
+export function formatPresetList(config: GuildhallConfig): string {
+  if (config.presets.length === 0) {
+    return [
+      'Guildhall presets: none configured.',
+      'Define a top-level "presets" map in guildhall.jsonc, then run `/preset <name>` to switch.',
+    ].join('\n');
+  }
+  return [
+    'Guildhall presets:',
+    ...config.presets.map((name) => (name === config.preset ? `* ${name} (active)` : `- ${name}`)),
+    'Run /preset <name> to switch; the change applies live on the next config poll (about 2s).',
+  ].join('\n');
+}
+
+/**
+ * Persist `preset: "<name>"` in the project guildhall.jsonc through the
+ * same read-modify-write path as the sidebar agent toggles
+ * (agentState.ts): only the top-level `preset` selector changes, every
+ * other key survives, and a malformed file is never clobbered. The name
+ * is validated against the currently resolved presets first, then the
+ * re-resolved config must report it active. Returns the effective
+ * config. Throws on unknown names and malformed files; callers guard.
+ */
+export async function writePreset(workspaceRoot: string, name: string): Promise<GuildhallConfig> {
+  const trimmed = name.trim();
+  if (trimmed === '') throw new Error('preset name must be non-empty');
+  const before = loadGuildhallConfig({ workspaceRoot }).config;
+  if (!before.presets.includes(trimmed)) {
+    throw new Error(
+      `unknown preset ${JSON.stringify(trimmed)}` +
+        (before.presets.length > 0
+          ? `: configured presets are ${before.presets.join(', ')}`
+          : ': no presets are configured'),
+    );
+  }
+  const path = projectConfigPath(workspaceRoot);
+  let parsed: Record<string, unknown> = {};
+  if (existsSync(path)) {
+    parsed = parseJsonc(readFileSync(path, 'utf8'), path) as Record<string, unknown>;
+    if (!isRecord(parsed)) {
+      throw new ConfigError(path, ['top level must be a JSON object']);
+    }
+  }
+  parsed['preset'] = trimmed;
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, `${JSON.stringify(parsed, null, 2)}\n`, 'utf8');
+  const { config } = await loadGuildhallConfig({ workspaceRoot });
+  if (config.preset !== trimmed) {
+    throw new Error(`preset ${JSON.stringify(trimmed)} did not resolve as active after writing ${path}`);
+  }
+  return config;
+}
+
+/** Register the `plan`, `execute`, `stop` and (when presets are defined) `preset` commands with the host. */
 export function installGuildCommands(
   context: Pick<Plugin.Context, 'command' | 'session'>,
   options: GuildCommandsOptions,
@@ -82,5 +175,72 @@ export function installGuildCommands(
         );
       },
     });
+    if ((options.presets?.length ?? 0) > 0) {
+      editor.add({
+        name: 'preset',
+        description: 'List configured Guildhall presets, or switch the active one with /preset <name> (applies live).',
+        execute: async (invocation) => {
+          // Guarded by contract: the toast, the write and the prompt are
+          // each swallowed on failure - /preset never throws into the host.
+          const safeNotify = async (toast: GuildToast): Promise<void> => {
+            try {
+              await options.notify?.(toast);
+            } catch {
+              // A failing toast surface must never break the switch.
+            }
+          };
+          const promptResult = async (text: string): Promise<void> => {
+            try {
+              await prompt(invocation.sessionID, text, invocation.delivery);
+            } catch {
+              // The toast already reported the outcome; stay silent.
+            }
+          };
+          const fail = async (message: string, config?: GuildhallConfig): Promise<void> => {
+            await safeNotify({
+              title: 'Guildhall',
+              message: `Preset switch failed: ${message}`,
+              variant: 'error',
+            });
+            const listing = config !== undefined ? `\n${formatPresetList(config)}` : '';
+            await promptResult(
+              `Guildhall /preset failed: ${message}${listing}\nTell the user the preset did not change, and why.`,
+            );
+          };
+          const workspaceRoot = options.workspaceRoot;
+          if (workspaceRoot === undefined) {
+            await fail('/preset is not wired to a workspace in this host.');
+            return;
+          }
+          let config: GuildhallConfig;
+          try {
+            config = loadGuildhallConfig({ workspaceRoot }).config;
+          } catch (error) {
+            await fail(error instanceof Error ? error.message : String(error));
+            return;
+          }
+          const name = presetCommandArg(invocation.prompt.text);
+          if (name === null) {
+            await promptResult(
+              `${formatPresetList(config)}\nTell the user which preset is active.`,
+            );
+            return;
+          }
+          try {
+            const switched = await writePreset(workspaceRoot, name);
+            await safeNotify({
+              title: 'Guildhall',
+              message: `Preset switched to "${name}"`,
+              variant: 'success',
+            });
+            await promptResult(
+              `${formatPresetList(switched)}\nTell the user the active preset is now "${name}"; it applies live on the next config poll.`,
+            );
+          } catch (error) {
+            await fail(error instanceof Error ? error.message : String(error), config);
+          }
+        },
+      });
+    }
   });
 }

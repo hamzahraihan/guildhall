@@ -19,6 +19,8 @@ import {
   type GuildToolDeps,
   type SpawnTaskInput,
 } from '../src/adapter/tools.ts';
+import { loadGuildhallConfig } from '../src/adapter/config.ts';
+import { installGuildCommands } from '../src/adapter/commands.ts';
 import { resolveGuildhallConfig } from '../src/core/config.ts';
 import { QuestSessions, installQuestHook } from '../src/adapter/quest.ts';
 import { LedgerStore } from '../src/core/ledger/store.ts';
@@ -413,6 +415,207 @@ describe('adapter tools', () => {
       cleanup?.();
     }
   }, 30_000);
+
+  describe('/preset command', () => {
+    const PRESET_CONFIG = {
+      integrations: { sandbox: 'off' },
+      cue: 'gq',
+      preset: 'cheap',
+      presets: {
+        cheap: { caps: { maxNodes: 3 } },
+        'deep-free': { caps: { maxNodes: 9 }, agents: { construct: { model: 'opencode/big-pickle' } } },
+      },
+    };
+
+    interface CapturedPresetCommand {
+      name: string;
+      description?: string;
+      execute: (invocation: { sessionID: string; prompt: { text: string }; delivery: string }) => Promise<void>;
+    }
+
+    async function presetHost(agentPollMs: number) {
+      const { root } = fixture();
+      const configPath = join(root, '.opencode', 'guildhall.jsonc');
+      writeFileSync(configPath, JSON.stringify(PRESET_CONFIG), 'utf8');
+      const commands: CapturedPresetCommand[] = [];
+      const prompts: Array<{ sessionID: string; text: string; delivery?: string }> = [];
+      const toasts: GuildToast[] = [];
+      const drafts = new Map<string, Record<string, unknown>>();
+      let reloads = 0;
+      let transformCallback:
+        | ((editor: { update(id: string, fn: (agent: Record<string, unknown>) => void): void }) => void)
+        | undefined;
+      const editor = {
+        update: (id: string, fn: (agent: Record<string, unknown>) => void) => {
+          const agent = drafts.get(id) ?? {};
+          fn(agent);
+          drafts.set(id, agent);
+        },
+      };
+      const context = {
+        app: { version: '2.4.3' },
+        options: { runId: 'preset-host', agentPollMs },
+        location: { directory: root },
+        agent: {
+          transform: (callback: (editor: { update(id: string, fn: (agent: Record<string, unknown>) => void): void }) => void) => {
+            transformCallback = callback;
+            callback(editor);
+            return { dispose() {} };
+          },
+          reload: async () => {
+            reloads += 1;
+            transformCallback?.(editor);
+          },
+        },
+        command: {
+          transform: (callback: (editor: { add(command: CapturedPresetCommand): void }) => void) => {
+            callback({ add: (command) => commands.push(command) });
+            return { dispose() {} };
+          },
+        },
+        session: {
+          hook: () => ({ dispose() {} }),
+          prompt: async (input: { sessionID: string; text: string; delivery?: string }) => {
+            prompts.push(input);
+          },
+        },
+        tool: { transform: () => ({ dispose() {} }), hook: () => ({ dispose() {} }) },
+        shell: { hook: () => ({ dispose() {} }) },
+        ui: { toast: { show: (toast: GuildToast) => { toasts.push(toast); } } },
+      };
+      const cleanup = (await plugin.setup(context as never)) as (() => void) | undefined;
+      return { root, configPath, commands, prompts, toasts, drafts, reloads: () => reloads, cleanup };
+    }
+
+    it('switches the active preset in the project config and toasts success', async () => {
+      const host = await presetHost(0);
+      try {
+        const preset = host.commands.find((command) => command.name === 'preset');
+        expect(preset).toBeDefined();
+        expect(preset!.description).toBeTruthy();
+        await preset!.execute({ sessionID: 's-preset', prompt: { text: 'deep-free' }, delivery: 'queue' });
+        // Persistence: only the selector changed; other keys survive.
+        const parsed = JSON.parse(readFileSync(host.configPath, 'utf8')) as Record<string, unknown>;
+        expect(parsed['preset']).toBe('deep-free');
+        expect(parsed['cue']).toBe('gq');
+        expect(parsed['presets']).toBeDefined();
+        // Resolution: the switched preset's overlay is now effective.
+        const { config } = loadGuildhallConfig({ workspaceRoot: host.root });
+        expect(config.preset).toBe('deep-free');
+        expect(config.caps.maxNodes).toBe(9);
+        expect(config.agentModels.construct).toBe('opencode/big-pickle');
+        // Session prompt lists the presets with the new one active.
+        expect(host.prompts).toHaveLength(1);
+        expect(host.prompts[0]!.sessionID).toBe('s-preset');
+        expect(host.prompts[0]!.text).toContain('* deep-free (active)');
+        expect(host.prompts[0]!.text).toContain('- cheap');
+        // Guarded success toast through the host surface.
+        expect(host.toasts).toHaveLength(1);
+        expect(host.toasts[0]).toMatchObject({ variant: 'success' });
+        expect(host.toasts[0]!.message).toContain('deep-free');
+      } finally {
+        host.cleanup?.();
+      }
+    });
+
+    it('lists the configured presets with the active one marked, without writing', async () => {
+      const host = await presetHost(0);
+      try {
+        const before = readFileSync(host.configPath, 'utf8');
+        const preset = host.commands.find((command) => command.name === 'preset')!;
+        await preset.execute({ sessionID: 's-list', prompt: { text: '' }, delivery: 'queue' });
+        expect(host.prompts).toHaveLength(1);
+        expect(host.prompts[0]!.text).toContain('* cheap (active)');
+        expect(host.prompts[0]!.text).toContain('- deep-free');
+        expect(readFileSync(host.configPath, 'utf8')).toBe(before);
+        expect(host.toasts).toEqual([]);
+      } finally {
+        host.cleanup?.();
+      }
+    });
+
+    it('fails soft on an unknown preset: error toast, file untouched, never throws', async () => {
+      const host = await presetHost(0);
+      try {
+        const preset = host.commands.find((command) => command.name === 'preset')!;
+        await expect(
+          preset.execute({ sessionID: 's-bad', prompt: { text: 'nope' }, delivery: 'queue' }),
+        ).resolves.toBeUndefined();
+        const parsed = JSON.parse(readFileSync(host.configPath, 'utf8')) as Record<string, unknown>;
+        expect(parsed['preset']).toBe('cheap');
+        expect(host.toasts).toHaveLength(1);
+        expect(host.toasts[0]).toMatchObject({ variant: 'error' });
+        expect(host.toasts[0]!.message).toContain('nope');
+        expect(host.prompts).toHaveLength(1);
+        expect(host.prompts[0]!.text).toContain('failed');
+        expect(host.prompts[0]!.text).toContain('* cheap (active)');
+      } finally {
+        host.cleanup?.();
+      }
+    });
+
+    it('applies a /preset switch live through the config poll and agent reload', async () => {
+      const host = await presetHost(15);
+      try {
+        // cheap carries no construct pin at startup.
+        expect(host.drafts.get('construct')?.['model']).toBeUndefined();
+        const preset = host.commands.find((command) => command.name === 'preset')!;
+        await preset.execute({ sessionID: 's-poll', prompt: { text: 'deep-free' }, delivery: 'queue' });
+        const expected = { providerID: 'opencode', id: 'big-pickle' };
+        const deadline = Date.now() + 3000;
+        while (Date.now() < deadline && host.drafts.get('construct')?.['model'] === undefined) {
+          await new Promise((resolve) => setTimeout(resolve, 15));
+        }
+        expect(host.reloads()).toBeGreaterThanOrEqual(1);
+        expect(host.drafts.get('construct')?.['model']).toEqual(expected);
+      } finally {
+        host.cleanup?.();
+      }
+    });
+
+    it('never throws: a throwing toast cannot break the switch, and a malformed config fails soft', async () => {
+      const { root } = fixture();
+      const configPath = join(root, '.opencode', 'guildhall.jsonc');
+      writeFileSync(configPath, JSON.stringify(PRESET_CONFIG), 'utf8');
+      const commands: CapturedPresetCommand[] = [];
+      const prompts: Array<{ sessionID: string; text: string }> = [];
+      const context = {
+        command: {
+          transform: (callback: (editor: { add(command: CapturedPresetCommand): void }) => void) => {
+            callback({ add: (command) => commands.push(command) });
+            return { dispose() {} };
+          },
+        },
+        session: {
+          prompt: async (input: { sessionID: string; text: string }) => {
+            prompts.push(input);
+          },
+        },
+      };
+      installGuildCommands(context as never, {
+        plansDir: join(root, '.guild', 'plans'),
+        workspaceRoot: root,
+        presets: ['cheap', 'deep-free'],
+        notify: () => {
+          throw new Error('toast is down');
+        },
+      });
+      const preset = commands.find((command) => command.name === 'preset')!;
+      await expect(
+        preset.execute({ sessionID: 's-toast', prompt: { text: 'deep-free' }, delivery: 'queue' }),
+      ).resolves.toBeUndefined();
+      expect((JSON.parse(readFileSync(configPath, 'utf8')) as Record<string, unknown>)['preset']).toBe('deep-free');
+      // A config corrupted after wiring: the failure path also stays soft
+      // (its error toast throws too) and the file is left untouched.
+      const broken = '{invalid json';
+      writeFileSync(configPath, broken, 'utf8');
+      await expect(
+        preset.execute({ sessionID: 's-toast', prompt: { text: 'cheap' }, delivery: 'queue' }),
+      ).resolves.toBeUndefined();
+      expect(readFileSync(configPath, 'utf8')).toBe(broken);
+      expect(prompts.at(-1)!.text).toContain('failed');
+    });
+  });
 
   it('runs a diamond-free two-node plan end to end', async () => {
     const { deps, changed } = fixture();

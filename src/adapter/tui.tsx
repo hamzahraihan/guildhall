@@ -6,7 +6,8 @@
  * Run label/value row (plus degraded/result rows when present), one compact
  * clickable row per Guildhall agent (expanding a row lists that agent's
  * sessions in the current session family; clicking a session opens its
- * subagent view), and the config label/value rows. No section headers.
+ * subagent view), and the config label/value rows (leading with the
+ * active Preset row while a preset is selected). No section headers.
  *
  * Narrow-width rule: the muted label keeps a fixed width and never
  * truncates. Config values are shortened in core so the default panel fits
