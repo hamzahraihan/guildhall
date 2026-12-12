@@ -362,25 +362,25 @@ describe('skills grants config', () => {
 });
 
 describe('cold-start budget gate', () => {
-  it('charges every bundled skill description (name + description), never zero', () => {
+  it('charges every bundled skill description (name + description), never zero', async () => {
     const bundled = loadBundledSkills();
-    const breakdown = skillTokenBreakdown(bundled);
+    const breakdown = await skillTokenBreakdown(bundled);
     expect(Object.keys(breakdown).sort()).toEqual([...ALL_BUNDLED_SORTED]);
     for (const skill of bundled) {
-      expect(breakdown[skill.name]).toBe(skillDescriptionTokens(skill));
+      expect(breakdown[skill.name]).toBe(await skillDescriptionTokens(skill));
       expect(breakdown[skill.name]).toBeGreaterThan(0);
     }
-    expect(countSkillDescriptionTokens(bundled)).toBe(
+    expect(await countSkillDescriptionTokens(bundled)).toBe(
       Object.values(breakdown).reduce((sum, n) => sum + n, 0),
     );
-    expect(countSkillDescriptionTokens(bundled)).toBeGreaterThan(0);
+    expect(await countSkillDescriptionTokens(bundled)).toBeGreaterThan(0);
   });
 
-  it('adds the honest skill charge on top of the base counter and stays within 3,000 tokens', () => {
-    const base = measureColdstart();
-    const withSkills = measureColdstartWithSkills();
+  it('adds the honest skill charge on top of the base counter and stays within 3,000 tokens', async () => {
+    const base = await measureColdstart();
+    const withSkills = await measureColdstartWithSkills();
     expect(withSkills.skillsTotal).toBeGreaterThan(0);
-    expect(withSkills.skillsTotal).toBe(countSkillDescriptionTokens(loadBundledSkills()));
+    expect(withSkills.skillsTotal).toBe(await countSkillDescriptionTokens(loadBundledSkills()));
     expect(withSkills.total).toBe(base.total + withSkills.skillsTotal);
     expect(withSkills.total).toBeGreaterThan(base.total);
     expect(withSkills.total).toBeLessThanOrEqual(COLDSTART_BUDGET_TOKENS);
@@ -388,17 +388,17 @@ describe('cold-start budget gate', () => {
     expect(Object.keys(withSkills.skills).sort()).toEqual([...ALL_BUNDLED_SORTED]);
   });
 
-  it('does not charge bundled skills that shadowing or grants keep unregistered', () => {
-    const base = measureColdstart();
-    const shadowed = measureColdstartWithSkills({
+  it('does not charge bundled skills that shadowing or grants keep unregistered', async () => {
+    const base = await measureColdstart();
+    const shadowed = await measureColdstartWithSkills({
       existingSkillNames: new Set([...ALL_BUNDLED]),
     });
     expect(shadowed.skillsTotal).toBe(0);
     expect(shadowed.total).toBe(base.total);
-    const ungranted = measureColdstartWithSkills({ grantedSkillNames: new Set(['interview']) });
+    const ungranted = await measureColdstartWithSkills({ grantedSkillNames: new Set(['interview']) });
     expect(Object.keys(ungranted.skills)).toEqual(['interview']);
     expect(ungranted.skillsTotal).toBe(
-      skillDescriptionTokens(loadBundledSkills().find((skill) => skill.name === 'interview')!),
+      await skillDescriptionTokens(loadBundledSkills().find((skill) => skill.name === 'interview')!),
     );
     expect(ungranted.total).toBeLessThanOrEqual(COLDSTART_BUDGET_TOKENS);
   });

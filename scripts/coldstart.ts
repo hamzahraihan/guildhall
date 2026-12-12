@@ -17,7 +17,7 @@ if (files.length > 0) {
     console.log(`${countTokens(readFileSync(file, 'utf8'))}\t${file}`);
   }
 } else {
-  const breakdown = measureColdstart();
+  const breakdown = await measureColdstart();
   console.log(`tokenizer: ${TOKENIZER_ID}`);
   for (const [id, tokens] of Object.entries(breakdown.agents)) console.log(`agent ${id}: ${tokens}`);
   for (const [name, tokens] of Object.entries(breakdown.tools)) console.log(`tool ${name}: ${tokens}`);

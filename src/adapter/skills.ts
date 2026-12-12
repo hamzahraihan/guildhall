@@ -34,7 +34,6 @@ import { existsSync, readdirSync, readFileSync, type Dirent } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { countTokens } from 'gpt-tokenizer';
 import { SKILL_GRANT_AGENTS, type SkillGrantAgent, type SkillGrants } from '../core/config.ts';
 import { COLDSTART_BUDGET_TOKENS, measureColdstart, type ColdstartBreakdown } from './coldstart.ts';
 
@@ -427,25 +426,33 @@ export function registerBundledSkills(
   };
 }
 
-/** Tokens one registered skill charges at cold start: its name + description. */
-export function skillDescriptionTokens(skill: Pick<BundledSkill, 'name' | 'description'>): number {
+/**
+ * Tokens one registered skill charges at cold start: its name + description.
+ * The tokenizer is imported dynamically: this module is on the plugin
+ * startup path (registerBundledSkills), and o200k BPE must not load there.
+ * Only measurement callers (tests/scripts) pay for it.
+ */
+export async function skillDescriptionTokens(
+  skill: Pick<BundledSkill, 'name' | 'description'>,
+): Promise<number> {
+  const { countTokens } = await import('gpt-tokenizer');
   return countTokens(skill.name) + countTokens(skill.description);
 }
 
 /** Per-skill cold-start charge (name + description), keyed by skill name. */
-export function skillTokenBreakdown(
+export async function skillTokenBreakdown(
   skills: readonly Pick<BundledSkill, 'name' | 'description'>[],
-): Record<string, number> {
+): Promise<Record<string, number>> {
   const breakdown: Record<string, number> = {};
-  for (const skill of skills) breakdown[skill.name] = skillDescriptionTokens(skill);
+  for (const skill of skills) breakdown[skill.name] = await skillDescriptionTokens(skill);
   return breakdown;
 }
 
 /** Total cold-start tokens the given skills' names + descriptions cost. */
-export function countSkillDescriptionTokens(
+export async function countSkillDescriptionTokens(
   skills: readonly Pick<BundledSkill, 'name' | 'description'>[],
-): number {
-  return Object.values(skillTokenBreakdown(skills)).reduce((sum, n) => sum + n, 0);
+): Promise<number> {
+  return Object.values(await skillTokenBreakdown(skills)).reduce((sum, n) => sum + n, 0);
 }
 
 export interface ColdstartWithSkills {
@@ -464,11 +471,13 @@ export interface ColdstartWithSkills {
  * counter plus name+description tokens for exactly the bundled skills that
  * would register under the given shadowing/grants (defaults: all bundled).
  */
-export function measureColdstartWithSkills(options: ResolveBundledSkillsOptions = {}): ColdstartWithSkills {
+export async function measureColdstartWithSkills(
+  options: ResolveBundledSkillsOptions = {},
+): Promise<ColdstartWithSkills> {
   const resolved = resolveBundledSkillsToRegister(options);
-  const skills = skillTokenBreakdown(resolved.register);
+  const skills = await skillTokenBreakdown(resolved.register);
   const skillsTotal = Object.values(skills).reduce((sum, n) => sum + n, 0);
-  const coldstart = measureColdstart();
+  const coldstart = await measureColdstart();
   const total = coldstart.total + skillsTotal;
   return { skills, skillsTotal, coldstart, total, withinBudget: total <= COLDSTART_BUDGET_TOKENS };
 }
