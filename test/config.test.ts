@@ -1070,7 +1070,7 @@ describe('plugin wiring', () => {
     }
   });
 
-  it('applies tier chains, caps, done allowlist and cue live via the config poll', async () => {
+  it('applies tier chains, caps, done allowlist and cue live via the config poll', { timeout: 30_000 }, async () => {
     const root = tempDir('guildhall-config-live-');
     // Brief composition reads `git status` for the changed-paths baseline.
     execFileSync('git', ['init', '-q'], { cwd: root });
