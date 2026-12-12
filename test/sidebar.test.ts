@@ -488,7 +488,7 @@ describe('collectSidebarData', () => {
     expect(data.run).toEqual({ kind: 'none' });
     expect(data.config.kind).toBe('ready');
     // Agent enabled state: guildmaster/scout/construct/artificer/chronicler/
-    // reviewer default on, arbiter/cartographer off.
+    // arbiter default on, cartographer off.
     expect(data.agents).toEqual({
       guildmaster: true,
       cartographer: false,
@@ -496,8 +496,7 @@ describe('collectSidebarData', () => {
       construct: true,
       artificer: true,
       chronicler: true,
-      reviewer: true,
-      arbiter: false,
+      arbiter: true,
     });
   });
 
@@ -1281,7 +1280,7 @@ describe('setupSidebar', () => {
   // Model column precedence: newest session model > configured
   // agents.<id>.model pin > no column. Scout has a pin but no sessions
   // (shows the shortened pin), construct has both (session model wins,
-  // pin hidden), reviewer has neither (bare row).
+  // pin hidden), arbiter has neither (bare row).
   it('shows pinned model only as fallback behind the session model', async () => {
     const root = tempWorkspace();
     mkdirSync(join(root, '.opencode'), { recursive: true });
@@ -1340,7 +1339,7 @@ describe('setupSidebar', () => {
       expect(lineFor('construct')).toContain('session-model');
       expect(frame).not.toContain('big-pickle');
       // (3) Neither: bare row, no model text.
-      expect(lineFor('reviewer').trim()).toBe('• reviewer');
+      expect(lineFor('arbiter').trim()).toBe('• arbiter');
     } finally {
       if (setup !== undefined) await setup.dispose().catch(() => undefined);
       cleanup?.();
@@ -1441,8 +1440,8 @@ describe('setupSidebar', () => {
       };
 
       await settle();
-      // Both customs render after the eight built-ins (myagent line 12,
-      // helperx line 13, unexpanded): count on myagent, session model in
+      // Both customs render after the seven built-ins (myagent line 11,
+      // helperx line 12, unexpanded): count on myagent, session model in
       // the right column winning over its definition pin.
       expect(lineFor('myagent')).toContain('▸1');
       expect(lineFor('myagent')).toContain('custom-x');
@@ -1450,20 +1449,20 @@ describe('setupSidebar', () => {
       expect(lineFor('helperx')).toContain('helperx');
       expect(lineFor('helperx')).not.toContain('▸');
 
-      // Expand myagent: State row (line 13), then its session (line 14).
-      await clickAt(12);
+      // Expand myagent: State row (line 12), then its session (line 13).
+      await clickAt(11);
       expect(frame()).toContain('custom session');
       expect(stateLine()).toContain('on');
       // Right-click does not navigate; primary click does.
-      await setup!.mockMouse.click(2, 14, 2);
+      await setup!.mockMouse.click(2, 13, 2);
       await settle();
       expect(navigated).toEqual([]);
-      await setup!.mockMouse.click(2, 14);
+      await setup!.mockMouse.click(2, 13);
       await settle();
       expect(navigated).toEqual([{ type: 'session', sessionID: 'ses_custom' }]);
 
       // State toggle off: enabled:false written, definition preserved.
-      await clickAt(13);
+      await clickAt(12);
       await waitForEnabled('myagent', false);
       expect(readParsed()?.agents?.['myagent']).toEqual({
         description: 'Does custom things',
@@ -1474,13 +1473,13 @@ describe('setupSidebar', () => {
       expect(stateLine()).toContain('off');
       expect(frame()).toContain('myagent');
 
-      // Collapse myagent; expand the disabled helperx (line 13, State 14):
+      // Collapse myagent; expand the disabled helperx (line 12, State 13):
       // muted/off but expandable, and its State row re-enables it.
-      await clickAt(12);
+      await clickAt(11);
       expect(stateLine()).toBe('');
-      await clickAt(13);
+      await clickAt(12);
       expect(stateLine()).toContain('off');
-      await clickAt(14);
+      await clickAt(13);
       await waitForEnabled('helperx', true);
       expect(readParsed()?.agents?.['helperx']).toEqual({
         description: 'Helps out',
@@ -1491,11 +1490,11 @@ describe('setupSidebar', () => {
 
       // Collapse helperx, re-expand the now-disabled myagent and re-enable
       // it from its State row, definition still intact.
-      await clickAt(13);
-      expect(stateLine()).toBe('');
       await clickAt(12);
+      expect(stateLine()).toBe('');
+      await clickAt(11);
       expect(stateLine()).toContain('off');
-      await clickAt(13);
+      await clickAt(12);
       await waitForEnabled('myagent', true);
       expect(readParsed()?.agents?.['myagent']).toEqual({
         description: 'Does custom things',

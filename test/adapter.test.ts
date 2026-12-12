@@ -150,7 +150,7 @@ describe('adapter tools', () => {
     await expect(plugin.setup(context as never)).rejects.toThrow(/requires OpenCode >= 2\.4\.3/);
   });
 
-  it('registers the default agents through the agent editor (arbiter/cartographer opt-in)', async () => {
+  it('registers the default agents through the agent editor (arbiter default-on, cartographer opt-in)', async () => {
     const { root } = fixture();
     const updated: string[] = [];
     const context = {
@@ -175,14 +175,14 @@ describe('adapter tools', () => {
       shell: { hook: () => ({ dispose() {} }) },
     };
     await plugin.setup(context as never);
-    // Artificer and Chronicler default on like Scout and Construct; only the
-    // Arbiter and Cartographer stay opt-in.
+    // Artificer, Chronicler and the Arbiter default on like Scout and
+    // Construct; only the Cartographer stays opt-in.
     expect(updated.sort()).toEqual([
+      'arbiter:subagent',
       'artificer:subagent',
       'chronicler:subagent',
       'construct:subagent',
       'guildmaster:primary',
-      'reviewer:subagent',
       'scout:subagent',
     ]);
   });
@@ -218,12 +218,12 @@ describe('adapter tools', () => {
     };
     await plugin.setup(context as never);
     expect(updated.sort()).toEqual([
+      'arbiter:subagent',
       'artificer:subagent',
       'cartographer:primary',
       'chronicler:subagent',
       'construct:subagent',
       'guildmaster:primary',
-      'reviewer:subagent',
       'scout:subagent',
     ]);
   });
@@ -398,7 +398,7 @@ describe('adapter tools', () => {
     try {
       expect(drafts.get('construct')?.['model']).toEqual({ providerID: 'opencode', id: 'big-pickle' });
       expect(drafts.get('scout')?.['model']).toEqual({ providerID: 'anthropic', id: 'claude-x', variant: 'high' });
-      expect(drafts.get('reviewer')?.['model']).toBeUndefined();
+      expect(drafts.get('arbiter')?.['model']).toBeUndefined();
       // Remove the construct pin live: the poll must re-apply and clear it.
       writeFileSync(
         configPath,

@@ -1,8 +1,7 @@
 /**
  * Independent review flow (issue #10): flagged done verdicts park the node in
- * `verifying`; a separate reviewer subagent approves or rejects through
- * guild_graph action "review". Unsandboxed runs always review; the arbiter
- * toggle replaces the built-in reviewer.
+ * `verifying`; the arbiter subagent approves or rejects through guild_graph
+ * action "review". Unsandboxed runs always review.
  */
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -89,16 +88,16 @@ async function flagNode(deps: GuildToolDeps, changed: string[]) {
 }
 
 describe('independent review (issue #10)', () => {
-  it('flags unsandboxed done verdicts and surfaces the reviewer on next', async () => {
+  it('flags unsandboxed done verdicts and surfaces the arbiter on next', async () => {
     const { deps, changed } = fixture();
     const { outcome } = await flagNode(deps, changed);
     expect(outcome.output).toContain('node a: reported done - flagged for independent review');
-    expect(outcome.output).toContain('agent reviewer');
+    expect(outcome.output).toContain('agent arbiter');
     expect(fold(deps).nodes.a!.state.state).toBe('verifying');
 
     const { graph } = tools(deps);
     const next = await graph.execute({ action: 'next' }, { sessionID: 'gm' });
-    expect(next.output).toContain('review: a agent=reviewer');
+    expect(next.output).toContain('review: a agent=arbiter');
     const status = await graph.execute({ action: 'status' }, { sessionID: 'gm' });
     expect(status.output).toContain('review=pending');
   });
@@ -106,8 +105,8 @@ describe('independent review (issue #10)', () => {
   it('composes a review brief with the original brief and report as data', async () => {
     const { deps, changed } = fixture();
     const { graph } = await flagNode(deps, changed);
-    const brief = await graph.execute({ action: 'brief', nodeId: 'a' }, { sessionID: 'reviewer-session' });
-    expect(brief.output).toContain('# Review a (reviewer, deep tier)');
+    const brief = await graph.execute({ action: 'brief', nodeId: 'a' }, { sessionID: 'arbiter-session' });
+    expect(brief.output).toContain('# Review a (arbiter, deep tier)');
     expect(brief.output).toContain('<data source="a/brief.md" kind="report">');
     expect(brief.output).toContain('<data source="a/report.md" kind="report">');
     expect(brief.output).toContain('built it');
@@ -121,9 +120,9 @@ describe('independent review (issue #10)', () => {
     const { graph } = await flagNode(deps, changed);
     const out = await graph.execute(
       { action: 'review', nodeId: 'a', verdict: 'approve', summary: 'looks correct' },
-      { sessionID: 'reviewer-session' },
+      { sessionID: 'arbiter-session' },
     );
-    expect(out.output).toContain('node a: review approved by reviewer');
+    expect(out.output).toContain('node a: review approved by arbiter');
     expect(out.output).toContain('run finished');
     const run = fold(deps);
     expect(run.nodes.a!.state.state).toBe('done');
@@ -139,9 +138,9 @@ describe('independent review (issue #10)', () => {
     const { graph } = await flagNode(deps, changed);
     const out = await graph.execute(
       { action: 'review', nodeId: 'a', verdict: 'reject', summary: 'wrong file touched' },
-      { sessionID: 'reviewer-session' },
+      { sessionID: 'arbiter-session' },
     );
-    expect(out.output).toContain('node a: review rejected by reviewer');
+    expect(out.output).toContain('node a: review rejected by arbiter');
     const run = fold(deps);
     expect(run.nodes.a!.state.state).toBe('failed');
     expect(run.nodes.a!.state.reason).toBe('failed');
@@ -174,19 +173,14 @@ describe('independent review (issue #10)', () => {
     expect(fold(deps).nodes.a!.state.state).toBe('verifying');
   });
 
-  it('the arbiter toggle replaces the built-in reviewer', async () => {
+  it('arbiter disabled settles done without review', async () => {
     const { config } = resolveGuildhallConfig([
-      { source: 'test.jsonc', text: '{ "agents": { "arbiter": true } }' },
+      { source: 'test.jsonc', text: '{ "agents": { "arbiter": false } }' },
     ]);
     const { deps, changed } = fixture(PLAN, { guildhallConfig: config });
-    const { graph } = await flagNode(deps, changed);
-    const next = await graph.execute({ action: 'next' }, { sessionID: 'gm' });
-    expect(next.output).toContain('review: a agent=arbiter');
-    const out = await graph.execute(
-      { action: 'review', nodeId: 'a', verdict: 'approve', summary: 'arbiter checked' },
-      { sessionID: 'arbiter-session' },
-    );
-    expect(out.output).toContain('node a: review approved by arbiter');
+    const { outcome } = await flagNode(deps, changed);
+    expect(outcome.output).toContain('node a: done (review unavailable: arbiter disabled)');
+    expect(fold(deps).nodes.a!.state.state).toBe('done');
   });
 
   it('reviews are only accepted for nodes awaiting review', async () => {
@@ -241,15 +235,16 @@ nodes:
   });
 
   it('parses a review brief head for tier picking', () => {
-    const parsed = parseBriefPrompt('# Review a (reviewer, deep tier)\n\nbody');
+    const parsed = parseBriefPrompt('# Review a (arbiter, deep tier)\n\nbody');
     expect(parsed?.nodeId).toBe('a');
     expect(parsed?.tier).toBe('deep');
   });
 
-  it('settles done without review when reviewer and arbiter are both disabled', async () => {
+  it('the legacy agents.reviewer alias disables the arbiter and settles done without review', async () => {
     const { config } = resolveGuildhallConfig([
       { source: 'test.jsonc', text: '{ "agents": { "reviewer": false } }' },
     ]);
+    expect(config.agents.arbiter).toBe(false);
     const { deps, changed } = fixture(PLAN, { guildhallConfig: config });
     const { outcome } = await flagNode(deps, changed);
     expect(outcome.output).toContain('review unavailable');

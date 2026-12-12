@@ -198,7 +198,7 @@ describe('registration and shadowing', () => {
         resolveGuildhallConfig([
           { source: 'c.jsonc', text: '{ "skills": { "guildmaster": ["interview"] } }' },
         ]).config.skills,
-        ['guildmaster', 'scout', 'construct', 'reviewer'],
+        ['guildmaster', 'scout', 'construct'],
       ),
     });
     // Guildmaster narrowed to interview; Construct (enabled) keeps its
@@ -258,7 +258,6 @@ describe('skills grants config', () => {
       guildmaster: ['interview', 'to-graph', 'handoff'],
       scout: [],
       construct: ['tdd', 'verify'],
-      reviewer: [],
       arbiter: ['verify'],
       cartographer: ['interview', 'to-graph'],
     });
@@ -321,11 +320,11 @@ describe('skills grants config', () => {
     // existing default grants it), so it resolves to no agent until a user
     // grants it explicitly — see the opt-in test below.
     expect([...grantedSkillNames(grants)]).not.toContain('debug');
-    for (const agent of ['guildmaster', 'scout', 'construct', 'reviewer', 'arbiter', 'cartographer']) {
+    for (const agent of ['guildmaster', 'scout', 'construct', 'arbiter', 'cartographer']) {
       expect(skillsForAgent(grants, agent)).not.toContain('debug');
     }
-    // Guildmaster and Cartographer off: only Construct's grants remain.
-    expect([...grantedSkillNames(grants, ['scout', 'construct', 'reviewer'])].sort()).toEqual([
+    // Guildmaster, Arbiter and Cartographer off: only Construct's grants remain.
+    expect([...grantedSkillNames(grants, ['scout', 'construct'])].sort()).toEqual([
       'tdd',
       'verify',
     ]);
@@ -499,11 +498,11 @@ describe('plugin wiring', () => {
     });
     expect(noGuildmaster.added.map((skill) => skill.name)).toEqual(['tdd', 'verify']);
 
-    // Neither default-granting agent enabled (Arbiter/Cartographer are off
-    // by default): nothing bundled stays granted, so nothing registers.
+    // No default-granting agent enabled (Cartographer is off by default):
+    // nothing bundled stays granted, so nothing registers.
     const noGrantingAgent = await setupWithSkills({
       configText:
-        '{ "integrations": { "sandbox": "off" }, "agents": { "guildmaster": false, "construct": false } }',
+        '{ "integrations": { "sandbox": "off" }, "agents": { "guildmaster": false, "construct": false, "arbiter": false } }',
     });
     expect(noGrantingAgent.added).toEqual([]);
 
