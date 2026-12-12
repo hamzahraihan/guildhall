@@ -67,14 +67,14 @@ Registration is `transform(editor, callback)` for each domain and `hook(name, ca
   single-writes. `/stop` against an already-finished run appends nothing.
 - **Independent review (verified live, issue #10, 2026-12-09):** flagged
   `done` verdicts (risk high, no done command, or an unsandboxed run) park in
-  `verifying`; `guild_graph next` emits `review: <id>
-  agent=<reviewer|arbiter>`. The reviewer is a separate read-only subagent
+  `verifying`; `guild_graph next` emits `review: <id> agent=arbiter`. The
+  arbiter is the sole, default-on reviewer: a separate read-only subagent
   registered through the agent editor exactly like the other Guildhall
   agents (no further host surface needed); it gets the original brief,
   report, changed paths, and done evidence as data blocks and records its
   verdict via a `guild_graph` action. Approve completes the node, reject
-  fails it. The opt-in `arbiter` agent replaces the built-in reviewer when
-  `agents.arbiter` is set in `guildhall.jsonc`.
+  fails it. The former built-in `reviewer` agent was removed;
+  `agents.reviewer` remains as a deprecated alias mapping onto `arbiter`.
 - **Launch hooks (verified live, issue #11, 2026-12-10):** the
   `execute.after` tool hook's result is mutable in place - replacing a
   node-attributed call's oversized (>32 KB) output with a truncated head
@@ -148,9 +148,9 @@ projects: bare (`{}` config) and with the guildhall plugin entry added.
 Tool schemas have no debug dump; they are counted from the exact shipped
 definitions (name + description + input/output schema JSON). The enforced
 gate (`src/adapter/coldstart.ts`, `test/coldstart.test.ts`) charges each
-agent's description + full system prompt and both tool schemas: **1,843
-tokens** (eight agents since Artificer and Chronicler joined, default on like
-Scout/Construct; Cartographer and Arbiter stay opt-in;
+agent's description + full system prompt and both tool schemas: **1,719
+tokens** (seven agents since Artificer and Chronicler joined, default on like
+Scout/Construct; Cartographer stays opt-in;
 the gate test enforces ≤ 3,000). The live host-serialized delta is larger because it also carries
 JSON field names and permission rules:
 
@@ -163,8 +163,8 @@ JSON field names and permission rules:
 | **Total live delta** | **1,092** |
 
 Budget (spec section 13): at most 3,000 tokens over bare OpenCode. Both the
-gate count (1,843) and the live delta (1,092) are within budget; headroom is
-~1,157 tokens for the `/plan`, `/execute` and `/quest` command templates
+gate count (1,719) and the live delta (1,092) are within budget; headroom is
+~1,281 tokens for the `/plan`, `/execute` and `/quest` command templates
 (#5, #6), which the gate will catch if they grow. Skills contribute 0 (the
 plugin registers none). Caveat: the shared service kept the plugin's agents
 registered in a project after the plugin entry was removed from its config,

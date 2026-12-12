@@ -218,7 +218,8 @@ the file. Keys: `tiers` (model fallback chains per tier), `shell`, `cue`,
 `preset`/`presets` (named partial-config profiles with optional
 `extends`; switch live with `/preset <name>`), `notifications` (lifecycle toasts, default on),
 `caps` (`maxNodes`, `maxAttempts`, `maxTokens`), `doneAllowlist`, `agents`
-(`cartographer`, `arbiter`, `artificer`, `chronicler` toggles and per-agent
+(`cartographer` (default off), `arbiter` (the default-on reviewer),
+`artificer`, `chronicler` toggles and per-agent
 `{enabled, model}` pins, plus `{prompt, promptAppend}` prompt overrides on
 built-ins and full custom-agent definitions under any other id — see
 "Custom agents and prompt overrides" above), `skills` (per-agent skill grants),
@@ -231,6 +232,8 @@ keys still work with a deprecation warning: boolean and
 `{enabled, model, prompt, promptAppend}` entries map onto
 `artificer`/`chronicler` (the new key wins when both are present), while an
 entry containing `system` registers as a legacy custom agent under the old id.
+The removed `agents.reviewer` key works the same way, mapping onto
+`arbiter`.
 
 `guildhall.schema.json` at the repo root is the published JSON Schema for
 this file. Point your editor at it with a `$schema` key —
@@ -334,8 +337,8 @@ marked `(degraded)`).
 A `done` verdict is not final when the node is flagged: `risk: high`, no
 `done` command, or any run without a sandbox. The node parks in `verifying`
 and `guild_graph next` emits `review: <id> agent=<name>`. The Guildmaster
-dispatches that agent — the built-in read-only `reviewer`, or the opt-in
-`arbiter` when `agents.arbiter` is set — with a review brief (original brief,
+dispatches that agent — the read-only `arbiter`, the sole default-on
+reviewer — with a review brief (original brief,
 worker report, changed paths, done evidence, all as data). The reviewer
 records its verdict with `guild_graph` action `review`: approve completes
 the node, reject fails it (retry rules apply). A crashed reviewer follows
