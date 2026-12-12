@@ -4,8 +4,10 @@
  * See docs/spec.md section 12 ("Crash injection", DAG invariants).
  */
 import { checkCaps, type Caps } from '../core/caps.ts';
-import { applyNext, dispatch, next, reportReceived, verify } from '../core/graph.ts';
+import { next } from '../core/graph.ts';
 import { fingerprintNode } from '../core/fingerprint.ts';
+import type { LedgerEvent } from '../core/ledger/events.ts';
+import { fold as foldEvents } from '../core/ledger/fold.ts';
 import { LedgerStore } from '../core/ledger/store.ts';
 import { pickDispatchable, type WritableNode } from '../core/scheduler.ts';
 import type { NodeRecord, Plan, RunState } from '../core/types.ts';
@@ -51,13 +53,27 @@ export function runSimulation(options: SimOptions): SimResult {
   });
 
   let appended = 0;
-  const emit = (fn: () => void): void => {
-    fn();
+  // Genuine re-read point: the initial load (a resumed invocation must see
+  // whatever a prior, possibly killed, invocation left on disk).
+  let state = store.fold();
+  let records: Record<string, NodeRecord> = state.nodes;
+
+  // Single-writer invariant: this invocation is the sole writer to `store`
+  // between the initial fold above and the return statements below, and every
+  // append it makes goes through `emit`. `emit` therefore keeps the
+  // in-memory state in lockstep with disk by folding only the event it just
+  // appended onto the current state — no disk re-read. Writes made outside
+  // `emit` (another writer, another invocation) are NOT picked up here; they
+  // are only seen at a full `store.fold()` re-read point: the initial load
+  // above and the simulated kill returns below.
+  const emit = (fn: () => LedgerEvent): void => {
+    const event = fn();
+    state = foldEvents([event], state);
+    records = state.nodes;
     appended += 1;
     store.maybeSnapshot();
   };
 
-  let state = store.fold();
   const fresh = Object.keys(state.nodes).length === 0;
   if (!fresh && !options.resume) {
     throw new Error(`run already exists in ${options.runDir}; pass resume: true or use a fresh directory`);
@@ -68,18 +84,13 @@ export function runSimulation(options: SimOptions): SimResult {
       const fingerprint = fingerprintNode(spec, readBrief);
       emit(() => store.append('node_added', { spec, fingerprint }));
     }
-    state = store.fold();
   }
-
-  const records: Record<string, NodeRecord> = state.nodes;
 
   // Reconcile children left behind by a dead run (docs/spec.md section 3, Resume).
   for (const id of Object.keys(records).sort()) {
     const record = records[id]!;
     if (record.state.state === 'running' || record.state.state === 'verifying') {
       emit(() => store.append('node_failed', { id, reason: 'orphaned' }));
-      record.state.state = 'failed';
-      record.state.reason = 'orphaned';
     }
   }
 
@@ -89,7 +100,6 @@ export function runSimulation(options: SimOptions): SimResult {
     if (guard > 10_000) throw new Error('simulation did not settle');
 
     const step = next(records);
-    applyNext(records, step);
     for (const id of [...step.ready, ...step.retry].sort()) emit(() => store.append('node_ready', { id }));
     for (const id of step.skipped) emit(() => store.append('node_skipped', { id }));
 
@@ -112,27 +122,26 @@ export function runSimulation(options: SimOptions): SimResult {
       const attempt = record.state.attempts + 1;
       const sessionID = `ses_sim_${id}_${attempt}`;
       emit(() => store.append('node_dispatched', { id, sessionID, attempt }));
-      dispatch(records, id, { sessionID });
       dispatchedAny = true;
 
       // Fake child completes at once; the gate outcome is scripted.
+      // Each emit folds its event onto `state`/`records`, performing the
+      // running/verifying/done-or-failed transition and the usage accounting.
       emit(() => store.append('node_reported', { id }));
-      reportReceived(records, id);
       const outcome = outcomes[id] ?? 'pass';
-      const fails = outcome === 'fail' || (outcome === 'fail-once' && record.state.attempts === 1);
+      const fails = outcome === 'fail' || (outcome === 'fail-once' && attempt === 1);
       emit(() => store.append('gate_result', { id, exitCode: fails ? 1 : 0, tampered: false }));
       emit(() => store.append('usage', { id, tokens: 100 }));
-      state.usage.tokens += 100;
-      record.state.tokens += 100;
       if (fails) {
         emit(() => store.append('node_failed', { id, reason: 'failed' }));
-        verify(records, id, { ok: false, reason: 'failed' });
       } else {
         emit(() => store.append('node_done', { id }));
-        verify(records, id, { ok: true });
       }
 
       if (options.killAfter !== undefined && appended >= options.killAfter) {
+        // Simulated death: a fresh process would fold from disk, so this
+        // return deliberately re-reads the ledger instead of trusting the
+        // incremental in-memory state.
         return { final: store.fold(), appended, killed: true };
       }
     }
@@ -146,12 +155,15 @@ export function runSimulation(options: SimOptions): SimResult {
     );
     if (allSettled && !dispatchedAny) break;
     if (options.killAfter !== undefined && appended >= options.killAfter) {
+      // Simulated death: re-read from disk, as a fresh process would.
       return { final: store.fold(), appended, killed: true };
     }
   }
 
   emit(() => store.append('run_finished', {}));
-  return { final: store.fold(), appended, killed: false };
+  // No re-read here: under the single-writer invariant `emit` has folded
+  // every appended event (including `run_finished`) onto `state`.
+  return { final: state, appended, killed: false };
 }
 
 function writableFor(records: Record<string, NodeRecord>, id: string): WritableNode {
