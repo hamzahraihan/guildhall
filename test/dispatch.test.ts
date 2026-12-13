@@ -11,6 +11,7 @@ import { describe, expect, it } from 'vitest';
 import {
   TierDispatchTracker,
   extractSessionID,
+  hasAgentModelChains,
   parseBriefPrompt,
   resolveChainPick,
 } from '../src/adapter/dispatch.ts';
@@ -25,7 +26,13 @@ import {
 import { resolveGuildhallConfig } from '../src/core/config.ts';
 import { DONE_TIMEOUT_MS } from '../src/core/done-policy.ts';
 import { LedgerStore } from '../src/core/ledger/store.ts';
-import { chainExhausted, pickForFailureCount, providerFailureCounts } from '../src/core/tiers.ts';
+import {
+  agentModelChainFor,
+  buildDispatchChain,
+  chainExhausted,
+  pickForFailureCount,
+  providerFailureCounts,
+} from '../src/core/tiers.ts';
 
 const PLAN = `# Plan
 
@@ -87,8 +94,9 @@ async function until(fn: () => boolean): Promise<void> {
 describe('brief parsing and session extraction', () => {
   it('reads node id, tier and plan name from a brief prompt', () => {
     const brief = '# Task a (construct, standard tier)\nGoal: x\nWhen you report, pass plan: "demo" to guild_report.';
-    expect(parseBriefPrompt(brief)).toEqual({ nodeId: 'a', tier: 'standard', planName: 'demo' });
-    expect(parseBriefPrompt('# Task s (scout, fast tier)')).toEqual({ nodeId: 's', tier: 'fast' });
+    expect(parseBriefPrompt(brief)).toEqual({ nodeId: 'a', role: 'construct', tier: 'standard', planName: 'demo' });
+    expect(parseBriefPrompt('# Task s (scout, fast tier)')).toEqual({ nodeId: 's', role: 'scout', tier: 'fast' });
+    expect(parseBriefPrompt('# Review a (arbiter, deep tier)')).toEqual({ nodeId: 'a', role: 'arbiter', tier: 'deep' });
     expect(parseBriefPrompt('just a prompt')).toBeUndefined();
   });
 
@@ -180,6 +188,152 @@ describe('tier chain picking', () => {
     });
     expect(step).toEqual({ model: 'm2', delayMs: 7, exhausted: false });
     expect(sleeps).toEqual([7]);
+  });
+});
+
+describe('combined agent ++ tier dispatch chains', () => {
+  const TIER_TEXT =
+    '{ "tiers": { "standard": { "models": ["m1", "m2"], "backoffMs": [7], "exhaustedBackoffMs": 99 } } }';
+
+  function depsWithChains(configText: string, agentModelChains: Record<string, readonly string[]>): GuildToolDeps {
+    const { deps } = fixture();
+    const config = resolveGuildhallConfig([{ source: 'test.jsonc', text: configText }]).config;
+    return {
+      ...deps,
+      guildhallConfig: { ...config, agentModelChains } as unknown as NonNullable<GuildToolDeps['guildhallConfig']>,
+    };
+  }
+
+  function seedProviderFailures(deps: GuildToolDeps, nodeId: string, count: number): void {
+    mkdirSync(deps.runDir, { recursive: true });
+    const store = openLedger(deps);
+    for (let i = 0; i < count; i += 1) {
+      store.append('node_failed', { id: nodeId, reason: 'provider', sessionID: `ses_seed_${i}`, message: '429' });
+    }
+  }
+
+  const noopSleep = async (_ms: number): Promise<void> => undefined;
+
+  it('builds the combined chain deduped in order, tier backoff passed through unchanged', () => {
+    const chain = buildDispatchChain(['a1', 'm1', 'a2'], { models: ['m1', 'm2'], backoffMs: [7], exhaustedBackoffMs: 99 });
+    expect(chain).toEqual({ models: ['a1', 'm1', 'a2', 'm2'], backoffMs: [7], exhaustedBackoffMs: 99 });
+    expect(buildDispatchChain(undefined, undefined)).toEqual({ models: [] });
+    expect(buildDispatchChain(['a1'], undefined)).toEqual({ models: ['a1'] });
+    expect(buildDispatchChain(undefined, { models: ['m1'] })).toEqual({ models: ['m1'] });
+  });
+
+  it('reads agent chains for built-ins and customs, undefined for unknown agents and string pins', () => {
+    const deps = depsWithChains('{}', { construct: ['a1', 'a2'], arbiter: ['r1'] });
+    const config = {
+      ...deps.guildhallConfig!,
+      // An array-valued custom definition model is a chain even without an
+      // agentModelChains entry (constructed directly, not via the resolver).
+      customAgents: {
+        customx: { description: 'X.', system: 'X.', mode: 'subagent', enabled: true, model: ['cx1', 'cx2'] },
+      },
+    } as unknown as NonNullable<GuildToolDeps['guildhallConfig']>;
+    expect(agentModelChainFor(config, 'construct')).toEqual(['a1', 'a2']);
+    expect(agentModelChainFor(config, 'arbiter')).toEqual(['r1']);
+    expect(agentModelChainFor(config, 'customx')).toEqual(['cx1', 'cx2']);
+    expect(agentModelChainFor(config, 'no-such-agent')).toBeUndefined();
+    // A plain string pin alone is not a chain (tier-only behavior preserved).
+    const pinned = depsWithChains('{ "agents": { "construct": { "model": "opencode/pinned" } } }', {});
+    expect(agentModelChainFor(pinned.guildhallConfig, 'construct')).toBeUndefined();
+    expect(hasAgentModelChains(config)).toBe(true);
+    expect(hasAgentModelChains(pinned.guildhallConfig)).toBe(false);
+    expect(hasAgentModelChains(undefined)).toBe(false);
+  });
+
+  it('walks agent chain then tier chain by provider-failure count', async () => {
+    const deps = depsWithChains(TIER_TEXT, { construct: ['a1', 'a2'] });
+    const parsed = { nodeId: 'a', role: 'construct', tier: 'standard' } as const;
+
+    // failures=0 -> agent head, no delay.
+    expect(await resolveChainPick(deps, parsed, noopSleep, 'construct')).toEqual({
+      model: 'a1',
+      delayMs: 0,
+      exhausted: false,
+    });
+
+    // failures=1 -> agent[1], delayed by backoffMs[0] (step into combined index 1).
+    seedProviderFailures(deps, 'a', 1);
+    const sleeps: number[] = [];
+    const step1 = await resolveChainPick(deps, parsed, async (ms) => { sleeps.push(ms); }, 'construct');
+    expect(step1).toEqual({ model: 'a2', delayMs: 7, exhausted: false });
+    expect(sleeps).toEqual([7]);
+
+    // failures=len(agentChain)=2 -> tier[0]; backoffMs[1] is unset, so no delay.
+    seedProviderFailures(deps, 'a', 1);
+    expect(await resolveChainPick(deps, parsed, noopSleep, 'construct')).toEqual({
+      model: 'm1',
+      delayMs: 0,
+      exhausted: false,
+    });
+
+    // failures=3 -> tier[1].
+    seedProviderFailures(deps, 'a', 1);
+    expect((await resolveChainPick(deps, parsed, noopSleep, 'construct')).model).toBe('m2');
+
+    // failures=4=len(combined) -> exhausted, with the tier exhausted backoff.
+    seedProviderFailures(deps, 'a', 1);
+    expect(await resolveChainPick(deps, parsed, noopSleep, 'construct')).toEqual({
+      delayMs: 99,
+      exhausted: true,
+    });
+  });
+
+  it('exhausts an agent-only chain with no tier configured', async () => {
+    const deps = depsWithChains('{}', { construct: ['a1', 'a2'] });
+    const parsed = { nodeId: 'a', role: 'construct', tier: 'standard' } as const;
+    expect((await resolveChainPick(deps, parsed, noopSleep, 'construct')).model).toBe('a1');
+    seedProviderFailures(deps, 'a', 2);
+    expect(await resolveChainPick(deps, parsed, noopSleep, 'construct')).toEqual({
+      delayMs: 0,
+      exhausted: true,
+    });
+  });
+
+  it('keeps tier-only behavior byte-identical when no agent chain applies', async () => {
+    const deps = depsWithChains(TIER_TEXT, {});
+    const parsed = { nodeId: 'a', role: 'construct', tier: 'standard' } as const;
+    expect(await resolveChainPick(deps, parsed, noopSleep, 'construct')).toEqual({
+      model: 'm1',
+      delayMs: 0,
+      exhausted: false,
+    });
+    seedProviderFailures(deps, 'a', 1);
+    expect(await resolveChainPick(deps, parsed, noopSleep, 'construct')).toEqual({
+      model: 'm2',
+      delayMs: 7,
+      exhausted: false,
+    });
+    // Both chains empty/absent: exact pass-through, even with an agent id.
+    const bare = depsWithChains('{}', {});
+    expect(await resolveChainPick(bare, parsed, noopSleep, 'construct')).toEqual({ delayMs: 0, exhausted: false });
+    expect(await resolveChainPick(bare, parsed, noopSleep)).toEqual({ delayMs: 0, exhausted: false });
+  });
+
+  it('hits the arbiter chain for a review brief (role fallback and explicit agent)', async () => {
+    const deps = depsWithChains(TIER_TEXT, { construct: ['a1'], arbiter: ['r1', 'r2'] });
+    const parsed = parseBriefPrompt('# Review a (arbiter, standard tier)')!;
+    expect(parsed.role).toBe('arbiter');
+    // No explicit agent id: the parsed role routes to the arbiter chain.
+    expect((await resolveChainPick(deps, parsed, noopSleep)).model).toBe('r1');
+    expect((await resolveChainPick(deps, parsed, noopSleep, 'arbiter')).model).toBe('r1');
+    seedProviderFailures(deps, 'a', 1);
+    expect((await resolveChainPick(deps, parsed, noopSleep)).model).toBe('r2');
+  });
+
+  it('looks up a custom agent id chain by its registered id', async () => {
+    const deps = depsWithChains(TIER_TEXT, { 'docs-scout': ['c1', 'c2'] });
+    const parsed = { nodeId: 'a', role: 'docs-scout', tier: 'standard' } as const;
+    expect((await resolveChainPick(deps, parsed, noopSleep, 'docs-scout')).model).toBe('c1');
+    seedProviderFailures(deps, 'a', 1);
+    expect((await resolveChainPick(deps, parsed, noopSleep, 'docs-scout')).model).toBe('c2');
+    // failures=2 exhausts the combined head start at tier[0] only after the
+    // agent chain ends — here it lands on tier[0], never re-reading c1.
+    seedProviderFailures(deps, 'a', 1);
+    expect((await resolveChainPick(deps, parsed, noopSleep, 'docs-scout')).model).toBe('m1');
   });
 });
 
@@ -316,7 +470,7 @@ describe('plugin tier-dispatch wiring', () => {
           messageID: 'm2',
           input: { prompt: brief.output },
         } as never),
-      ).rejects.toThrow(/tier chain exhausted for node a/);
+      ).rejects.toThrow(/model chain exhausted for node a/);
     } finally {
       cleanup?.();
       pushEvent(null);

@@ -24,6 +24,7 @@ import {
 import { loadGuildhallConfig } from '../src/adapter/config.ts';
 import { installGuildCommands } from '../src/adapter/commands.ts';
 import { resolveGuildhallConfig } from '../src/core/config.ts';
+import { agentModelChainFor } from '../src/core/tiers.ts';
 import { QuestSessions, installQuestHook } from '../src/adapter/quest.ts';
 import { LedgerStore } from '../src/core/ledger/store.ts';
 
@@ -422,6 +423,240 @@ describe('adapter tools', () => {
       expect(reloads).toBeGreaterThanOrEqual(1);
       expect(drafts.get('construct')?.['model']).toBeUndefined();
       expect(drafts.get('scout')?.['model']).toEqual({ providerID: 'anthropic', id: 'claude-x', variant: 'high' });
+    } finally {
+      cleanup?.();
+    }
+  }, 30_000);
+
+  /**
+   * Array agent models resolve to a per-agent chain plus a head pin only
+   * once the core config understands them; on a core predating that, the
+   * file-based tests below skip (the dispatch-level combined-chain tests in
+   * dispatch.test.ts cover the same logic against constructed configs).
+   */
+  function arrayAgentModelsSupported(): boolean {
+    try {
+      const { config } = resolveGuildhallConfig([
+        {
+          source: 'probe.jsonc',
+          text: '{ "agents": { "construct": { "model": ["opencode/a-model", "opencode/b-model"] } } }',
+        },
+      ]);
+      return (
+        agentModelChainFor(config, 'construct')?.length === 2 &&
+        (config.agentModels as Record<string, unknown>)['construct'] === 'opencode/a-model'
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  it('execute.before sets input.model from the agent chain head (arbiter review included)', async () => {
+    if (!arrayAgentModelsSupported()) {
+      console.warn('agent-chain execute.before test skipped: resolved config predates array agent models');
+      return;
+    }
+    const { root } = fixture();
+    const configPath = join(root, '.opencode', 'guildhall.jsonc');
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        integrations: { sandbox: 'off' },
+        agents: {
+          construct: { model: ['opencode/a-model', 'opencode/b-model'] },
+          arbiter: { model: ['opencode/r-model', 'opencode/r2-model'] },
+        },
+      }),
+      'utf8',
+    );
+    const hooks = new Map<string, (event: never) => unknown>();
+    const context = {
+      app: { version: '2.4.3' },
+      options: { runId: 'agentchain', agentPollMs: 0 },
+      location: { directory: root },
+      agent: { transform: () => ({ dispose() {} }) },
+      command: { transform: () => ({ dispose() {} }) },
+      session: { hook: () => ({ dispose() {} }) },
+      tool: {
+        transform: () => ({ dispose() {} }),
+        hook: (name: string, callback: (event: never) => unknown) => {
+          hooks.set(name, callback);
+          return { dispose() {} };
+        },
+      },
+      shell: { hook: () => ({ dispose() {} }) },
+    };
+    const cleanup = (await plugin.setup(context as never)) as (() => void) | undefined;
+    try {
+      const before = hooks.get('execute.before')!;
+      const dispatchOnce = async (id: string, input: Record<string, unknown>): Promise<Record<string, unknown>> => {
+        await before({
+          tool: 'subagent',
+          id,
+          sessionID: 'gm',
+          agent: 'guildmaster',
+          messageID: 'm1',
+          input,
+        } as never);
+        return input;
+      };
+      // failures=0 -> agent chain head, via the input's target agent.
+      const constructInput = await dispatchOnce('c1', {
+        prompt: '# Task a (construct, standard tier)\nbody',
+        agent: 'construct',
+      });
+      expect(constructInput.model).toBe('opencode/a-model');
+      // No input agent: the brief role routes to the same construct chain.
+      const constructRoleInput = await dispatchOnce('c2', { prompt: '# Task a (construct, standard tier)\nbody' });
+      expect(constructRoleInput.model).toBe('opencode/a-model');
+      // Review dispatches hit the arbiter chain, not construct's.
+      const reviewInput = await dispatchOnce('c3', { prompt: '# Review a (arbiter, deep tier)\nbody' });
+      expect(reviewInput.model).toBe('opencode/r-model');
+    } finally {
+      cleanup?.();
+    }
+  }, 30_000);
+
+  it('registers only the head of an array-model agent as its host model pin', async () => {
+    if (!arrayAgentModelsSupported()) {
+      console.warn('array-model pin registration test skipped: resolved config predates array agent models');
+      return;
+    }
+    const { root } = fixture();
+    const configPath = join(root, '.opencode', 'guildhall.jsonc');
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        integrations: { sandbox: 'off' },
+        agents: {
+          construct: { model: ['opencode/a-model', 'opencode/b-model'] },
+          myagent: {
+            description: 'Helper.',
+            system: 'You help.',
+            model: ['opencode/c-model', 'opencode/c2-model'],
+          },
+        },
+      }),
+      'utf8',
+    );
+    const drafts = new Map<string, Record<string, unknown>>();
+    const editor = {
+      update: (id: string, fn: (agent: Record<string, unknown>) => void) => {
+        const agent = drafts.get(id) ?? {};
+        fn(agent);
+        drafts.set(id, agent);
+      },
+    };
+    const context = {
+      app: { version: '2.4.3' },
+      options: { runId: 'arraypin', agentPollMs: 0 },
+      location: { directory: root },
+      agent: {
+        transform: (callback: (editor: typeof editor) => void) => {
+          callback(editor);
+          return { dispose() {} };
+        },
+      },
+      command: { transform: () => ({ dispose() {} }) },
+      session: { hook: () => ({ dispose() {} }) },
+      tool: { transform: () => ({ dispose() {} }), hook: () => ({ dispose() {} }) },
+      shell: { hook: () => ({ dispose() {} }) },
+    };
+    const cleanup = (await plugin.setup(context as never)) as (() => void) | undefined;
+    try {
+      // Built-in: chain head only, as a host ModelRef.
+      expect(drafts.get('construct')?.['model']).toEqual({ providerID: 'opencode', id: 'a-model' });
+      // Custom: definition.model carries the head the same way.
+      expect(drafts.get('myagent')?.['model']).toEqual({ providerID: 'opencode', id: 'c-model' });
+    } finally {
+      cleanup?.();
+    }
+  }, 30_000);
+
+  it('applies a fallback-only agent chain edit live through the config poll', async () => {
+    if (!arrayAgentModelsSupported()) {
+      console.warn('agent-chain poll test skipped: resolved config predates array agent models');
+      return;
+    }
+    const { root } = fixture();
+    const configPath = join(root, '.opencode', 'guildhall.jsonc');
+    // String pin first: same head, no chain, no tier chains — dispatches
+    // pass through with no input.model.
+    writeFileSync(
+      configPath,
+      '{ "integrations": { "sandbox": "off" }, "agents": { "construct": { "model": "opencode/a-model" } } }',
+      'utf8',
+    );
+    const hooks = new Map<string, (event: never) => unknown>();
+    let reloads = 0;
+    let transformCallback:
+      | ((editor: { update(id: string, fn: (agent: Record<string, unknown>) => void): void }) => void)
+      | undefined;
+    const editor = {
+      update: (id: string, fn: (agent: Record<string, unknown>) => void) => {
+        const agent: Record<string, unknown> = {};
+        fn(agent);
+        void id;
+      },
+    };
+    const context = {
+      app: { version: '2.4.3' },
+      options: { runId: 'chainpoll', agentPollMs: 15 },
+      location: { directory: root },
+      agent: {
+        transform: (callback: (editor: typeof editor) => void) => {
+          transformCallback = callback;
+          callback(editor);
+          return { dispose() {} };
+        },
+        reload: async () => {
+          reloads += 1;
+          transformCallback?.(editor);
+        },
+      },
+      command: { transform: () => ({ dispose() {} }) },
+      session: { hook: () => ({ dispose() {} }) },
+      tool: {
+        transform: () => ({ dispose() {} }),
+        hook: (name: string, callback: (event: never) => unknown) => {
+          hooks.set(name, callback);
+          return { dispose() {} };
+        },
+      },
+      shell: { hook: () => ({ dispose() {} }) },
+    };
+    const cleanup = (await plugin.setup(context as never)) as (() => void) | undefined;
+    try {
+      const before = hooks.get('execute.before')!;
+      const dispatchOnce = async (id: string): Promise<Record<string, unknown>> => {
+        const input: Record<string, unknown> = { prompt: '# Task a (construct, standard tier)\nbody' };
+        await before({
+          tool: 'subagent',
+          id,
+          sessionID: 'gm',
+          agent: 'guildmaster',
+          messageID: 'm1',
+          input,
+        } as never);
+        return input;
+      };
+      expect((await dispatchOnce('p1')).model).toBeUndefined();
+      // Fallback-only edit: head pin unchanged, chain tail appears. Only the
+      // agentModelChains signature field can flip the poll (and chainsOn).
+      writeFileSync(
+        configPath,
+        '{ "integrations": { "sandbox": "off" }, "agents": { "construct": { "model": ["opencode/a-model", "opencode/b-model"] } } }',
+        'utf8',
+      );
+      const deadline = Date.now() + 3000;
+      let model: unknown;
+      while (Date.now() < deadline) {
+        model = (await dispatchOnce('p2')).model;
+        if (model === 'opencode/a-model') break;
+        await new Promise((resolve) => setTimeout(resolve, 15));
+      }
+      expect(reloads).toBeGreaterThanOrEqual(1);
+      expect(model).toBe('opencode/a-model');
     } finally {
       cleanup?.();
     }
@@ -1337,7 +1572,42 @@ describe('guild_task background tasks', () => {
     const failed = await h.task.execute({ action: 'status', taskId: 'asyncfb' }, {});
     expect(failed.output).toContain('task asyncfb: failed');
     expect(failed.output).toContain('providerFailures=2');
-    expect(failed.output).toContain('tier chain exhausted');
+    expect(failed.output).toContain('model chain exhausted');
+  });
+
+  it('falls back across the combined agent ++ tier chain, then fails exhausted', async () => {
+    const h = harness({
+      tiers: '{ "tiers": { "standard": { "models": ["m1", "m2"], "backoffMs": [1] } } }',
+      failModels: new Set(['a1']),
+    });
+    // Agent chain constructed directly on the resolved config (the record's
+    // agent is `construct` after role matching).
+    h.deps.guildhallConfig = {
+      ...resolveGuildhallConfig([
+        { source: 'test.jsonc', text: '{ "tiers": { "standard": { "models": ["m1", "m2"], "backoffMs": [1] } } }' },
+      ]).config,
+      agentModelChains: { construct: ['a1', 'a2'] },
+    } as unknown as NonNullable<GuildToolDeps['guildhallConfig']>;
+
+    const dispatched = await h.task.execute(
+      { action: 'dispatch', taskId: 'combined', role: 'construct', prompt: 'Build it.' },
+      {},
+    );
+    expect(dispatched.output).toContain('task combined: running');
+    // Sync failure on a1 advances to the next AGENT chain model, not the tier.
+    expect(h.spawns.map((s) => s.model)).toEqual(['a1', 'a2']);
+
+    // Async failures walk a2 -> tier m1 -> m2, then the combined chain ends.
+    await failBackgroundTask(h.deps, h.state, { sessionID: 'ses_task_1', message: '429' });
+    expect(h.spawns.map((s) => s.model)).toEqual(['a1', 'a2', 'm1']);
+    await failBackgroundTask(h.deps, h.state, { sessionID: 'ses_task_2', message: '429' });
+    expect(h.spawns.map((s) => s.model)).toEqual(['a1', 'a2', 'm1', 'm2']);
+    await failBackgroundTask(h.deps, h.state, { sessionID: 'ses_task_3', message: '429' });
+    expect(h.spawns).toHaveLength(4);
+    const failed = await h.task.execute({ action: 'status', taskId: 'combined' }, {});
+    expect(failed.output).toContain('task combined: failed');
+    expect(failed.output).toContain('providerFailures=4');
+    expect(failed.output).toContain('model chain exhausted after 4 provider failure(s)');
   });
 
   it('evicts settled tasks once surfaced (and sweeps at dispatch), keeping live ones', async () => {

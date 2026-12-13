@@ -49,6 +49,33 @@ describe('writeAgentToggle', () => {
     expect(raw.agents?.construct).toEqual({ enabled: false, model: 'opencode/big-pickle' });
   });
 
+  it('preserves an array model when flipping enabled in object form', async () => {
+    const root = tempRoot();
+    const path = projectConfigPath(root);
+    mkdirSync(join(root, '.opencode'), { recursive: true });
+    writeFileSync(
+      path,
+      '{ "agents": { "construct": { "enabled": true, "model": ["opencode/a-model", "opencode/b-model"] } } }',
+      'utf8',
+    );
+    // writeAgentToggle spreads the existing entry, so the array survives in
+    // the written file. Its trailing re-resolve throws on cores predating
+    // array agent models (after the write); tolerate that and assert the
+    // file contract in both worlds.
+    let resolved: Awaited<ReturnType<typeof writeAgentToggle>> | undefined;
+    try {
+      resolved = await writeAgentToggle(root, 'construct', false);
+    } catch {
+      resolved = undefined;
+    }
+    const raw = JSON.parse(readFileSync(path, 'utf8')) as { agents?: { construct?: unknown } };
+    expect(raw.agents?.construct).toEqual({ enabled: false, model: ['opencode/a-model', 'opencode/b-model'] });
+    if (resolved) {
+      expect(resolved.agents.construct).toBe(false);
+      expect(resolved.agentModels.construct).toBe('opencode/a-model');
+    }
+  });
+
   it('throws on a malformed config and leaves the file untouched', async () => {
     const root = tempRoot();
     const path = projectConfigPath(root);

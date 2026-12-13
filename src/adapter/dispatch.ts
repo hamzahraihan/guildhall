@@ -11,15 +11,31 @@
  * node's tier chain at the index its provider-failure count points to.
  */
 import { existsSync } from 'node:fs';
-import { pickForFailureCount, providerFailureCounts, type ChainStep, type TierChains } from '../core/tiers.ts';
+import {
+  agentModelChainFor,
+  buildDispatchChain,
+  pickForFailureCount,
+  providerFailureCounts,
+  type AgentModelChainConfigLike,
+  type ChainStep,
+  type TierChains,
+} from '../core/tiers.ts';
 import type { Tier } from '../core/types.ts';
-import { agentForRole, openStore, resolveRunDeps, type GuildToolDeps } from './tools.ts';
+import {
+  agentForRole,
+  openStore,
+  registeredCustomAgentIds,
+  resolveRunDeps,
+  type GuildToolDeps,
+} from './tools.ts';
 
 export { agentForRole };
 
 export interface ParsedBrief {
   nodeId: string;
   tier: Tier;
+  /** Role from the brief head (`# Task|Review <id> (<role>, <tier> tier)`), when parsed from one. */
+  role?: string;
   /** Named plan/run when the brief carries the pass-plan line. */
   planName?: string;
 }
@@ -34,6 +50,7 @@ export function parseBriefPrompt(prompt: string): ParsedBrief | undefined {
   const plan = PLAN_LINE.exec(prompt);
   return {
     nodeId: head[1]!,
+    role: head[2]!,
     tier: head[3] as Tier,
     ...(plan ? { planName: plan[1]! } : {}),
   };
@@ -60,6 +77,18 @@ export function parseBackgroundTaskPrompt(prompt: string): ParsedBackgroundTask 
 /** True when any tier chain names at least one model. */
 export function hasTierChains(chains: TierChains): boolean {
   return Object.values(chains).some((chain) => chain.models.length > 0);
+}
+
+/** True when any agent (built-in or custom) carries a non-empty model chain. */
+export function hasAgentModelChains(config: AgentModelChainConfigLike | null | undefined): boolean {
+  if (!config) return false;
+  const ids = new Set<string>();
+  for (const source of [config.agentModelChains, config.customAgents, config.agentModels]) {
+    if (source && typeof source === 'object') {
+      for (const id of Object.keys(source)) ids.add(id);
+    }
+  }
+  return [...ids].some((id) => (agentModelChainFor(config, id)?.length ?? 0) > 0);
 }
 
 export interface DispatchBinding {
@@ -182,15 +211,26 @@ export const defaultSleep: Sleep = (ms) => new Promise((resolve) => setTimeout(r
 /**
  * Pick the chain model for the next dispatch of this node: models[N] where N
  * is the node's provider-failure count in its run ledger, after the chain's
- * backoff for that step. Chains with no models configured pass through.
+ * backoff for that step. The chain is the combined dispatch chain (the
+ * dispatching agent's model chain first, then the tier chain — see
+ * buildDispatchChain); `agentId` names that agent, falling back to the
+ * brief's role via agentForRole when omitted. Chains with no models
+ * configured (neither agent nor tier) pass through exactly as before.
  */
 export async function resolveChainPick(
   baseDeps: GuildToolDeps,
   parsed: ParsedBrief,
   sleep: Sleep = defaultSleep,
+  agentId?: string,
 ): Promise<ChainStep> {
-  const chain = baseDeps.guildhallConfig?.tiers[parsed.tier];
-  if (!chain || chain.models.length === 0) return { delayMs: 0, exhausted: false };
+  const effectiveAgent =
+    agentId ??
+    (parsed.role ? agentForRole(parsed.role, registeredCustomAgentIds(baseDeps.guildhallConfig)) : undefined);
+  const chain = buildDispatchChain(
+    effectiveAgent ? agentModelChainFor(baseDeps.guildhallConfig, effectiveAgent) : undefined,
+    baseDeps.guildhallConfig?.tiers?.[parsed.tier],
+  );
+  if (chain.models.length === 0) return { delayMs: 0, exhausted: false };
   const deps = resolveRunDeps(baseDeps, parsed.planName ? { plan: parsed.planName } : {});
   let failures = 0;
   if (existsSync(deps.runDir)) {

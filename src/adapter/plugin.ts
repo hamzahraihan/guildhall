@@ -14,6 +14,7 @@ import { installGuildCommands, type GuildCommandsOptions } from './commands.ts';
 import {
   errorMessage,
   extractSessionID,
+  hasAgentModelChains,
   hasTierChains,
   parseBackgroundTaskPrompt,
   parseBriefPrompt,
@@ -21,6 +22,7 @@ import {
   TierDispatchTracker,
 } from './dispatch.ts';
 import {
+  agentForRole,
   agentPromptsOf,
   completeBackgroundTask,
   createGuildTools,
@@ -31,6 +33,7 @@ import {
   failBackgroundTask,
   markProviderFailure,
   openStore,
+  registeredCustomAgentIds,
   resolveRunDeps,
   stopRun,
   type AgentPromptOverrideLike,
@@ -418,7 +421,7 @@ export default Plugin.define({
     // Live tier-chain gate for the dispatch hooks below: the poll updates it
     // when chains are edited, so the synchronous tool-error path follows the
     // current chains (the session-event subscription itself is setup-only).
-    let chainsOn = hasTierChains(config.tiers);
+    let chainsOn = hasTierChains(config.tiers) || hasAgentModelChains(config);
     const registeredAgents = new Set<string>();
     const cleanups: Array<() => void> = [];
     const runId = options.runId ?? 'current';
@@ -802,6 +805,9 @@ export default Plugin.define({
         JSON.stringify({
           agents: candidate.agents,
           agentModels: candidate.agentModels,
+          // Fallback-only edits (chain tails beyond the registered head pin)
+          // leave agentModels unchanged; this field makes them apply live.
+          agentModelChains: (candidate as unknown as Record<string, unknown>)['agentModelChains'],
           customAgents: custom.customAgents,
           agentPrompts: custom.agentPrompts,
           preset: candidate.preset,
@@ -827,7 +833,7 @@ export default Plugin.define({
             toolDeps.guildhallConfig = configWithCustomAgents(fresh.config, freshCustom);
             toolDeps.caps = fresh.config.caps;
             toolDeps.doneAllowlist = fresh.config.doneAllowlist;
-            chainsOn = hasTierChains(fresh.config.tiers);
+            chainsOn = hasTierChains(fresh.config.tiers) || hasAgentModelChains(fresh.config);
             guildCommandsOptions.maxNodes = fresh.config.caps.maxNodes;
             guildCommandsOptions.presets = fresh.config.presets;
             if (options.cue === undefined) questHookOptions.cue = fresh.config.cue;
@@ -924,9 +930,17 @@ export default Plugin.define({
         const taskParsed = parseBackgroundTaskPrompt(input.prompt);
         const parsed = taskParsed ?? parseBriefPrompt(input.prompt);
         if (!parsed) return;
-        const step = await resolveChainPick(toolDeps, parsed);
+        // The dispatching host agent picks the agent chain half of the
+        // combined chain: the tool input's agent when the host named one
+        // (review dispatches target the arbiter), else the brief role's
+        // host agent (custom ids from the live resolved config).
+        const dispatchAgent =
+          typeof input.agent === 'string' && input.agent !== ''
+            ? input.agent
+            : agentForRole(parsed.role ?? '', registeredCustomAgentIds(toolDeps.guildhallConfig));
+        const step = await resolveChainPick(toolDeps, parsed, undefined, dispatchAgent);
         if (step.exhausted) {
-          throw new Error(`tier chain exhausted for node ${parsed.nodeId}; refusing to dispatch again`);
+          throw new Error(`model chain exhausted for node ${parsed.nodeId}; refusing to dispatch again`);
         }
         if (step.model !== undefined) input.model = step.model;
         tracker.remember(event.id, {
