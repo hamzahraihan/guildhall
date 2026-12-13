@@ -190,7 +190,7 @@ describe('guildhall.example.jsonc full resolve', () => {
         ]);
         expect(chainsOf(config)?.arbiter).toEqual([
           'opencode/muse-ember-1.1-free#high',
-          'sandbase/deepseek-v4.1-flash:free',
+          'sandbase/deepseek/deepseek-v4.1-flash:free',
           '100millionseek/deepseek-v4.1-flash-free',
           'opencode/mimo-v2.6-flash-free',
           'opencode/hy4-flash-free',
