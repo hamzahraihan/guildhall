@@ -517,6 +517,301 @@ describe('agent model chains', () => {
   });
 });
 
+describe('agent model variants', () => {
+  it('applies an agent-level variant to a scalar model; a scalar #suffix stays unchanged', () => {
+    const { config } = resolveGuildhallConfig([
+      {
+        source: 'c.jsonc',
+        text: '{ "agents": { "construct": { "model": "opencode/muse-ember-1.1-free", "variant": "high" }, "scout": { "model": "opencode/m#low", "variant": "high" } } }',
+      },
+    ]);
+    expect(config.agentModels).toEqual({
+      construct: 'opencode/muse-ember-1.1-free#high',
+      scout: 'opencode/m#low',
+    });
+    expect(config.agentModelChains).toEqual({
+      construct: ['opencode/muse-ember-1.1-free#high'],
+      scout: ['opencode/m#low'],
+    });
+  });
+
+  it('applies an agent-level variant to every entry of a string array model', () => {
+    const { config } = resolveGuildhallConfig([
+      {
+        source: 'c.jsonc',
+        text: '{ "agents": { "construct": { "model": ["p/a", "p/b"], "variant": "medium" } } }',
+      },
+    ]);
+    expect(config.agentModels).toEqual({ construct: 'p/a#medium' });
+    expect(config.agentModelChains).toEqual({ construct: ['p/a#medium', 'p/b#medium'] });
+  });
+
+  it('resolves model array entries mixing strings and {id, variant?} objects', () => {
+    const { config } = resolveGuildhallConfig([
+      {
+        source: 'c.jsonc',
+        text: '{ "agents": { "construct": { "model": ["p/a", { "id": "p/b", "variant": "low" }, { "id": "p/c" }, "p/d#high"] } } }',
+      },
+    ]);
+    expect(config.agentModels).toEqual({ construct: 'p/a' });
+    expect(config.agentModelChains).toEqual({ construct: ['p/a', 'p/b#low', 'p/c', 'p/d#high'] });
+  });
+
+  it('entry variant beats the agent-level variant (#suffix in an id likewise; object variant beats the #suffix)', () => {
+    const { config } = resolveGuildhallConfig([
+      {
+        source: 'c.jsonc',
+        text: '{ "agents": { "construct": { "model": [{ "id": "p/a", "variant": "low" }, "p/b#minimal", { "id": "p/c", "variant": "high" }, "p/d"], "variant": "medium" }, "scout": { "model": [{ "id": "p/a#low", "variant": "high" }], "variant": "medium" } } }',
+      },
+    ]);
+    expect(config.agentModelChains).toEqual({
+      construct: ['p/a#low', 'p/b#minimal', 'p/c#high', 'p/d#medium'],
+      scout: ['p/a#high'],
+    });
+    expect(config.agentModels).toEqual({ construct: 'p/a#low', scout: 'p/a#high' });
+  });
+
+  it('dedupes after normalization: identical provider/model#variant collapse, different variants stay distinct', () => {
+    const collapsed = resolveGuildhallConfig([
+      {
+        source: 'c.jsonc',
+        text: '{ "agents": { "construct": { "model": ["p/a#high", { "id": "p/a", "variant": "high" }, "p/a"], "variant": "high" } } }',
+      },
+    ]).config;
+    expect(collapsed.agentModelChains).toEqual({ construct: ['p/a#high'] });
+    expect(collapsed.agentModels).toEqual({ construct: 'p/a#high' });
+
+    const distinct = resolveGuildhallConfig([
+      {
+        source: 'c.jsonc',
+        text: '{ "agents": { "construct": { "model": [{ "id": "p/a", "variant": "low" }, { "id": "p/a", "variant": "high" }, "p/a"], "variant": "minimal" } } }',
+      },
+    ]).config;
+    expect(distinct.agentModelChains).toEqual({ construct: ['p/a#low', 'p/a#high', 'p/a#minimal'] });
+  });
+
+  it('resolves custom-agent variants: definition.variant mirrors the agent level and the model head is normalized', () => {
+    const { config } = resolveGuildhallConfig([
+      {
+        source: 'c.jsonc',
+        text: '{ "agents": { "proofreader": { "description": "d", "system": "s", "model": [{ "id": "p/a", "variant": "high" }, "p/b"], "variant": "low" } } }',
+      },
+    ]);
+    expect(config.customAgents['proofreader']).toEqual({
+      description: 'd',
+      system: 's',
+      mode: 'subagent',
+      model: 'p/a#high',
+      variant: 'low',
+      enabled: true,
+    });
+    expect(config.agentModels).toEqual({});
+    expect(config.agentModelChains).toEqual({ proofreader: ['p/a#high', 'p/b#low'] });
+
+    const scalar = resolveGuildhallConfig([
+      {
+        source: 'c.jsonc',
+        text: '{ "agents": { "proofreader": { "description": "d", "system": "s", "model": "p/m", "variant": "low" } } }',
+      },
+    ]).config;
+    expect(scalar.customAgents['proofreader']?.model).toBe('p/m#low');
+    expect(scalar.customAgents['proofreader']?.variant).toBe('low');
+    expect(scalar.agentModelChains).toEqual({ proofreader: ['p/m#low'] });
+
+    // A variant with no model is preserved on the definition but starts no chain.
+    const modelLess = resolveGuildhallConfig([
+      {
+        source: 'c.jsonc',
+        text: '{ "agents": { "proofreader": { "description": "d", "system": "s", "variant": "low" } } }',
+      },
+    ]).config;
+    expect(modelLess.customAgents['proofreader']?.variant).toBe('low');
+    expect(modelLess.customAgents['proofreader']?.model).toBeUndefined();
+    expect(modelLess.agentModelChains).toEqual({});
+  });
+
+  it('folds a legacy alias variant like model (built-in fold and system-bearing custom)', () => {
+    const { config, warnings } = resolveGuildhallConfig([
+      {
+        source: 'c.jsonc',
+        text: '{ "agents": { "designer": { "model": "p/d", "variant": "high" }, "observer": { "model": [{ "id": "p/o", "variant": "low" }, "p/o2"], "variant": "high" } } }',
+      },
+    ]);
+    expect(config.agentModels).toEqual({ artificer: 'p/d#high', chronicler: 'p/o#low' });
+    expect(config.agentModelChains).toEqual({ artificer: ['p/d#high'], chronicler: ['p/o#low', 'p/o2#high'] });
+    expect(config.customAgents).toEqual({});
+    expect(warnings.some((warning) => warning.includes('"agents.designer"') && warning.includes('deprecated'))).toBe(true);
+
+    const legacyCustom = resolveGuildhallConfig([
+      {
+        source: 'c.jsonc',
+        text: '{ "agents": { "reviewer": { "description": "Legacy reviewer custom.", "system": "You are the legacy reviewer.", "model": "p/r", "variant": "minimal" } } }',
+      },
+    ]).config;
+    expect(legacyCustom.customAgents['reviewer']).toEqual({
+      description: 'Legacy reviewer custom.',
+      system: 'You are the legacy reviewer.',
+      mode: 'subagent',
+      model: 'p/r#minimal',
+      variant: 'minimal',
+      enabled: true,
+    });
+    expect(legacyCustom.agentModelChains).toEqual({ reviewer: ['p/r#minimal'] });
+    expect(legacyCustom.agentModels).toEqual({});
+    expect(legacyCustom.agents.arbiter).toBe(true);
+  });
+
+  it('resolves preset variants (preset variant over a base model; preset model objects) and cross-file variant merges', () => {
+    const presetVariant = resolveGuildhallConfig([
+      {
+        source: 'c.jsonc',
+        text: '{ "preset": "cheap", "agents": { "construct": { "model": "p/base" } }, "presets": { "cheap": { "agents": { "construct": { "variant": "low" } } } } }',
+      },
+    ]).config;
+    expect(presetVariant.agentModels).toEqual({ construct: 'p/base#low' });
+    expect(presetVariant.agentModelChains).toEqual({ construct: ['p/base#low'] });
+
+    const presetChain = resolveGuildhallConfig([
+      {
+        source: 'c.jsonc',
+        text: '{ "preset": "chain", "presets": { "chain": { "agents": { "construct": { "model": [{ "id": "p/a", "variant": "high" }, "p/b"], "variant": "low" } } } } }',
+      },
+    ]).config;
+    expect(presetChain.agentModels).toEqual({ construct: 'p/a#high' });
+    expect(presetChain.agentModelChains).toEqual({ construct: ['p/a#high', 'p/b#low'] });
+
+    const crossFile = resolveGuildhallConfig([
+      { source: 'global.jsonc', text: '{ "agents": { "construct": { "model": "p/g", "variant": "low" } } }' },
+      { source: 'project.jsonc', text: '{ "agents": { "construct": { "variant": "high" } } }' },
+    ]).config;
+    expect(crossFile.agentModels).toEqual({ construct: 'p/g#high' });
+    expect(crossFile.agentModelChains).toEqual({ construct: ['p/g#high'] });
+  });
+
+  it('rejects invalid agent-level variants naming agents.<id>.variant (built-in, custom, legacy, preset)', () => {
+    expect(() =>
+      resolveGuildhallConfig([
+        { source: 'c.jsonc', text: '{ "agents": { "construct": { "model": "p/m", "variant": "" } } }' },
+      ]),
+    ).toThrow(/agents\.construct\.variant/);
+    expect(() =>
+      resolveGuildhallConfig([
+        { source: 'c.jsonc', text: '{ "agents": { "construct": { "model": "p/m", "variant": 7 } } }' },
+      ]),
+    ).toThrow(/agents\.construct\.variant/);
+    expect(() =>
+      resolveGuildhallConfig([
+        {
+          source: 'c.jsonc',
+          text: '{ "agents": { "proofreader": { "description": "d", "system": "s", "model": "p/m", "variant": "  " } } }',
+        },
+      ]),
+    ).toThrow(/agents\.proofreader\.variant/);
+    expect(() =>
+      resolveGuildhallConfig([
+        { source: 'c.jsonc', text: '{ "agents": { "designer": { "model": "p/m", "variant": 7 } } }' },
+      ]),
+    ).toThrow(/agents\.designer\.variant/);
+    expect(() =>
+      resolveGuildhallConfig([
+        {
+          source: 'c.jsonc',
+          text: '{ "presets": { "cheap": { "agents": { "construct": { "model": "p/m", "variant": "" } } } } }',
+        },
+      ]),
+    ).toThrow(/presets\.cheap\.agents\.construct\.variant/);
+  });
+
+  it('rejects invalid model entry objects naming the entry key path (empty/missing/non-string id, bad variant, unknown key)', () => {
+    expect(() =>
+      resolveGuildhallConfig([
+        { source: 'c.jsonc', text: '{ "agents": { "construct": { "model": [{ "id": "" }] } } }' },
+      ]),
+    ).toThrow(/agents\.construct\.model\[0\]\.id/);
+    expect(() =>
+      resolveGuildhallConfig([
+        { source: 'c.jsonc', text: '{ "agents": { "construct": { "model": [{ "variant": "high" }] } } }' },
+      ]),
+    ).toThrow(/agents\.construct\.model\[0\]\.id/);
+    expect(() =>
+      resolveGuildhallConfig([
+        { source: 'c.jsonc', text: '{ "agents": { "construct": { "model": [{ "id": 7 }] } } }' },
+      ]),
+    ).toThrow(/agents\.construct\.model\[0\]\.id/);
+    expect(() =>
+      resolveGuildhallConfig([
+        { source: 'c.jsonc', text: '{ "agents": { "construct": { "model": [{ "id": "p/m", "variant": "" }] } } }' },
+      ]),
+    ).toThrow(/agents\.construct\.model\[0\]\.variant/);
+    expect(() =>
+      resolveGuildhallConfig([
+        { source: 'c.jsonc', text: '{ "agents": { "construct": { "model": [{ "id": "p/m", "variant": 7 }] } } }' },
+      ]),
+    ).toThrow(/agents\.construct\.model\[0\]\.variant/);
+    expect(() =>
+      resolveGuildhallConfig([
+        { source: 'c.jsonc', text: '{ "agents": { "construct": { "model": [{ "id": "p/m", "bogus": 1 }] } } }' },
+      ]),
+    ).toThrow(/agents\.construct\.model\[0\]\.bogus/);
+    expect(() =>
+      resolveGuildhallConfig([
+        {
+          source: 'c.jsonc',
+          text: '{ "presets": { "cheap": { "agents": { "construct": { "model": [{ "id": "p/m", "variant": 7 }] } } } } }',
+        },
+      ]),
+    ).toThrow(/presets\.cheap\.agents\.construct\.model\[0\]\.variant/);
+  });
+
+  it('handles the boolean entry form per existing rules: no variant can ride it, and a boolean replaces an object wholesale', () => {
+    const boolOnly = resolveGuildhallConfig([
+      { source: 'c.jsonc', text: '{ "agents": { "construct": false } }' },
+    ]).config;
+    expect(boolOnly.agents.construct).toBe(false);
+    expect(boolOnly.agentModels).toEqual({});
+    expect(boolOnly.agentModelChains).toEqual({});
+
+    const boolOverObject = resolveGuildhallConfig([
+      { source: 'global.jsonc', text: '{ "agents": { "construct": { "model": "p/g", "variant": "low" } } }' },
+      { source: 'project.jsonc', text: '{ "agents": { "construct": false } }' },
+    ]).config;
+    expect(boolOverObject.agents.construct).toBe(false);
+    expect(boolOverObject.agentModels).toEqual({});
+    expect(boolOverObject.agentModelChains).toEqual({});
+
+    // A variant with no model on a built-in starts no chain (nothing to apply it to).
+    const variantOnly = resolveGuildhallConfig([
+      { source: 'c.jsonc', text: '{ "agents": { "construct": { "variant": "high" } } }' },
+    ]).config;
+    expect(variantOnly.agents.construct).toBe(true);
+    expect(variantOnly.agentModels).toEqual({});
+    expect(variantOnly.agentModelChains).toEqual({});
+  });
+
+  it('resolves no-variant configs byte-identical to before', () => {
+    const { config } = resolveGuildhallConfig([
+      {
+        source: 'c.jsonc',
+        text: '{ "agents": { "construct": { "model": "anthropic/claude-x#high" }, "scout": { "model": ["a", "b", "a"] }, "proofreader": { "description": "d", "system": "s", "model": "solo" } } }',
+      },
+    ]);
+    expect(config.agentModels).toEqual({ construct: 'anthropic/claude-x#high', scout: 'a' });
+    expect(config.agentModelChains).toEqual({
+      construct: ['anthropic/claude-x#high'],
+      scout: ['a', 'b'],
+      proofreader: ['solo'],
+    });
+    expect(config.customAgents['proofreader']).toEqual({
+      description: 'd',
+      system: 's',
+      mode: 'subagent',
+      model: 'solo',
+      enabled: true,
+    });
+    expect('variant' in config.customAgents['proofreader']!).toBe(false);
+  });
+});
+
 describe('deprecated pre-rename agent keys', () => {
   it('maps old-key boolean and object entries onto the new ids with a deprecation warning', () => {
     const { config, warnings } = resolveGuildhallConfig([
@@ -1259,16 +1554,35 @@ describe('guildhall.schema.json parity with the core validator', () => {
     expect(effect.enum).toEqual(['allow', 'deny', 'ask']);
   });
 
-  it('allows a scalar or a non-empty string array for agentToggle and customAgent model', () => {
+  it('allows a scalar or a non-empty array of strings / {id, variant?} objects for agentToggle and customAgent model, plus an agent-level variant', () => {
+    const modelEntryObject = {
+      type: 'object',
+      additionalProperties: false,
+      required: ['id'],
+      properties: {
+        id: { type: 'string', minLength: 1 },
+        variant: { type: 'string', minLength: 1 },
+      },
+    };
     const expectedModel = {
       anyOf: [
         { type: 'string', minLength: 1 },
-        { type: 'array', minItems: 1, items: { type: 'string', minLength: 1 } },
+        {
+          type: 'array',
+          minItems: 1,
+          items: {
+            anyOf: [{ type: 'string', minLength: 1 }, modelEntryObject],
+          },
+        },
       ],
     };
+    const expectedVariant = { type: 'string', minLength: 1, description: expect.any(String) };
     const toggleProps = objectVariant('agentToggle')['properties'] as Record<string, unknown>;
     expect(toggleProps['model']).toEqual(expectedModel);
-    expect(defProperties('customAgent')['model']).toEqual(expectedModel);
+    expect(toggleProps['variant']).toEqual(expectedVariant);
+    const customProps = defProperties('customAgent');
+    expect(customProps['model']).toEqual(expectedModel);
+    expect(customProps['variant']).toEqual(expectedVariant);
   });
 
   it('accepts a $schema key in guildhall.jsonc without failing resolution', () => {

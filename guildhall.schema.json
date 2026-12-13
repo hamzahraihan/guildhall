@@ -98,7 +98,7 @@
       }
     },
     "agentToggle": {
-      "description": "Boolean shorthand, or an object with optional enabled flag, model pin (\"provider/model\" or \"provider/model#variant\"), and prompt overrides for a built-in agent.",
+      "description": "Boolean shorthand, or an object with optional enabled flag, model pin (\"provider/model\" or \"provider/model#variant\"), agent-level model \"variant\", and prompt overrides for a built-in agent.",
       "anyOf": [
         { "type": "boolean" },
         {
@@ -109,8 +109,30 @@
             "model": {
               "anyOf": [
                 { "type": "string", "minLength": 1 },
-                { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }
+                {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "anyOf": [
+                      { "type": "string", "minLength": 1 },
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["id"],
+                        "properties": {
+                          "id": { "type": "string", "minLength": 1 },
+                          "variant": { "type": "string", "minLength": 1 }
+                        }
+                      }
+                    ]
+                  }
+                }
               ]
+            },
+            "variant": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Agent-level model variant applied to model entries without their own; entries resolve to \"provider/model#variant\"."
             },
             "prompt": {
               "type": "string",
@@ -153,8 +175,30 @@
         "model": {
           "anyOf": [
             { "type": "string", "minLength": 1 },
-            { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }
+            {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "anyOf": [
+                  { "type": "string", "minLength": 1 },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["id"],
+                    "properties": {
+                      "id": { "type": "string", "minLength": 1 },
+                      "variant": { "type": "string", "minLength": 1 }
+                    }
+                  }
+                ]
+              }
+            }
           ]
+        },
+        "variant": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Agent-level model variant applied to model entries without their own; entries resolve to \"provider/model#variant\"."
         },
         "permissions": {
           "type": "array",
@@ -182,17 +226,17 @@
         "cartographer": { "$ref": "#/$defs/agentToggle" },
         "arbiter": { "$ref": "#/$defs/agentToggle" },
         "designer": {
-          "description": "Deprecated pre-rename id for \"artificer\": a boolean or {enabled, model, prompt, promptAppend} entry maps onto artificer, while a custom-agent definition (with \"system\") registers as a legacy custom agent under the old id.",
+          "description": "Deprecated pre-rename id for \"artificer\": a boolean or {enabled, model, variant, prompt, promptAppend} entry maps onto artificer, while a custom-agent definition (with \"system\") registers as a legacy custom agent under the old id.",
           "deprecated": true,
           "anyOf": [{ "$ref": "#/$defs/agentToggle" }, { "$ref": "#/$defs/customAgent" }]
         },
         "observer": {
-          "description": "Deprecated pre-rename id for \"chronicler\": a boolean or {enabled, model, prompt, promptAppend} entry maps onto chronicler, while a custom-agent definition (with \"system\") registers as a legacy custom agent under the old id.",
+          "description": "Deprecated pre-rename id for \"chronicler\": a boolean or {enabled, model, variant, prompt, promptAppend} entry maps onto chronicler, while a custom-agent definition (with \"system\") registers as a legacy custom agent under the old id.",
           "deprecated": true,
           "anyOf": [{ "$ref": "#/$defs/agentToggle" }, { "$ref": "#/$defs/customAgent" }]
         },
         "reviewer": {
-          "description": "Deprecated pre-rename id for \"arbiter\": a boolean or {enabled, model, prompt, promptAppend} entry maps onto arbiter, while a custom-agent definition (with \"system\") registers as a legacy custom agent under the old id.",
+          "description": "Deprecated pre-rename id for \"arbiter\": a boolean or {enabled, model, variant, prompt, promptAppend} entry maps onto arbiter, while a custom-agent definition (with \"system\") registers as a legacy custom agent under the old id.",
           "deprecated": true,
           "anyOf": [{ "$ref": "#/$defs/agentToggle" }, { "$ref": "#/$defs/customAgent" }]
         }
