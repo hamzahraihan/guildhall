@@ -538,6 +538,8 @@ export default Plugin.define({
         if (typeof session['create'] !== 'function' || typeof session['prompt'] !== 'function') return {};
         const create = session['create'] as (input: Record<string, unknown>) => Promise<unknown>;
         const prompt = session['prompt'] as (input: Record<string, unknown>) => Promise<unknown>;
+        // Normalized ref "provider/model[#variant]" -> host session.create
+        // model struct {providerID, id, variant?} (same split as parseModelRef).
         const parseModel = (value: string): Record<string, unknown> => {
           const hash = value.indexOf('#');
           const bare = hash >= 0 ? value.slice(0, hash) : value;
@@ -942,6 +944,9 @@ export default Plugin.define({
         if (step.exhausted) {
           throw new Error(`model chain exhausted for node ${parsed.nodeId}; refusing to dispatch again`);
         }
+        // The host accepts `#variant` in subagent input.model (canonical
+        // Model.Ref.parse splits provider/model#variant), so the normalized
+        // ref goes on the tool input verbatim — never strip the suffix.
         if (step.model !== undefined) input.model = step.model;
         tracker.remember(event.id, {
           nodeId: parsed.nodeId,

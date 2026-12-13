@@ -216,6 +216,12 @@ export const defaultSleep: Sleep = (ms) => new Promise((resolve) => setTimeout(r
  * buildDispatchChain); `agentId` names that agent, falling back to the
  * brief's role via agentForRole when omitted. Chains with no models
  * configured (neither agent nor tier) pass through exactly as before.
+ *
+ * Chain entries are normalized refs (`provider/model#variant`): the suffix
+ * is part of the step's model string and survives buildDispatchChain's
+ * dedupe (keyed on the full ref, so one model at two variants stays two
+ * steps), because the host accepts `#variant` in subagent `input.model`
+ * (its canonical Model.Ref.parse splits provider/model#variant).
  */
 export async function resolveChainPick(
   baseDeps: GuildToolDeps,

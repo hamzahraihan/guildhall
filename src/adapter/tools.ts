@@ -1487,7 +1487,9 @@ const sleepMs = (ms: number): Promise<void> => new Promise((resolve) => setTimeo
  * record's provider-failure count from the agent ++ tier chain, spawn a
  * FRESH child session on it, and bind it. A spawn failure is a provider
  * failure: count it and try the next chain model. Returns false when the
- * task is terminally failed (no chain, or the chain exhausted).
+ * task is terminally failed (no chain, or the chain exhausted). The picked
+ * model is the normalized ref (`provider/model#variant`); the plugin's
+ * spawnTaskSession splits it into the host's {providerID, id, variant}.
  */
 async function spawnTaskTry(
   deps: GuildToolDeps,
