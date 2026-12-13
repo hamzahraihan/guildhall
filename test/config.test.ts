@@ -42,6 +42,7 @@ describe('guildhall config defaults', () => {
     expect(config.customAgents).toEqual({});
     expect(config.agentPrompts).toEqual({});
     expect(config.agentModels).toEqual({});
+    expect(config.agentModelChains).toEqual({});
     expect(config.shell).toBeUndefined();
     expect(config.tiers.fast.models).toEqual([]);
     expect(config.tiers.standard.models).toEqual([]);
@@ -320,6 +321,199 @@ describe('merge precedence', () => {
     ]);
     expect(config.agents.construct).toBe(false);
     expect(config.agentModels.construct).toBe('opencode/big-pickle');
+  });
+});
+
+describe('agent model chains', () => {
+  it('resolves a scalar model as head in agentModels and a one-element chain (compat)', () => {
+    const { config } = resolveGuildhallConfig([
+      { source: 'c.jsonc', text: '{ "agents": { "construct": { "model": "opencode/big-pickle" } } }' },
+    ]);
+    expect(config.agentModels).toEqual({ construct: 'opencode/big-pickle' });
+    expect(config.agentModelChains).toEqual({ construct: ['opencode/big-pickle'] });
+  });
+
+  it('resolves a built-in array model: head in agentModels, full chain in agentModelChains', () => {
+    const { config } = resolveGuildhallConfig([
+      {
+        source: 'c.jsonc',
+        text: '{ "agents": { "construct": { "model": ["opencode/big-pickle", "anthropic/claude-x", "openai/gpt-x"] } } }',
+      },
+    ]);
+    expect(config.agentModels).toEqual({ construct: 'opencode/big-pickle' });
+    expect(config.agentModelChains).toEqual({
+      construct: ['opencode/big-pickle', 'anthropic/claude-x', 'openai/gpt-x'],
+    });
+  });
+
+  it('treats an array of one as a scalar', () => {
+    const { config } = resolveGuildhallConfig([
+      { source: 'c.jsonc', text: '{ "agents": { "scout": { "model": ["only-model"] } } }' },
+    ]);
+    expect(config.agentModels).toEqual({ scout: 'only-model' });
+    expect(config.agentModelChains).toEqual({ scout: ['only-model'] });
+  });
+
+  it('dedupes duplicate ids preserving first occurrence', () => {
+    const { config } = resolveGuildhallConfig([
+      {
+        source: 'c.jsonc',
+        text: '{ "agents": { "construct": { "model": ["a", "b", "a", "c", "b"] }, "proofreader": { "description": "d", "system": "s", "model": ["x", "x", "y"] } } }',
+      },
+    ]);
+    expect(config.agentModels).toEqual({ construct: 'a' });
+    expect(config.agentModelChains).toEqual({ construct: ['a', 'b', 'c'], proofreader: ['x', 'y'] });
+    expect(config.customAgents['proofreader']?.model).toBe('x');
+  });
+
+  it('resolves a custom array model: definition.model is the head, chain present', () => {
+    const { config } = resolveGuildhallConfig([
+      {
+        source: 'c.jsonc',
+        text: '{ "agents": { "proofreader": { "description": "d", "system": "s", "model": ["m1", "m2", "m3"] } } }',
+      },
+    ]);
+    expect(config.customAgents['proofreader']).toEqual({
+      description: 'd',
+      system: 's',
+      mode: 'subagent',
+      model: 'm1',
+      enabled: true,
+    });
+    expect(config.agentModels).toEqual({});
+    expect(config.agentModelChains).toEqual({ proofreader: ['m1', 'm2', 'm3'] });
+  });
+
+  it('resolves a custom scalar model as head with a one-element chain', () => {
+    const { config } = resolveGuildhallConfig([
+      {
+        source: 'c.jsonc',
+        text: '{ "agents": { "proofreader": { "description": "d", "system": "s", "model": "solo" } } }',
+      },
+    ]);
+    expect(config.customAgents['proofreader']?.model).toBe('solo');
+    expect(config.agentModelChains).toEqual({ proofreader: ['solo'] });
+  });
+
+  it('folds a legacy alias array onto the replacement built-in chain', () => {
+    const { config, warnings } = resolveGuildhallConfig([
+      {
+        source: 'c.jsonc',
+        text: '{ "agents": { "designer": { "model": ["d1", "d2"] }, "observer": { "model": ["o1", "o2", "o1"] } } }',
+      },
+    ]);
+    expect(config.agentModels).toEqual({ artificer: 'd1', chronicler: 'o1' });
+    expect(config.agentModelChains).toEqual({ artificer: ['d1', 'd2'], chronicler: ['o1', 'o2'] });
+    expect(config.customAgents).toEqual({});
+    expect(warnings.some((warning) => warning.includes('"agents.designer"') && warning.includes('deprecated'))).toBe(true);
+    expect(warnings.some((warning) => warning.includes('"agents.observer"') && warning.includes('deprecated'))).toBe(true);
+  });
+
+  it('keeps the array model of a system-bearing legacy alias as a custom chain under the old id', () => {
+    const { config } = resolveGuildhallConfig([
+      {
+        source: 'c.jsonc',
+        text: '{ "agents": { "reviewer": { "description": "Legacy reviewer custom.", "system": "You are the legacy reviewer.", "model": ["r1", "r2"] } } }',
+      },
+    ]);
+    expect(config.customAgents['reviewer']?.model).toBe('r1');
+    expect(config.agentModelChains).toEqual({ reviewer: ['r1', 'r2'] });
+    expect(config.agentModels).toEqual({});
+    expect(config.agents.arbiter).toBe(true);
+  });
+
+  it('project scalar replaces global array and project array replaces global scalar wholesale', () => {
+    const scalarOverArray = resolveGuildhallConfig([
+      { source: 'global.jsonc', text: '{ "agents": { "construct": { "model": ["g1", "g2"] } } }' },
+      { source: 'project.jsonc', text: '{ "agents": { "construct": { "model": "p1" } } }' },
+    ]).config;
+    expect(scalarOverArray.agentModels).toEqual({ construct: 'p1' });
+    expect(scalarOverArray.agentModelChains).toEqual({ construct: ['p1'] });
+
+    const arrayOverScalar = resolveGuildhallConfig([
+      { source: 'global.jsonc', text: '{ "agents": { "construct": { "model": "g1" } } }' },
+      { source: 'project.jsonc', text: '{ "agents": { "construct": { "model": ["p1", "p2"] } } }' },
+    ]).config;
+    expect(arrayOverScalar.agentModels).toEqual({ construct: 'p1' });
+    expect(arrayOverScalar.agentModelChains).toEqual({ construct: ['p1', 'p2'] });
+  });
+
+  it('preset array replaces base scalar, and preset scalar replaces a global array wholesale', () => {
+    const presetArray = resolveGuildhallConfig([
+      {
+        source: 'c.jsonc',
+        text: '{ "preset": "chain", "agents": { "construct": { "model": "base-model" } }, "presets": { "chain": { "agents": { "construct": { "model": ["p1", "p2"] } } } } }',
+      },
+    ]).config;
+    expect(presetArray.agentModels).toEqual({ construct: 'p1' });
+    expect(presetArray.agentModelChains).toEqual({ construct: ['p1', 'p2'] });
+
+    const presetScalarOverArray = resolveGuildhallConfig([
+      { source: 'global.jsonc', text: '{ "agents": { "construct": { "model": ["g1", "g2"] } } }' },
+      {
+        source: 'project.jsonc',
+        text: '{ "preset": "solo", "presets": { "solo": { "agents": { "construct": { "model": "preset-solo" } } } } }',
+      },
+    ]).config;
+    expect(presetScalarOverArray.agentModels).toEqual({ construct: 'preset-solo' });
+    expect(presetScalarOverArray.agentModelChains).toEqual({ construct: ['preset-solo'] });
+  });
+
+  it('rejects an empty array model naming agents.<id>.model (built-in, custom and preset)', () => {
+    expect(() =>
+      resolveGuildhallConfig([{ source: 'c.jsonc', text: '{ "agents": { "construct": { "model": [] } } }' }]),
+    ).toThrow(/agents\.construct\.model/);
+    expect(() =>
+      resolveGuildhallConfig([
+        {
+          source: 'c.jsonc',
+          text: '{ "agents": { "proofreader": { "description": "d", "system": "s", "model": [] } } }',
+        },
+      ]),
+    ).toThrow(/agents\.proofreader\.model/);
+    expect(() =>
+      resolveGuildhallConfig([
+        {
+          source: 'c.jsonc',
+          text: '{ "presets": { "cheap": { "agents": { "construct": { "model": [] } } } } }',
+        },
+      ]),
+    ).toThrow(/presets\.cheap\.agents\.construct\.model/);
+  });
+
+  it('rejects blank and non-string array entries naming the key and entry index', () => {
+    expect(() =>
+      resolveGuildhallConfig([
+        { source: 'c.jsonc', text: '{ "agents": { "construct": { "model": ["ok", "  "] } } }' },
+      ]),
+    ).toThrow(/agents\.construct\.model\[1\]/);
+    expect(() =>
+      resolveGuildhallConfig([{ source: 'c.jsonc', text: '{ "agents": { "construct": { "model": ["ok", 7] } } }' }]),
+    ).toThrow(/agents\.construct\.model\[1\]/);
+    expect(() =>
+      resolveGuildhallConfig([
+        {
+          source: 'c.jsonc',
+          text: '{ "agents": { "proofreader": { "description": "d", "system": "s", "model": ["ok", ""] } } }',
+        },
+      ]),
+    ).toThrow(/agents\.proofreader\.model\[1\]/);
+    expect(() =>
+      resolveGuildhallConfig([
+        {
+          source: 'c.jsonc',
+          text: '{ "agents": { "proofreader": { "description": "d", "system": "s", "model": [7] } } }',
+        },
+      ]),
+    ).toThrow(/agents\.proofreader\.model\[0\]/);
+    expect(() =>
+      resolveGuildhallConfig([
+        {
+          source: 'c.jsonc',
+          text: '{ "presets": { "cheap": { "agents": { "construct": { "model": ["ok", ""] } } } } }',
+        },
+      ]),
+    ).toThrow(/presets\.cheap\.agents\.construct\.model\[1\]/);
   });
 });
 
@@ -1063,6 +1257,18 @@ describe('guildhall.schema.json parity with the core validator', () => {
     expect(sorted(permission['required'] as string[])).toEqual(['action', 'effect', 'resource']);
     const effect = defProperties('customAgentPermission')['effect'] as { enum?: string[] };
     expect(effect.enum).toEqual(['allow', 'deny', 'ask']);
+  });
+
+  it('allows a scalar or a non-empty string array for agentToggle and customAgent model', () => {
+    const expectedModel = {
+      anyOf: [
+        { type: 'string', minLength: 1 },
+        { type: 'array', minItems: 1, items: { type: 'string', minLength: 1 } },
+      ],
+    };
+    const toggleProps = objectVariant('agentToggle')['properties'] as Record<string, unknown>;
+    expect(toggleProps['model']).toEqual(expectedModel);
+    expect(defProperties('customAgent')['model']).toEqual(expectedModel);
   });
 
   it('accepts a $schema key in guildhall.jsonc without failing resolution', () => {

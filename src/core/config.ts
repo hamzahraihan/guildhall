@@ -100,8 +100,16 @@ export interface GuildhallConfig {
     readonly arbiter: boolean;
     readonly cartographer: boolean;
   };
-  /** Per-agent model pins (`"provider/model"` or `"provider/model#variant"`) from the `{enabled, model}` object form under `agents.<id>`. Absent = host/default model. */
+  /** Per-agent model pins (`"provider/model"` or `"provider/model#variant"`) from the `{enabled, model}` object form under `agents.<id>`. Absent = host/default model. For an array `model` this is the chain head. */
   readonly agentModels: Partial<Record<BuiltInAgentId, string>>;
+  /**
+   * Per-agent model fallback chains (`agents.<id>.model` as a string or a
+   * non-empty array of strings): built-in and custom agents with a model set
+   * only, scalar = one-element chain, array = deduped as-is. Optional on the
+   * interface so hand-built fixtures keep compiling; resolution always
+   * populates it (`{}` when nothing is set).
+   */
+  readonly agentModelChains?: Readonly<Record<string, readonly string[]>>;
   /** Config-defined custom agents by id (config `agents.<id>` for non-built-in ids); empty when none are defined. */
   readonly customAgents: Readonly<Record<string, CustomAgentDefinition>>;
   /** Per-built-in prompt overrides (`prompt`/`promptAppend` under `agents.<id>`); an id appears only when it sets at least one. */
@@ -467,6 +475,51 @@ function stringArray(value: unknown, path: string, issues: string[], allowEmpty:
   return out.length === value.length ? out : undefined;
 }
 
+/**
+ * Validate an `agents.<id>.model` value: a non-empty string (unchanged) or a
+ * non-empty array of non-empty strings (duplicates collapse, first wins, at
+ * this validation-clean stage). Errors name `path`; bad array entries also
+ * name their index as `<path>[<index>]`.
+ */
+function validateAgentModel(value: unknown, path: string, issues: string[]): string | string[] | undefined {
+  if (typeof value === 'string') {
+    if (value.trim() === '') {
+      issues.push(`${path}: expected a non-empty model string or a non-empty array of model strings`);
+      return undefined;
+    }
+    return value;
+  }
+  if (Array.isArray(value)) {
+    if (value.length === 0) {
+      issues.push(`${path}: expected a non-empty model string or a non-empty array of model strings`);
+      return undefined;
+    }
+    const out: string[] = [];
+    let ok = true;
+    value.forEach((entry, index) => {
+      if (typeof entry !== 'string' || entry.trim() === '') {
+        issues.push(`${path}[${index}]: expected a non-empty model string, got ${describe(entry)}`);
+        ok = false;
+      } else {
+        out.push(entry);
+      }
+    });
+    return ok ? [...new Set(out)] : undefined;
+  }
+  issues.push(`${path}: expected a non-empty model string or a non-empty array of model strings`);
+  return undefined;
+}
+
+/** Resolved chain for a validated model value; duplicates collapse, first wins. */
+function modelChain(value: unknown): readonly string[] | undefined {
+  if (typeof value === 'string') return value.trim() === '' ? undefined : [value];
+  if (Array.isArray(value)) {
+    const out = value.filter((entry): entry is string => typeof entry === 'string' && entry.trim() !== '');
+    return out.length === 0 ? undefined : [...new Set(out)];
+  }
+  return undefined;
+}
+
 type RawTier = string[] | { models: string[]; backoffMs?: number[]; exhaustedBackoffMs?: number };
 
 function validateTier(
@@ -616,11 +669,8 @@ function validateConfigBody(
           const enabled = expectBoolean(entry, 'enabled', `${basePath}.enabled`, issues);
           if (enabled !== undefined) clean['enabled'] = enabled;
           if (entry['model'] !== undefined) {
-            if (typeof entry['model'] === 'string' && entry['model'].trim() !== '') {
-              clean['model'] = entry['model'];
-            } else {
-              issues.push(`${basePath}.model: expected a non-empty model string`);
-            }
+            const validatedModel = validateAgentModel(entry['model'], `${basePath}.model`, issues);
+            if (validatedModel !== undefined) clean['model'] = validatedModel;
           }
           const prompt = expectString(entry, 'prompt', `${basePath}.prompt`, issues);
           if (prompt !== undefined) clean['prompt'] = prompt;
@@ -670,11 +720,8 @@ function validateConfigBody(
         }
       }
       if (entry['model'] !== undefined) {
-        if (typeof entry['model'] === 'string' && entry['model'].trim() !== '') {
-          clean['model'] = entry['model'];
-        } else {
-          issues.push(`${basePath}.model: expected a non-empty model string`);
-        }
+        const validatedModel = validateAgentModel(entry['model'], `${basePath}.model`, issues);
+        if (validatedModel !== undefined) clean['model'] = validatedModel;
       }
       const customEnabled = expectBoolean(entry, 'enabled', `${basePath}.enabled`, issues);
       if (customEnabled !== undefined) clean['enabled'] = customEnabled;
@@ -975,9 +1022,30 @@ function resolve(
     const pins: Record<string, string> = {};
     for (const key of ['guildmaster', 'scout', 'construct', 'artificer', 'chronicler', 'cartographer', 'arbiter']) {
       const entry = effectiveAgentEntry(key);
-      if (isRecord(entry) && typeof entry['model'] === 'string' && entry['model'] !== '') pins[key] = entry['model'];
+      if (!isRecord(entry)) continue;
+      // agentModels stays the chain head: scalar as-is, array = first entry.
+      const chain = modelChain(entry['model']);
+      if (chain !== undefined) pins[key] = chain[0]!;
     }
     return pins;
+  };
+  const agentModelChains = (): Readonly<Record<string, readonly string[]>> => {
+    const chains: Record<string, readonly string[]> = {};
+    for (const key of ['guildmaster', 'scout', 'construct', 'artificer', 'chronicler', 'cartographer', 'arbiter']) {
+      const entry = effectiveAgentEntry(key);
+      if (!isRecord(entry)) continue;
+      const chain = modelChain(entry['model']);
+      if (chain !== undefined) chains[key] = chain;
+    }
+    for (const [key, entry] of Object.entries(agentsRaw)) {
+      if (BUILT_IN_AGENT_ID_SET.has(key) || !isRecord(entry)) continue;
+      // Legacy aliases without `system` folded onto their replacement built-in
+      // above; only real (incl. system-bearing legacy) customs land here.
+      if (LEGACY_AGENT_ID_ALIASES[key] !== undefined && entry['system'] === undefined) continue;
+      const chain = modelChain(entry['model']);
+      if (chain !== undefined) chains[key] = chain;
+    }
+    return chains;
   };
   const agentPromptOverrides = (): GuildhallConfig['agentPrompts'] => {
     const overrides: Partial<Record<string, BuiltInAgentPromptOverride>> = {};
@@ -1014,7 +1082,9 @@ function resolve(
         mode: (entry['mode'] as CustomAgentMode | undefined) ?? 'subagent',
         enabled: typeof entry['enabled'] === 'boolean' ? entry['enabled'] : true,
       };
-      if (typeof entry['model'] === 'string' && entry['model'] !== '') definition.model = entry['model'];
+      // CustomAgentDefinition.model stays the chain head (scalar unchanged).
+      const customChain = modelChain(entry['model']);
+      if (customChain !== undefined) definition.model = customChain[0]!;
       if (Array.isArray(entry['permissions'])) {
         definition.permissions = (entry['permissions'] as Raw[]).map((rule) => ({
           action: rule['action'] as string,
@@ -1056,6 +1126,7 @@ function resolve(
     doneAllowlist: readonly string[];
     agents: GuildhallConfig['agents'];
     agentModels: GuildhallConfig['agentModels'];
+    agentModelChains: Readonly<Record<string, readonly string[]>>;
     customAgents: GuildhallConfig['customAgents'];
     agentPrompts: GuildhallConfig['agentPrompts'];
     skills: SkillGrants;
@@ -1080,6 +1151,7 @@ function resolve(
       cartographer: agentEnabled('cartographer', false),
     },
     agentModels: agentModelPins(),
+    agentModelChains: agentModelChains(),
     customAgents: customAgentDefinitions(),
     agentPrompts: agentPromptOverrides(),
     skills: skillGrants(),
