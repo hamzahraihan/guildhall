@@ -47,6 +47,34 @@ nodes:
 \`\`\`
 `;
 
+const PLAN_SCOUT_ANCESTOR = `# Plan
+
+\`\`\`guild-graph
+nodes:
+  - id: u
+    role: construct
+    goal: Create UNDER.
+    writes: [under.txt]
+    done: npm run test
+  - id: s
+    role: scout
+    dependsOn: [u]
+    goal: Survey the result.
+  - id: a
+    role: construct
+    dependsOn: [s]
+    goal: Create ALPHA.
+    writes: [alpha.txt]
+    done: npm run test
+  - id: m
+    role: integrate
+    dependsOn: [s, a]
+    goal: Merge both.
+    writes: []
+    done: npm run test
+\`\`\`
+`;
+
 const PLAN_CONFLICT = `# Plan
 
 \`\`\`guild-graph
@@ -167,6 +195,25 @@ describe('GitWorkspace provider', () => {
     const plan = parsePlanFile(PLAN);
     expect(mergeBranchOrder(plan, 'm')).toEqual(['a', 'b']);
   });
+
+  it('excludes read-only scout ancestors from merge order but merges writing ancestors behind them', () => {
+    const plan = parsePlanFile(PLAN_SCOUT_ANCESTOR);
+    expect(mergeBranchOrder(plan, 'm')).toEqual(['u', 'a']);
+  });
+
+  it('throws naming a missing writing branch instead of silently returning no conflicts', async () => {
+    const root = await gitRepo('guildhall-ws-missing-');
+    const ws = createGitWorkspace({ root, runId: 't4' });
+    const a = await ws.acquire('a');
+    writeFileSync(join(a.root, 'alpha.txt'), 'ALPHA', 'utf8');
+    await ws.commitNodeWorktree('a');
+
+    await expect(ws.mergeIntoResult([ws.branchFor('a'), 'guild/t4/missing'])).rejects.toThrow(/guild\/t4\/missing/);
+    const resultDir = join(root, '.guild', 'worktrees', 't4', 'result');
+    // Atomic: the earlier successful merge in the same call is rolled back.
+    expect(existsSync(join(resultDir, 'alpha.txt'))).toBe(false);
+    expect(readFileSync(join(resultDir, 'shared.txt'), 'utf8').trim()).toBe('base');
+  }, 120_000);
 });
 
 describe('isolated adapter flow (issue #12)', () => {
@@ -296,6 +343,71 @@ describe('isolated adapter flow (issue #12)', () => {
     );
     expect(note).toBeDefined();
     expect(JSON.stringify(note!.payload)).toContain('shared.txt');
+  }, 120_000);
+
+  it('merges construct ancestors of a scout ancestor into the result at the integrate brief', async () => {
+    const { root, graph, report } = await fixture(PLAN_SCOUT_ANCESTOR);
+    const wt = (key: string) => join(root, '.guild', 'worktrees', 'current', key);
+
+    await call(graph, { action: 'next' }, 'gm');
+    await call(graph, { action: 'brief', nodeId: 'u' }, 'gm');
+    writeFileSync(join(wt('u'), 'under.txt'), 'UNDER', 'utf8');
+    await call(report, { nodeId: 'u', status: 'done', summary: 'under made' }, 'ses_u');
+
+    await call(graph, { action: 'next' }, 'gm');
+    await call(graph, { action: 'brief', nodeId: 's' }, 'gm');
+    // Scouts never acquire a worktree, so no guild/current/s branch exists.
+    expect(existsSync(wt('s'))).toBe(false);
+    await call(report, { nodeId: 's', status: 'done', summary: 'surveyed' }, 'ses_s');
+    expect(await branchExists(root, 'guild/current/s')).toBe(false);
+    // Scout reports park in verifying for independent review before settling.
+    const reviewed = await call(
+      graph,
+      { action: 'review', nodeId: 's', verdict: 'approve', summary: 'reviewed' },
+      'arbiter',
+    );
+    expect(reviewed.output).toContain('review approved');
+
+    await call(graph, { action: 'next' }, 'gm');
+    await call(graph, { action: 'brief', nodeId: 'a' }, 'gm');
+    writeFileSync(join(wt('a'), 'alpha.txt'), 'ALPHA', 'utf8');
+    await call(report, { nodeId: 'a', status: 'done', summary: 'alpha made' }, 'ses_a');
+
+    await call(graph, { action: 'next' }, 'gm');
+    const briefOut = (await call(graph, { action: 'brief', nodeId: 'm' }, 'gm')).output;
+    expect(briefOut).toContain('Integrated result');
+    expect(readFileSync(join(wt('result'), 'under.txt'), 'utf8')).toBe('UNDER');
+    expect(readFileSync(join(wt('result'), 'alpha.txt'), 'utf8')).toBe('ALPHA');
+  }, 120_000);
+
+  it('fails the integrate node in the ledger, naming the branch, when a writing ancestor branch is missing', async () => {
+    const { root, runDir, graph, report, fold } = await fixture(PLAN);
+    const wt = (key: string) => join(root, '.guild', 'worktrees', 'current', key);
+
+    await call(graph, { action: 'next' }, 'gm');
+    await call(graph, { action: 'brief', nodeId: 'a' }, 'gm');
+    writeFileSync(join(wt('a'), 'alpha.txt'), 'ALPHA', 'utf8');
+    await call(report, { nodeId: 'a', status: 'done', summary: 'a' }, 'ses_a');
+    await call(graph, { action: 'brief', nodeId: 'b' }, 'gm');
+    writeFileSync(join(wt('b'), 'beta.txt'), 'BETA', 'utf8');
+    await call(report, { nodeId: 'b', status: 'done', summary: 'b' }, 'ses_b');
+
+    // Simulate the lost writing-ancestor branch the silent-drop bug masked.
+    expect((await runGit(root, ['worktree', 'remove', '--force', wt('a')])).status).toBe(0);
+    expect((await runGit(root, ['branch', '-D', 'guild/current/a'])).status).toBe(0);
+
+    await call(graph, { action: 'next' }, 'gm');
+    const briefOut = (await call(graph, { action: 'brief', nodeId: 'm' }, 'gm')).output;
+    expect(briefOut).toContain('guild/current/a');
+    expect(existsSync(join(wt('result'), 'beta.txt'))).toBe(false);
+
+    const state = fold();
+    expect(state.nodes['m']!.state.state).toBe('failed');
+    const events = LedgerStore.open({ dir: runDir, runId: 'current' }).readAll();
+    const note = events.find(
+      (e) => e.type === 'note_added' && JSON.stringify(e.payload).includes('guild/current/a'),
+    );
+    expect(note).toBeDefined();
   }, 120_000);
 
   it('salvage-commits uncommitted worktree changes when the gate fails the node', async () => {
