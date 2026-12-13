@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   TierDispatchTracker,
+  classifyFailure,
   extractSessionID,
   hasAgentModelChains,
   parseBriefPrompt,
@@ -821,6 +822,292 @@ describe('plugin tier-dispatch wiring', () => {
     } finally {
       cleanup?.();
       pushEvent(null);
+    }
+  });
+});
+
+describe('fallback advance on provider failures (diagnose-fallback)', () => {
+  const AGENT_CHAIN_CONFIG =
+    '{ "agents": { "construct": { "model": ["a1", "a2"] } }, "integrations": { "sandbox": "off" } }';
+
+  /**
+   * Mock host for the plugin hooks: the same context shape as the tier tests
+   * above, plus a recorded `session.prompt` sink so the deterministic
+   * fallback nudge is observable.
+   */
+  async function hostHarness(configText: string) {
+    const root = mkdtempSync(join(tmpdir(), 'guildhall-dispatch-fallback-'));
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    mkdirSync(join(root, '.opencode'), { recursive: true });
+    mkdirSync(join(root, '.guild', 'plans'), { recursive: true });
+    writeFileSync(join(root, '.opencode', 'guildhall.jsonc'), configText, 'utf8');
+    writeFileSync(join(root, '.guild', 'plans', 'current.md'), PLAN, 'utf8');
+
+    const hooks = new Map<string, (event: never) => unknown>();
+    const queue: unknown[] = [];
+    let wake: (() => void) | undefined;
+    const pushEvent = (event: unknown) => {
+      queue.push(event);
+      wake?.();
+    };
+    async function* eventStream() {
+      for (;;) {
+        if (queue.length === 0) await new Promise<void>((resolve) => (wake = resolve));
+        const nextEvent = queue.shift();
+        if (nextEvent === null) return;
+        yield nextEvent;
+      }
+    }
+    const added = new Map<string, GuildTool>();
+    const prompts: Array<{ sessionID: string; text: string }> = [];
+    const context = {
+      app: { version: '2.4.3' },
+      options: {},
+      location: { directory: root },
+      agent: { transform: () => ({ dispose() {} }) },
+      command: {
+        transform: (callback: (editor: { add(entry: unknown): void }) => void) => {
+          callback({ add: () => undefined });
+          return { dispose() {} };
+        },
+      },
+      session: {
+        hook: () => ({ dispose() {} }),
+        prompt: async (input: { sessionID: string; text: string }) => {
+          prompts.push(input);
+        },
+      },
+      tool: {
+        transform: (callback: (editor: { add(entry: GuildTool): void }) => void) => {
+          callback({
+            add: (entry) => {
+              added.set(entry.name, entry);
+            },
+          });
+          return { dispose() {} };
+        },
+        hook: (name: string, callback: (event: never) => unknown) => {
+          hooks.set(name, callback);
+          return { dispose() {} };
+        },
+      },
+      shell: { hook: () => ({ dispose() {} }) },
+      event: { subscribe: () => eventStream() },
+    };
+    const cleanup = (await plugin.setup(context as never)) as (() => void) | undefined;
+    const store = () =>
+      LedgerStore.open({ dir: join(root, '.guild', 'runs', 'current'), runId: 'current', now: () => 0 });
+    return {
+      root,
+      graph: added.get('guild_graph')!,
+      before: hooks.get('execute.before')!,
+      after: hooks.get('execute.after')!,
+      prompts,
+      pushEvent,
+      fold: () => store().fold(),
+      events: () => store().readAll(),
+      stop: () => {
+        cleanup?.();
+        pushEvent(null);
+      },
+    };
+  }
+
+  type Harness = Awaited<ReturnType<typeof hostHarness>>;
+
+  it('classifies provider failures apart from worker/user errors', () => {
+    expect(classifyFailure({ type: 'ProviderError', message: '429 rate limited' })).toBe('provider');
+    expect(classifyFailure(new Error('Model "m1" is not available.'))).toBe('provider');
+    expect(classifyFailure({ type: 'APIError', status: 503, message: 'boom' })).toBe('provider');
+    expect(classifyFailure({ message: 'Free usage limit reached' })).toBe('provider');
+    // A 4xx carrying a provider-side message still advances: the status only
+    // rules when the text has no provider signal.
+    expect(classifyFailure({ status: 400, message: 'no such model: m1' })).toBe('provider');
+    expect(classifyFailure({ status: 404, message: 'not found' })).toBe('provider');
+    expect(classifyFailure({ type: 'MessageAbortedError', message: 'aborted' })).toBe('other');
+    expect(classifyFailure({ type: 'MessageOutputLengthError', message: 'too long' })).toBe('other');
+    expect(classifyFailure({ status: 400, message: 'invalid request' })).toBe('other');
+    expect(classifyFailure({ type: 'UnknownError', message: 'something odd' })).toBe('other');
+    expect(classifyFailure(undefined)).toBe('other');
+  });
+
+  it('advances the agent chain on a sync provider error, nudges the dispatcher, then exhausts', { timeout: 30_000 }, async () => {
+    const h = await hostHarness(AGENT_CHAIN_CONFIG);
+    try {
+      expect((await h.graph.execute({ action: 'next' }, { sessionID: 'gm' })).output).toContain('ready: a');
+      const brief = await h.graph.execute({ action: 'brief', nodeId: 'a' }, { sessionID: 'gm' });
+      const input: Record<string, unknown> = { prompt: brief.output };
+      await h.before({ tool: 'subagent', id: 'call1', sessionID: 'gm', agent: 'guildmaster', messageID: 'm1', input } as never);
+      expect(input.model).toBe('a1');
+      await h.after({
+        tool: 'subagent',
+        id: 'call1',
+        sessionID: 'gm',
+        agent: 'guildmaster',
+        messageID: 'm1',
+        input,
+        status: 'error',
+        error: { type: 'ProviderError', status: 429, message: 'Free usage limit reached' },
+      } as never);
+
+      await until(() => h.fold().nodes.a!.state.state === 'failed');
+      expect(h.fold().nodes.a!.state.reason).toBe('provider');
+      expect(providerFailureCounts(h.events()).get('a')).toBe(1);
+      // Deterministic nudge to the dispatching session, naming the node.
+      expect(h.prompts).toHaveLength(1);
+      expect(h.prompts[0]!.sessionID).toBe('gm');
+      expect(h.prompts[0]!.text).toContain('guild_graph');
+      expect(h.prompts[0]!.text).toContain('node a');
+
+      // The retry dispatch picks the fallback entry.
+      expect((await h.graph.execute({ action: 'next' }, { sessionID: 'gm' })).output).toContain('retry: a');
+      const brief2 = await h.graph.execute({ action: 'brief', nodeId: 'a' }, { sessionID: 'gm' });
+      const input2: Record<string, unknown> = { prompt: brief2.output };
+      await h.before({ tool: 'subagent', id: 'call2', sessionID: 'gm', agent: 'guildmaster', messageID: 'm2', input: input2 } as never);
+      expect(input2.model).toBe('a2');
+
+      // Second (last) entry fails: the chain is exhausted and refused.
+      await h.after({
+        tool: 'subagent',
+        id: 'call2',
+        sessionID: 'gm',
+        agent: 'guildmaster',
+        messageID: 'm2',
+        input: input2,
+        status: 'error',
+        error: { type: 'ProviderError', status: 429, message: 'Free usage limit reached' },
+      } as never);
+      await until(() => providerFailureCounts(h.events()).get('a') === 2);
+      const settled = await h.graph.execute({ action: 'next' }, { sessionID: 'gm' });
+      expect(settled.output).toContain('exhausted: a');
+      expect(settled.output).not.toContain('retry: a');
+      const brief3 = await h.graph.execute({ action: 'brief', nodeId: 'a' }, { sessionID: 'gm' });
+      await expect(
+        h.before({ tool: 'subagent', id: 'call3', sessionID: 'gm', agent: 'guildmaster', messageID: 'm3', input: { prompt: brief3.output } } as never),
+      ).rejects.toThrow(/model chain exhausted for node a/);
+    } finally {
+      h.stop();
+    }
+  });
+
+  it('records an execution failure that arrives before the dispatch binds', { timeout: 30_000 }, async () => {
+    const h = await hostHarness(AGENT_CHAIN_CONFIG);
+    try {
+      expect((await h.graph.execute({ action: 'next' }, { sessionID: 'gm' })).output).toContain('ready: a');
+      const brief = await h.graph.execute({ action: 'brief', nodeId: 'a' }, { sessionID: 'gm' });
+      const input: Record<string, unknown> = { prompt: brief.output };
+      await h.before({ tool: 'subagent', id: 'call1', sessionID: 'gm', agent: 'guildmaster', messageID: 'm1', input } as never);
+      // The child dies instantly: the event lands before execute.after binds.
+      h.pushEvent({
+        type: 'session.execution.failed',
+        data: { sessionID: 'ses_child1', error: { type: 'ProviderError', message: '429 rate limited' } },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      // Still unbound: nothing was marked yet (the failure is buffered).
+      expect(h.fold().nodes.a!.state.state).toBe('ready');
+      await h.after({
+        tool: 'subagent',
+        id: 'call1',
+        sessionID: 'gm',
+        agent: 'guildmaster',
+        messageID: 'm1',
+        input,
+        status: 'completed',
+        result: { sessionID: 'ses_child1' },
+      } as never);
+      await until(() => h.fold().nodes.a!.state.state === 'failed');
+      expect(h.fold().nodes.a!.state.reason).toBe('provider');
+      expect(providerFailureCounts(h.events()).get('a')).toBe(1);
+    } finally {
+      h.stop();
+    }
+  });
+
+  it('accepts a flattened event envelope for execution failures', { timeout: 30_000 }, async () => {
+    const h = await hostHarness(AGENT_CHAIN_CONFIG);
+    try {
+      await h.graph.execute({ action: 'next' }, { sessionID: 'gm' });
+      const brief = await h.graph.execute({ action: 'brief', nodeId: 'a' }, { sessionID: 'gm' });
+      const input: Record<string, unknown> = { prompt: brief.output };
+      await h.before({ tool: 'subagent', id: 'call1', sessionID: 'gm', agent: 'guildmaster', messageID: 'm1', input } as never);
+      await h.after({
+        tool: 'subagent',
+        id: 'call1',
+        sessionID: 'gm',
+        agent: 'guildmaster',
+        messageID: 'm1',
+        input,
+        status: 'completed',
+        result: { sessionID: 'ses_child1' },
+      } as never);
+      h.pushEvent({
+        type: 'session.execution.failed',
+        sessionID: 'ses_child1',
+        error: { type: 'ProviderError', message: '429 rate limited' },
+      });
+      await until(() => h.fold().nodes.a!.state.state === 'failed');
+      expect(h.fold().nodes.a!.state.reason).toBe('provider');
+    } finally {
+      h.stop();
+    }
+  });
+
+  it('does not advance the chain on a worker error, and does not nudge', { timeout: 30_000 }, async () => {
+    const h = await hostHarness(AGENT_CHAIN_CONFIG);
+    try {
+      await h.graph.execute({ action: 'next' }, { sessionID: 'gm' });
+      const brief = await h.graph.execute({ action: 'brief', nodeId: 'a' }, { sessionID: 'gm' });
+      const input: Record<string, unknown> = { prompt: brief.output };
+      await h.before({ tool: 'subagent', id: 'call1', sessionID: 'gm', agent: 'guildmaster', messageID: 'm1', input } as never);
+      expect(input.model).toBe('a1');
+      await h.after({
+        tool: 'subagent',
+        id: 'call1',
+        sessionID: 'gm',
+        agent: 'guildmaster',
+        messageID: 'm1',
+        input,
+        status: 'error',
+        error: { type: 'MessageAbortedError', message: 'user cancelled the request' },
+      } as never);
+
+      await until(() => h.fold().nodes.a!.state.state === 'failed');
+      expect(h.fold().nodes.a!.state.reason).toBe('not_run');
+      expect(providerFailureCounts(h.events()).get('a')).toBeUndefined();
+      expect(h.prompts).toEqual([]);
+
+      // The retry stays on the same chain entry.
+      expect((await h.graph.execute({ action: 'next' }, { sessionID: 'gm' })).output).toContain('retry: a');
+      const brief2 = await h.graph.execute({ action: 'brief', nodeId: 'a' }, { sessionID: 'gm' });
+      const input2: Record<string, unknown> = { prompt: brief2.output };
+      await h.before({ tool: 'subagent', id: 'call2', sessionID: 'gm', agent: 'guildmaster', messageID: 'm2', input: input2 } as never);
+      expect(input2.model).toBe('a1');
+    } finally {
+      h.stop();
+    }
+  });
+
+  it('leaves the chain untouched when the dispatch succeeds', { timeout: 30_000 }, async () => {
+    const h = await hostHarness(AGENT_CHAIN_CONFIG);
+    try {
+      await h.graph.execute({ action: 'next' }, { sessionID: 'gm' });
+      const brief = await h.graph.execute({ action: 'brief', nodeId: 'a' }, { sessionID: 'gm' });
+      const input: Record<string, unknown> = { prompt: brief.output };
+      await h.before({ tool: 'subagent', id: 'call1', sessionID: 'gm', agent: 'guildmaster', messageID: 'm1', input } as never);
+      await h.after({
+        tool: 'subagent',
+        id: 'call1',
+        sessionID: 'gm',
+        agent: 'guildmaster',
+        messageID: 'm1',
+        input,
+        status: 'completed',
+        result: { sessionID: 'ses_child1' },
+      } as never);
+      expect(providerFailureCounts(h.events()).size).toBe(0);
+      expect(h.prompts).toEqual([]);
+    } finally {
+      h.stop();
     }
   });
 });

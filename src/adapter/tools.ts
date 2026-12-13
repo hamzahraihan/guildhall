@@ -48,6 +48,7 @@ import {
 import {
   isSettled,
   isTerminal,
+  type FailureReason,
   type NodeRecord,
   type NodeSpec,
   type Plan,
@@ -1619,18 +1620,21 @@ export async function failBackgroundTask(
 }
 
 /**
- * Record a provider failure for a dispatched node (issue #7): the child
- * session died before it could report, so the attempt is consumed here and
- * the node fails with reason 'provider'. The next `graph next` retries it on
- * the next model in its tier chain, unless the chain is exhausted. Serialized
- * with tool appends; a node that already reported (verifying) or settled is
- * left alone. Returns true when a failure was recorded.
+ * Record a failed dispatch for a node (issue #7): the child session died
+ * before it could report, so the attempt is consumed here and the node fails.
+ * `reason` defaults to 'provider' (the chain-advancing case): the next
+ * `graph next` retries it on the next model in its combined chain, unless the
+ * chain is exhausted. A non-provider execution failure passes 'not_run' so
+ * the retry keeps the same chain entry. Serialized with tool appends; a node
+ * that already reported (verifying) or settled is left alone. Returns true
+ * when a failure was recorded.
  */
 export async function markProviderFailure(
   deps: GuildToolDeps,
   serialize: Serializer,
-  ref: { nodeId: string; sessionID: string; model?: string; message: string },
+  ref: { nodeId: string; sessionID: string; model?: string; message: string; reason?: FailureReason },
 ): Promise<boolean> {
+  const reason = ref.reason ?? 'provider';
   return serialize(async () => {
     const store = openStore(deps);
     // Cache lookup hoisted: the folded-cache path and the salvage path below
@@ -1654,11 +1658,11 @@ export async function markProviderFailure(
       return false;
     }
     record.state.state = 'failed';
-    record.state.reason = 'provider';
-    store.append('node_failed', { id: ref.nodeId, reason: 'provider' });
+    record.state.reason = reason;
+    store.append('node_failed', { id: ref.nodeId, reason });
     store.append('note_added', {
       nodeId: ref.nodeId,
-      text: `provider error: ${redactText(ref.message, deps.env ?? process.env)}`,
+      text: `${reason === 'provider' ? 'provider error' : 'execution error'}: ${redactText(ref.message, deps.env ?? process.env)}`,
     });
     // This signature predates ToolsState (plugin passes only the shared
     // serializer); the registry populated by createToolsState/

@@ -4,6 +4,26 @@ All notable changes to Guildhall are documented here, following
 [Keep a Changelog](https://keepachangelog.com/) and
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- Model fallback for run-graph nodes now actually advances on provider
+  failures. A failed child execution is classified first: only a
+  provider/quota error (HTTP status, provider/network/quota markers) is
+  recorded as `failed(provider)` and advances the combined agent ++ tier
+  chain; worker/user errors are recorded as `failed(not_run)` and retry the
+  same chain entry. After a provider failure the dispatching session is
+  nudged through the injection gate to call `guild_graph next` and
+  re-dispatch the node, so a synchronous "usage limit reached" tool error no
+  longer ends the turn with the node stuck. A `session.execution.failed`
+  event that races ahead of the dispatch bind is buffered (bounded) and
+  replayed on bind instead of being dropped, and a flattened event envelope
+  is accepted. The advance stays bounded by chain length and `maxAttempts`;
+  an exhausted chain still refuses further dispatches. README and
+  `docs/spec.md` section 7 now describe this orchestrator-mediated behavior
+  instead of claiming an automatic retry.
+
 ## [1.2.0] - 2026-12-13
 
 ### Added
