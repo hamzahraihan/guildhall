@@ -23,9 +23,20 @@ All notable changes to Guildhall are documented here, following
   explorer/designer/fixer/observer -> guildmaster/arbiter/scout/
   artificer/construct/chronicler) as per-agent free-model fallback chains,
   with slim `fallback.maxRetries: 6` mapped to `caps.maxAttempts: 6`.
-  Slim model variants are dropped (Guildhall models are plain strings),
-  the slim `council` agent and `cartographer` are omitted, and slim
+  The slim `council` agent and `cartographer` are omitted, and slim
   per-agent skills are not mapped (Guildhall skill grants stay default).
+- Per-agent model variants: `agents.<id>.variant` (agent-level) applies to
+  chain entries lacking their own variant; per-entry `{id, variant}`
+  objects and `provider/model#variant` strings count as entry-level and
+  win, and chains resolve to `provider/model#variant` strings. The
+  `omo-free` example preset assigns scout/chronicler `low`, artificer
+  `medium`, and construct/arbiter/guildmaster `high` — each verified
+  against its `opencode/muse-ember-1.1-free` head, which defines those
+  variants; cartographer's `medium` stays pending a head model (no entry
+  invented). Variants are assigned only where a model defines them:
+  fallback entries inherit the agent-level variant, and host/driver
+  handling of unknown variants is unverified (a hard rejection advances
+  the fallback chain).
 
 ## [1.1.1] - 2026-12-12
 
