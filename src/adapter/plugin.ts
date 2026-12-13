@@ -12,6 +12,7 @@ import { InjectionGate } from '../core/gate.ts';
 import { loadGuildhallConfig } from './config.ts';
 import { installGuildCommands, type GuildCommandsOptions } from './commands.ts';
 import {
+  classifyFailure,
   errorMessage,
   extractSessionID,
   hasAgentModelChains,
@@ -20,6 +21,7 @@ import {
   parseBriefPrompt,
   resolveChainPick,
   TierDispatchTracker,
+  type DispatchBinding,
 } from './dispatch.ts';
 import {
   agentForRole,
@@ -904,6 +906,75 @@ export default Plugin.define({
         controller.abort();
       });
     }
+    // Fallback advance helpers (diagnose-fallback). A provider failure on a
+    // dispatched node is recorded in the ledger by markProviderFailure; the
+    // dispatch itself belongs to the host, so the plugin deterministically
+    // nudges the dispatching session (through the injection gate) to call
+    // `graph next` and re-dispatch the node. The chain length bounds it:
+    // `graph next` refuses an exhausted chain, and execute.before throws on
+    // an exhausted dispatch. A worker/user failure is recorded as
+    // failed(not_run) and retries the SAME chain entry; it never advances.
+    const nudgeFallback = async (binding: DispatchBinding): Promise<void> => {
+      const dispatcher = binding.dispatcherSessionID;
+      if (!dispatcher || dispatcher === 'local') return;
+      const planArg = binding.planName ? ` with plan "${binding.planName}"` : '';
+      const model = binding.model ? ` on ${binding.model}` : '';
+      try {
+        await injector(
+          dispatcher,
+          `Guildhall fallback: node ${binding.nodeId} failed${model} with a provider error. ` +
+            `Call guild_graph with action "next"${planArg}, then re-dispatch the node from its brief ` +
+            'if it is listed under retry; an exhausted chain is settled by that call.',
+          'steer',
+          'skip',
+        );
+      } catch {
+        // Best effort: the ledger failure mark is the durable record.
+      }
+    };
+    const handleExecutionFailure = async (sessionID: string, error: unknown): Promise<void> => {
+      const binding = tracker.resolve(sessionID);
+      if (!binding) return;
+      if (binding.taskId) {
+        await failBackgroundTask(toolDeps, toolsState, { sessionID, message: errorMessage(error) });
+        return;
+      }
+      const kind = classifyFailure(error);
+      const deps = resolveRunDeps(toolDeps, binding.planName ? { plan: binding.planName } : {});
+      const marked = await markProviderFailure(deps, serialize, {
+        nodeId: binding.nodeId,
+        sessionID,
+        ...(binding.model !== undefined ? { model: binding.model } : {}),
+        message: errorMessage(error),
+        ...(kind === 'provider' ? {} : { reason: 'not_run' as const }),
+      });
+      if (!marked) return;
+      tracker.release(sessionID);
+      if (kind === 'provider') await nudgeFallback(binding);
+    };
+    // Bounded orphan-failure buffer: an instant provider error can emit
+    // session.execution.failed BEFORE execute.after binds the child session,
+    // and the event loop would drop it forever (node stuck, chain never
+    // advances). Keep the latest failure per unbound session and replay it on
+    // bind. The cap bounds memory; an evicted entry only loses that mark (the
+    // stall timeout remains the backstop).
+    const MAX_ORPHAN_FAILURES = 32;
+    const orphanFailures = new Map<string, unknown>();
+    const bufferOrphanFailure = (sessionID: string, error: unknown): void => {
+      orphanFailures.delete(sessionID);
+      orphanFailures.set(sessionID, error);
+      while (orphanFailures.size > MAX_ORPHAN_FAILURES) {
+        const oldest = orphanFailures.keys().next().value;
+        if (oldest === undefined) break;
+        orphanFailures.delete(oldest);
+      }
+    };
+    const replayOrphanFailure = async (sessionID: string): Promise<void> => {
+      if (!orphanFailures.has(sessionID)) return;
+      const error = orphanFailures.get(sessionID);
+      orphanFailures.delete(sessionID);
+      await handleExecutionFailure(sessionID, error);
+    };
     // Tier-chain fallback (issue #7) and done-command shell enforcement
     // (issue #8). The tracker hooks install unconditionally: binding a
     // subagent call to its child session is also what attributes shell
@@ -960,6 +1031,9 @@ export default Plugin.define({
           ...(typeof input.agent === 'string' ? { agent: input.agent } : {}),
           ...(parsed.planName ? { planName: parsed.planName } : {}),
           ...(step.model !== undefined ? { model: step.model } : {}),
+          ...(typeof event.sessionID === 'string' && event.sessionID !== ''
+            ? { dispatcherSessionID: event.sessionID }
+            : {}),
         });
       });
       await context.tool.hook('execute.after', async (event) => {
@@ -995,14 +1069,19 @@ export default Plugin.define({
         }
         if (event.status === 'completed') {
           const sessionID = extractSessionID(event.result);
-          if (sessionID) tracker.bind(event.id, sessionID);
+          if (sessionID) {
+            tracker.bind(event.id, sessionID);
+            // A failure event may have raced ahead of this bind; replay it now.
+            await replayOrphanFailure(sessionID);
+          }
           return;
         }
         // Synchronous tool error (e.g. the host rejects an unavailable model
         // before any child session starts): no session.execution.failed
-        // event will ever arrive for this call, so record the provider
-        // failure from the pending binding here or the chain never advances
-        // (issue #7 live demo).
+        // event will ever arrive for this call, so record the failure from
+        // the pending binding here or the chain never advances (issue #7
+        // live demo). Only a provider failure advances the chain; a worker
+        // error is recorded as not_run and retries the same entry.
         const binding = tracker.forget(event.id);
         if (!binding) return;
         if (binding.taskId) {
@@ -1013,13 +1092,16 @@ export default Plugin.define({
           return;
         }
         if (!chainsOn) return;
+        const kind = classifyFailure(event.error);
         const deps = resolveRunDeps(toolDeps, binding.planName ? { plan: binding.planName } : {});
-        await markProviderFailure(deps, serialize, {
+        const marked = await markProviderFailure(deps, serialize, {
           nodeId: binding.nodeId,
           sessionID: 'tool-error',
           ...(binding.model !== undefined ? { model: binding.model } : {}),
           message: errorMessage(event.error),
+          ...(kind === 'provider' ? {} : { reason: 'not_run' as const }),
         });
+        if (marked && kind === 'provider') await nudgeFallback(binding);
       });
       // Shell-domain backstop (issue #8): create.before carries no session,
       // so it can only tighten commands run inside Guildhall's own trees.
@@ -1036,13 +1118,18 @@ export default Plugin.define({
           for await (const hostEvent of context.event.subscribe({ signal: controller.signal })) {
             const event = hostEvent as {
               type?: string;
-              data?: { sessionID?: string; error?: { message?: string }; result?: unknown; output?: unknown };
+              sessionID?: string;
+              error?: unknown;
+              data?: { sessionID?: string; error?: unknown; result?: unknown; output?: unknown };
             };
-            const sessionID = event.data?.sessionID;
+            // Envelope fallback: the verified schema carries the fields under
+            // `data`, but a flattened event is accepted too rather than
+            // dropping a failure on an unverified envelope shape.
+            const sessionID = event.data?.sessionID ?? event.sessionID;
             if (!sessionID) continue;
-            const binding = tracker.resolve(sessionID);
-            if (!binding) continue;
             if (event.type === 'session.execution.succeeded') {
+              const binding = tracker.resolve(sessionID);
+              if (!binding) continue;
               // Only background tasks settle here; node completion stays the
               // report/review path, exactly as before. For node bindings this
               // is only the latest-safe eviction backstop: the execution has
@@ -1062,21 +1149,12 @@ export default Plugin.define({
               continue;
             }
             if (event.type !== 'session.execution.failed') continue;
-            if (binding.taskId) {
-              await failBackgroundTask(toolDeps, toolsState, {
-                sessionID,
-                message: event.data?.error?.message ?? 'provider error',
-              });
+            const error = event.data?.error ?? event.error;
+            if (!tracker.resolve(sessionID)) {
+              bufferOrphanFailure(sessionID, error);
               continue;
             }
-            const deps = resolveRunDeps(toolDeps, binding.planName ? { plan: binding.planName } : {});
-            const marked = await markProviderFailure(deps, serialize, {
-              nodeId: binding.nodeId,
-              sessionID,
-              ...(binding.model !== undefined ? { model: binding.model } : {}),
-              message: event.data?.error?.message ?? 'provider error',
-            });
-            if (marked) tracker.release(sessionID);
+            await handleExecutionFailure(sessionID, error);
           }
         } catch {
           // Stream ended or the host is shutting down; failure marks are

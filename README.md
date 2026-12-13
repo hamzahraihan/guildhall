@@ -408,13 +408,19 @@ already uses the new chains; only async provider-failure marking via the
 event stream waits for reload). Malformed edits keep the last good config
 and warn once per distinct error.
 
-When a tier chain is configured (`tiers.standard: ["model-a", "model-b"]`,
-`backoffMs` between steps), a provider failure (429/5xx/timeout/unavailable
-model) retries the node on the next model in the chain after the backoff, in
-a fresh child session; the model tried is recorded per attempt in the ledger
-and shown by `guild_graph status`. Exhausting the chain (or `maxAttempts`)
-fails the node with reason `provider` and dependents follow `runWhen`. With
-no chains configured, dispatch is unchanged. Token usage is accounted from
+When a chain is configured (`tiers.standard: ["model-a", "model-b"]` or an
+agent chain like `agents.construct.model: ["model-a", "model-b"]`,
+`backoffMs` between steps), a provider failure (429/5xx/timeout/quota/
+unavailable model) is recorded in the ledger and the Guildmaster is nudged
+through the injection gate to call `guild_graph next` and re-dispatch the
+node; the next dispatch uses the next model in the combined chain after the
+backoff. The advance is orchestrator-mediated (the host performs the
+dispatch), not a plugin-side retry loop; worker/user errors are recorded as
+`not_run` and retry the same chain entry instead of advancing. The model
+tried is recorded per attempt in the ledger and shown by `guild_graph
+status`. Exhausting the chain (or `maxAttempts`) fails the node with reason
+`provider` and dependents follow `runWhen`. With no chains configured,
+dispatch is unchanged. Token usage is accounted from
 the host's per-session totals (`session.get`; the host total sums input,
 output, reasoning and cache reads/writes): the adapter emits `usage` deltas
 when a node reports and tops them up at run finish (a child's final steps

@@ -8,7 +8,9 @@
  * session they return, so a later `session.execution.failed` event can be
  * attributed to the node that session was running. Model fallback itself is
  * one line in the execute.before hook: set the tool input's `model` from the
- * node's tier chain at the index its provider-failure count points to.
+ * node's combined chain at the index its provider-failure count points to.
+ * classifyFailure decides whether a failed execution advances that chain:
+ * only provider failures do; worker/user errors retry on the same entry.
  */
 import { existsSync } from 'node:fs';
 import {
@@ -107,6 +109,12 @@ export interface DispatchBinding {
   taskId?: string;
   /** Host agent the dispatch targeted, when known. */
   agent?: string;
+  /**
+   * Session that issued the subagent tool call (the Guildmaster, or any
+   * other dispatcher). A provider failure is reported back to it so the
+   * orchestrator can call `graph next` and re-dispatch the retried node.
+   */
+  dispatcherSessionID?: string;
 }
 
 /**
@@ -202,6 +210,75 @@ export function errorMessage(error: unknown): string {
     if (typeof message === 'string' && message) return message;
   }
   return 'provider error';
+}
+
+/** How a failed child execution maps onto the model fallback chain. */
+export type FailureKind = 'provider' | 'other';
+
+interface FailureDetail {
+  type?: string;
+  message?: string;
+  status?: number;
+}
+
+/** Read type/message/status out of the host's error shapes, best effort. */
+function failureDetail(error: unknown): FailureDetail {
+  if (typeof error === 'string') return error ? { message: error } : {};
+  if (error instanceof Error) {
+    const detail: FailureDetail = { type: error.name, message: error.message };
+    const status = (error as Error & { status?: unknown; statusCode?: unknown }).status ??
+      (error as Error & { statusCode?: unknown }).statusCode;
+    if (typeof status === 'number') detail.status = status;
+    return detail;
+  }
+  if (typeof error === 'object' && error !== null) {
+    const record = error as Record<string, unknown>;
+    const detail: FailureDetail = {};
+    const type = record['type'] ?? record['name'];
+    if (typeof type === 'string' && type) detail.type = type;
+    if (typeof record['message'] === 'string' && record['message']) detail.message = record['message'];
+    const status = record['status'] ?? record['statusCode'];
+    if (typeof status === 'number') detail.status = status;
+    return detail;
+  }
+  return {};
+}
+
+/**
+ * Abort/cancel/interrupt markers win over everything else: those are the
+ * user's or the host's decision, never a reason to spend a fallback model.
+ */
+const ABORTED_FAILURE = /(abort|cancel|interrupt)/i;
+/** Positively provider-side markers (HTTP/network/auth/quota/model availability). */
+const PROVIDER_FAILURE =
+  /(provider|api.{0,8}(error|key)|rate.?limit|quota|usage.{0,8}limit|too many requests|overload|capacity|unavailable|not available|no such model|model.{0,40}(not found|unavailable|error)|timeout|timed out|network|socket|econn|etimedout|enotfound|fetch failed|billing|payment|insufficient|auth|credential|429|401|402|403|5\d\d)/i;
+/** Worker-side markers (output/context limits, invalid request, bad output). */
+const WORKER_FAILURE =
+  /(user|output.{0,12}length|context.{0,24}(overflow|length|window)|structured.{0,8}output|content.{0,8}filter|invalid.{0,12}(request|argument|prompt|tool)|400|422)/i;
+
+/**
+ * Classify a failed child execution (docs/spec.md section 7). Only a
+ * positively identified provider failure advances the model chain: a
+ * worker/user error retries on the same entry in a fresh session. The
+ * host's error taxonomy is not verified live, so the default when nothing
+ * matches is 'other' — a misclassified provider error costs a same-model
+ * retry (bounded by maxAttempts), while a misclassified worker error would
+ * burn a fallback entry and be recorded as a provider failure.
+ */
+export function classifyFailure(error: unknown): FailureKind {
+  const detail = failureDetail(error);
+  const status = detail.status;
+  const text = `${detail.type ?? ''} ${detail.message ?? ''}`.trim();
+  // Hard provider signals first: HTTP throttling/server errors and aborts.
+  if (status !== undefined && (status === 429 || status >= 500)) return 'provider';
+  if (text && ABORTED_FAILURE.test(text)) return 'other';
+  // Retryable/auth/model-missing statuses are provider-side: falling back is
+  // exactly the remedy. Other 4xx responses are request/worker problems.
+  if (status !== undefined && [401, 402, 403, 404, 408, 409, 425].includes(status)) return 'provider';
+  if (text && PROVIDER_FAILURE.test(text)) return 'provider';
+  if (status !== undefined && status >= 400) return 'other';
+  if (text && WORKER_FAILURE.test(text)) return 'other';
+  return 'other';
 }
 
 export type Sleep = (ms: number) => Promise<void>;
