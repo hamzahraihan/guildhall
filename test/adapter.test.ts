@@ -580,13 +580,9 @@ describe('adapter tools', () => {
     }
     const { root } = fixture();
     const configPath = join(root, '.opencode', 'guildhall.jsonc');
-    // String pin first: same head, no chain, no tier chains — dispatches
-    // pass through with no input.model.
-    writeFileSync(
-      configPath,
-      '{ "integrations": { "sandbox": "off" }, "agents": { "construct": { "model": "opencode/a-model" } } }',
-      'utf8',
-    );
+    // No model configured first: no agent chain and no tier chain, so
+    // dispatches pass through with no input.model (the undefined baseline).
+    writeFileSync(configPath, '{ "integrations": { "sandbox": "off" } }', 'utf8');
     const hooks = new Map<string, (event: never) => unknown>();
     let reloads = 0;
     let transformCallback:
@@ -641,22 +637,42 @@ describe('adapter tools', () => {
         return input;
       };
       expect((await dispatchOnce('p1')).model).toBeUndefined();
-      // Fallback-only edit: head pin unchanged, chain tail appears. Only the
-      // agentModelChains signature field can flip the poll (and chainsOn).
+      let callSeq = 2;
+      const dispatchUntilModel = async (want: string): Promise<unknown> => {
+        const deadline = Date.now() + 3000;
+        let model: unknown;
+        while (Date.now() < deadline) {
+          model = (await dispatchOnce(`p${(callSeq += 1)}`)).model;
+          if (model === want) break;
+          await new Promise((resolve) => setTimeout(resolve, 15));
+        }
+        return model;
+      };
+      // Scalar model: resolves to a one-element agentModelChains entry, so
+      // the first post-poll dispatch explicitly picks its head.
+      writeFileSync(
+        configPath,
+        '{ "integrations": { "sandbox": "off" }, "agents": { "construct": { "model": "opencode/a-model" } } }',
+        'utf8',
+      );
+      expect(await dispatchUntilModel('opencode/a-model')).toBe('opencode/a-model');
+      expect(reloads).toBeGreaterThanOrEqual(1);
+      const reloadsAfterScalar = reloads;
+      // Fallback-only edit: head pin and tiers unchanged, chain tail
+      // appears. Only the agentModelChains signature field can flip the
+      // poll (and chainsOn) for this edit.
       writeFileSync(
         configPath,
         '{ "integrations": { "sandbox": "off" }, "agents": { "construct": { "model": ["opencode/a-model", "opencode/b-model"] } } }',
         'utf8',
       );
-      const deadline = Date.now() + 3000;
-      let model: unknown;
-      while (Date.now() < deadline) {
-        model = (await dispatchOnce('p2')).model;
-        if (model === 'opencode/a-model') break;
+      const reloadDeadline = Date.now() + 3000;
+      while (Date.now() < reloadDeadline && reloads <= reloadsAfterScalar) {
+        await dispatchOnce(`p${(callSeq += 1)}`);
         await new Promise((resolve) => setTimeout(resolve, 15));
       }
-      expect(reloads).toBeGreaterThanOrEqual(1);
-      expect(model).toBe('opencode/a-model');
+      expect(reloads).toBeGreaterThan(reloadsAfterScalar);
+      expect((await dispatchOnce(`p${(callSeq += 1)}`)).model).toBe('opencode/a-model');
     } finally {
       cleanup?.();
     }

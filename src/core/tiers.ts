@@ -61,10 +61,11 @@ export function pickForFailureCount(chain: TierChain, failures: number): ChainSt
 /**
  * Structural view of the resolved-config fields an agent model chain can be
  * read from. Kept deliberately loose (values are normalized at runtime, not
- * trusted): the resolver carries the chain in `agentModelChains`, and older
- * or alternate shapes may carry an array directly in `agentModels` /
- * a custom definition's `model`. A plain string pin in the latter two is a
- * pin, not a fallback chain, and never synthesizes one here.
+ * trusted): the resolver carries the chain in `agentModelChains` — including
+ * a one-element entry for a scalar `model` — and older or alternate shapes
+ * may carry an array directly in `agentModels` / a custom definition's
+ * `model`. Those legacy fallback fields alone never synthesize a chain from
+ * a plain string; the resolved `agentModelChains` entry is authoritative.
  */
 export interface AgentModelChainConfigLike {
   readonly agentModelChains?: Readonly<Record<string, unknown>>;
@@ -87,9 +88,10 @@ function stringChain(value: unknown, allowString: boolean): readonly string[] | 
 
 /**
  * The per-agent model fallback chain for `agentId` from a resolved config:
- * the `agentModelChains` entry when present (built-ins and customs alike),
- * else an array-valued custom definition model or built-in pin. Undefined
- * for unknown agents (and for plain string pins, which are not chains).
+ * the `agentModelChains` entry when present (built-ins and customs alike;
+ * a scalar model resolves there to a one-element chain, picked at
+ * failures=0 exactly like the registration pin), else an array-valued
+ * custom definition model or built-in pin. Undefined for unknown agents.
  */
 export function agentModelChainFor(
   config: AgentModelChainConfigLike | null | undefined,

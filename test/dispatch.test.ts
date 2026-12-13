@@ -222,7 +222,7 @@ describe('combined agent ++ tier dispatch chains', () => {
     expect(buildDispatchChain(undefined, { models: ['m1'] })).toEqual({ models: ['m1'] });
   });
 
-  it('reads agent chains for built-ins and customs, undefined for unknown agents and string pins', () => {
+  it('reads agent chains for built-ins and customs, undefined for unknown agents; scalar is a one-element chain', () => {
     const deps = depsWithChains('{}', { construct: ['a1', 'a2'], arbiter: ['r1'] });
     const config = {
       ...deps.guildhallConfig!,
@@ -236,11 +236,21 @@ describe('combined agent ++ tier dispatch chains', () => {
     expect(agentModelChainFor(config, 'arbiter')).toEqual(['r1']);
     expect(agentModelChainFor(config, 'customx')).toEqual(['cx1', 'cx2']);
     expect(agentModelChainFor(config, 'no-such-agent')).toBeUndefined();
-    // A plain string pin alone is not a chain (tier-only behavior preserved).
-    const pinned = depsWithChains('{ "agents": { "construct": { "model": "opencode/pinned" } } }', {});
-    expect(agentModelChainFor(pinned.guildhallConfig, 'construct')).toBeUndefined();
+    // Integrated truth: a scalar model resolves to a one-element
+    // agentModelChains entry, which IS the chain (picked at failures=0).
+    const scalar = depsWithChains('{}', { construct: ['opencode/pinned'] });
+    expect(agentModelChainFor(scalar.guildhallConfig, 'construct')).toEqual(['opencode/pinned']);
+    expect(hasAgentModelChains(scalar.guildhallConfig)).toBe(true);
+    // Legacy shape only: a bare string in agentModels with no
+    // agentModelChains entry synthesizes no chain (hand-built fixture).
+    const legacy = {
+      ...resolveGuildhallConfig([]).config,
+      agentModels: { construct: 'opencode/pinned' },
+      agentModelChains: {},
+    } as unknown as NonNullable<GuildToolDeps['guildhallConfig']>;
+    expect(agentModelChainFor(legacy, 'construct')).toBeUndefined();
+    expect(hasAgentModelChains(legacy)).toBe(false);
     expect(hasAgentModelChains(config)).toBe(true);
-    expect(hasAgentModelChains(pinned.guildhallConfig)).toBe(false);
     expect(hasAgentModelChains(undefined)).toBe(false);
   });
 
@@ -311,6 +321,20 @@ describe('combined agent ++ tier dispatch chains', () => {
     const bare = depsWithChains('{}', {});
     expect(await resolveChainPick(bare, parsed, noopSleep, 'construct')).toEqual({ delayMs: 0, exhausted: false });
     expect(await resolveChainPick(bare, parsed, noopSleep)).toEqual({ delayMs: 0, exhausted: false });
+  });
+
+  it('picks a scalar agent model (one-element chain) at failures=0 ahead of the tier chain', async () => {
+    // Integrated semantics: scalar model => agentModelChains [head], so the
+    // first dispatch explicitly picks the head, then falls into the tier.
+    const deps = depsWithChains(TIER_TEXT, { construct: ['opencode/pinned'] });
+    const parsed = { nodeId: 'a', role: 'construct', tier: 'standard' } as const;
+    expect(await resolveChainPick(deps, parsed, noopSleep, 'construct')).toEqual({
+      model: 'opencode/pinned',
+      delayMs: 0,
+      exhausted: false,
+    });
+    seedProviderFailures(deps, 'a', 1);
+    expect((await resolveChainPick(deps, parsed, noopSleep, 'construct')).model).toBe('m1');
   });
 
   it('hits the arbiter chain for a review brief (role fallback and explicit agent)', async () => {
