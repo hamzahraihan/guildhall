@@ -21,13 +21,23 @@
  * replace). With no preset selected, resolution is unchanged.
  *
  * Custom agents: an `agents.<id>` entry whose id is not a built-in defines
- * a custom agent ({description, system, mode?, model?, permissions?,
+ * a custom agent ({description, system, mode?, model?, variant?, permissions?,
  * skills?, enabled?}; defaults mode `subagent`, enabled true). Built-in
  * entries additionally accept `prompt` (replaces the system prompt) and
  * `promptAppend` (appended after it); the custom-definition keys `system`,
  * `description` and `mode` on a built-in id are errors steering to those.
  * The resolved config exposes `customAgents` and `agentPrompts` (both empty
  * when nothing is configured, so no-custom configs resolve as before).
+ *
+ * Agent model variants: an agent entry may carry `variant` (a non-empty
+ * string), and a `model` array entry may be a `{id, variant?}` object as
+ * well as a string. Resolution normalizes every entry to
+ * `"provider/model#variant"` when a variant applies, with precedence
+ * entry variant (`{id, variant}` variant, else a `#suffix` already in the
+ * id) over the agent-level `variant`, deduping after normalization. The
+ * normalized strings ride in `agentModelChains`/`agentModels` (and a custom
+ * definition's `model` head), which the adapter already parses; a custom
+ * definition also exposes the agent-level `variant` itself.
  */
 import { DEFAULT_CAPS, type Caps } from './caps.ts';
 import { DEFAULT_DONE_ALLOWLIST } from './done-policy.ts';
@@ -68,6 +78,8 @@ export interface CustomAgentDefinition {
   readonly system: string;
   readonly mode: CustomAgentMode;
   readonly model?: string;
+  /** Agent-level model variant (config `agents.<id>.variant`); also folded into `model`/the chain as a `#variant` suffix when a model is set. */
+  readonly variant?: string;
   readonly permissions?: readonly CustomAgentPermission[];
   readonly skills?: readonly string[];
   readonly enabled: boolean;
@@ -104,10 +116,12 @@ export interface GuildhallConfig {
   readonly agentModels: Partial<Record<BuiltInAgentId, string>>;
   /**
    * Per-agent model fallback chains (`agents.<id>.model` as a string or a
-   * non-empty array of strings): built-in and custom agents with a model set
-   * only, scalar = one-element chain, array = deduped as-is. Optional on the
-   * interface so hand-built fixtures keep compiling; resolution always
-   * populates it (`{}` when nothing is set).
+   * non-empty array of strings / `{id, variant?}` objects): built-in and
+   * custom agents with a model set only, scalar = one-element chain. Entries
+   * are normalized to `"provider/model#variant"` when a variant applies
+   * (entry variant over agent-level `variant`, see the header) and deduped
+   * after normalization. Optional on the interface so hand-built fixtures
+   * keep compiling; resolution always populates it (`{}` when nothing is set).
    */
   readonly agentModelChains?: Readonly<Record<string, readonly string[]>>;
   /** Config-defined custom agents by id (config `agents.<id>` for non-built-in ids); empty when none are defined. */
@@ -230,8 +244,8 @@ const BUILT_IN_AGENT_ID_SET = new Set(['guildmaster', 'scout', 'construct', 'art
 
 /**
  * Deprecated pre-rename agent ids and their replacements. Back-compat rule
- * for `agents.<old-id>` entries: a boolean or `{enabled, model, prompt,
- * promptAppend}` object maps onto the new id (the new key wins when both are
+ * for `agents.<old-id>` entries: a boolean or `{enabled, model, variant,
+ * prompt, promptAppend}` object maps onto the new id (the new key wins when both are
  * present in the effective config) and validation emits a deprecation
  * warning naming the old key; an object containing `system` is instead a
  * custom-agent definition and registers as a legacy custom agent under the
@@ -244,10 +258,13 @@ const LEGACY_AGENT_ID_ALIASES: Readonly<Record<string, BuiltInAgentId>> = {
 };
 
 /** Keys allowed inside one built-in `agents.<id>` object entry. */
-const BUILTIN_AGENT_ENTRY_KEYS = new Set(['enabled', 'model', 'prompt', 'promptAppend']);
+const BUILTIN_AGENT_ENTRY_KEYS = new Set(['enabled', 'model', 'variant', 'prompt', 'promptAppend']);
 
 /** Keys allowed inside one custom `agents.<id>` definition. */
-const CUSTOM_AGENT_ENTRY_KEYS = new Set(['description', 'system', 'mode', 'model', 'permissions', 'skills', 'enabled']);
+const CUSTOM_AGENT_ENTRY_KEYS = new Set(['description', 'system', 'mode', 'model', 'variant', 'permissions', 'skills', 'enabled']);
+
+/** Keys allowed inside one `{id, variant?}` model array entry; anything else is an error naming the key. */
+const MODEL_ENTRY_KEYS = new Set(['id', 'variant']);
 
 /** Keys allowed inside one custom-agent permission rule. */
 const CUSTOM_PERMISSION_KEYS = new Set(['action', 'resource', 'effect']);
@@ -475,46 +492,133 @@ function stringArray(value: unknown, path: string, issues: string[], allowEmpty:
   return out.length === value.length ? out : undefined;
 }
 
+/** One validated `model` array entry, before variant normalization at resolution. */
+type AgentModelEntry = string | { readonly id: string; readonly variant?: string };
+
 /**
- * Validate an `agents.<id>.model` value: a non-empty string (unchanged) or a
- * non-empty array of non-empty strings (duplicates collapse, first wins, at
- * this validation-clean stage). Errors name `path`; bad array entries also
- * name their index as `<path>[<index>]`.
+ * Validate an `agents.<id>.model` value: a non-empty string (unchanged,
+ * `#variant` suffix included) or a non-empty array whose entries are
+ * non-empty strings or `{id, variant?}` objects (`id` a non-empty model
+ * string, possibly already carrying a `#variant` suffix; `variant` a
+ * non-empty string when present; unknown object keys are errors). Entries
+ * are kept as written here — variant normalization and dedupe happen at
+ * resolution, once the merged agent-level `variant` is known. Errors name
+ * `path`; bad array entries also name their index as `<path>[<index>]` and
+ * bad object fields the full entry key path (e.g. `<path>[0].variant`).
  */
-function validateAgentModel(value: unknown, path: string, issues: string[]): string | string[] | undefined {
+function validateAgentModel(
+  value: unknown,
+  path: string,
+  issues: string[],
+): string | AgentModelEntry[] | undefined {
   if (typeof value === 'string') {
     if (value.trim() === '') {
-      issues.push(`${path}: expected a non-empty model string or a non-empty array of model strings`);
+      issues.push(`${path}: expected a non-empty model string or a non-empty array of model entries`);
       return undefined;
     }
     return value;
   }
   if (Array.isArray(value)) {
     if (value.length === 0) {
-      issues.push(`${path}: expected a non-empty model string or a non-empty array of model strings`);
+      issues.push(`${path}: expected a non-empty model string or a non-empty array of model entries`);
       return undefined;
     }
-    const out: string[] = [];
+    const out: AgentModelEntry[] = [];
     let ok = true;
     value.forEach((entry, index) => {
-      if (typeof entry !== 'string' || entry.trim() === '') {
-        issues.push(`${path}[${index}]: expected a non-empty model string, got ${describe(entry)}`);
-        ok = false;
-      } else {
+      const entryPath = `${path}[${index}]`;
+      if (typeof entry === 'string' && entry.trim() !== '') {
         out.push(entry);
+        return;
       }
+      if (isRecord(entry)) {
+        let entryOk = true;
+        for (const key of Object.keys(entry)) {
+          if (!MODEL_ENTRY_KEYS.has(key)) {
+            issues.push(`${entryPath}.${key}: unknown model entry key "${key}" (expected "id" or "variant")`);
+            entryOk = false;
+          }
+        }
+        const id = entry['id'];
+        if (typeof id !== 'string' || id.trim() === '') {
+          issues.push(`${entryPath}.id: expected a non-empty model string, got ${describe(id)}`);
+          entryOk = false;
+        }
+        let variant: string | undefined;
+        if (entry['variant'] !== undefined) {
+          if (typeof entry['variant'] !== 'string' || entry['variant'].trim() === '') {
+            issues.push(`${entryPath}.variant: expected a non-empty string, got ${describe(entry['variant'])}`);
+            entryOk = false;
+          } else {
+            variant = entry['variant'];
+          }
+        }
+        if (entryOk) {
+          out.push({ id: id as string, ...(variant !== undefined ? { variant } : {}) });
+        } else {
+          ok = false;
+        }
+        return;
+      }
+      issues.push(
+        `${entryPath}: expected a non-empty model string or an {id, variant?} object, got ${describe(entry)}`,
+      );
+      ok = false;
     });
-    return ok ? [...new Set(out)] : undefined;
+    return ok ? out : undefined;
   }
-  issues.push(`${path}: expected a non-empty model string or a non-empty array of model strings`);
+  issues.push(`${path}: expected a non-empty model string or a non-empty array of model entries`);
   return undefined;
 }
 
-/** Resolved chain for a validated model value; duplicates collapse, first wins. */
-function modelChain(value: unknown): readonly string[] | undefined {
-  if (typeof value === 'string') return value.trim() === '' ? undefined : [value];
+/** Agent-level `variant` of a cleaned agent entry, when it carries a usable one. */
+function agentVariantOf(entry: unknown): string | undefined {
+  if (!isRecord(entry)) return undefined;
+  const variant = entry['variant'];
+  return typeof variant === 'string' && variant.trim() !== '' ? variant : undefined;
+}
+
+/**
+ * Normalize one model entry to `"provider/model#variant"` when a variant
+ * applies. Precedence: the entry's own variant — an object entry's
+ * `variant`, else a `#suffix` already in its id (split at the first `#`,
+ * as the adapter parses it) — over the agent-level `variant`, else none.
+ * With no variant applying the entry is returned byte-identical (a string
+ * entry, or an object entry's `id`).
+ */
+function normalizeModelEntry(entry: AgentModelEntry, agentVariant: string | undefined): string {
+  const rawId = typeof entry === 'string' ? entry : entry.id;
+  const hash = rawId.indexOf('#');
+  const base = hash >= 0 ? rawId.slice(0, hash) : rawId;
+  const suffix = hash >= 0 ? rawId.slice(hash + 1) : undefined;
+  const ownVariant =
+    (typeof entry === 'string' ? undefined : entry.variant) ?? (suffix !== undefined && suffix !== '' ? suffix : undefined);
+  const effective = ownVariant ?? agentVariant;
+  return effective !== undefined ? `${base}#${effective}` : rawId;
+}
+
+/**
+ * Resolved chain for a validated model value under the entry's agent-level
+ * `variant`: every entry normalized (see normalizeModelEntry), then deduped
+ * after normalization — identical `provider/model#variant` strings collapse
+ * (first wins) while the same model with different variants stays distinct.
+ */
+function modelChain(value: unknown, agentVariant?: string): readonly string[] | undefined {
+  if (typeof value === 'string') {
+    return value.trim() === '' ? undefined : [normalizeModelEntry(value, agentVariant)];
+  }
   if (Array.isArray(value)) {
-    const out = value.filter((entry): entry is string => typeof entry === 'string' && entry.trim() !== '');
+    const out: string[] = [];
+    for (const entry of value) {
+      if (typeof entry === 'string' && entry.trim() !== '') {
+        out.push(normalizeModelEntry(entry, agentVariant));
+      } else if (isRecord(entry) && typeof entry['id'] === 'string' && entry['id'].trim() !== '') {
+        const variant =
+          typeof entry['variant'] === 'string' && entry['variant'].trim() !== '' ? entry['variant'] : undefined;
+        out.push(normalizeModelEntry({ id: entry['id'], ...(variant !== undefined ? { variant } : {}) }, agentVariant));
+      }
+      // Shapes validation rejected are dropped here; validation already named them.
+    }
     return out.length === 0 ? undefined : [...new Set(out)];
   }
   return undefined;
@@ -645,7 +749,7 @@ function validateConfigBody(
         );
       }
       if (BUILT_IN_AGENT_ID_SET.has(key) || (legacyReplacement !== undefined && !isLegacyCustomShape)) {
-        // Built-in ids: boolean shorthand or {enabled, model, prompt, promptAppend}.
+        // Built-in ids: boolean shorthand or {enabled, model, variant, prompt, promptAppend}.
         // The custom-definition keys system/description/mode are collisions here:
         // built-ins steer prompts through prompt/promptAppend instead.
         if (typeof entry === 'boolean') {
@@ -672,13 +776,15 @@ function validateConfigBody(
             const validatedModel = validateAgentModel(entry['model'], `${basePath}.model`, issues);
             if (validatedModel !== undefined) clean['model'] = validatedModel;
           }
+          const variant = expectString(entry, 'variant', `${basePath}.variant`, issues);
+          if (variant !== undefined) clean['variant'] = variant;
           const prompt = expectString(entry, 'prompt', `${basePath}.prompt`, issues);
           if (prompt !== undefined) clean['prompt'] = prompt;
           const promptAppend = expectString(entry, 'promptAppend', `${basePath}.promptAppend`, issues);
           if (promptAppend !== undefined) clean['promptAppend'] = promptAppend;
           cleanAgents[key] = clean;
         } else {
-          issues.push(`${basePath}: expected a boolean or an {enabled, model, prompt, promptAppend} object`);
+          issues.push(`${basePath}: expected a boolean or an {enabled, model, variant, prompt, promptAppend} object`);
         }
         continue;
       }
@@ -723,6 +829,8 @@ function validateConfigBody(
         const validatedModel = validateAgentModel(entry['model'], `${basePath}.model`, issues);
         if (validatedModel !== undefined) clean['model'] = validatedModel;
       }
+      const customVariant = expectString(entry, 'variant', `${basePath}.variant`, issues);
+      if (customVariant !== undefined) clean['variant'] = customVariant;
       const customEnabled = expectBoolean(entry, 'enabled', `${basePath}.enabled`, issues);
       if (customEnabled !== undefined) clean['enabled'] = customEnabled;
       if (entry['skills'] !== undefined) {
@@ -1023,8 +1131,8 @@ function resolve(
     for (const key of ['guildmaster', 'scout', 'construct', 'artificer', 'chronicler', 'cartographer', 'arbiter']) {
       const entry = effectiveAgentEntry(key);
       if (!isRecord(entry)) continue;
-      // agentModels stays the chain head: scalar as-is, array = first entry.
-      const chain = modelChain(entry['model']);
+      // agentModels stays the (variant-normalized) chain head.
+      const chain = modelChain(entry['model'], agentVariantOf(entry));
       if (chain !== undefined) pins[key] = chain[0]!;
     }
     return pins;
@@ -1034,7 +1142,7 @@ function resolve(
     for (const key of ['guildmaster', 'scout', 'construct', 'artificer', 'chronicler', 'cartographer', 'arbiter']) {
       const entry = effectiveAgentEntry(key);
       if (!isRecord(entry)) continue;
-      const chain = modelChain(entry['model']);
+      const chain = modelChain(entry['model'], agentVariantOf(entry));
       if (chain !== undefined) chains[key] = chain;
     }
     for (const [key, entry] of Object.entries(agentsRaw)) {
@@ -1042,7 +1150,7 @@ function resolve(
       // Legacy aliases without `system` folded onto their replacement built-in
       // above; only real (incl. system-bearing legacy) customs land here.
       if (LEGACY_AGENT_ID_ALIASES[key] !== undefined && entry['system'] === undefined) continue;
-      const chain = modelChain(entry['model']);
+      const chain = modelChain(entry['model'], agentVariantOf(entry));
       if (chain !== undefined) chains[key] = chain;
     }
     return chains;
@@ -1073,6 +1181,7 @@ function resolve(
         system: string;
         mode: CustomAgentMode;
         model?: string;
+        variant?: string;
         permissions?: readonly CustomAgentPermission[];
         skills?: readonly string[];
         enabled: boolean;
@@ -1082,8 +1191,11 @@ function resolve(
         mode: (entry['mode'] as CustomAgentMode | undefined) ?? 'subagent',
         enabled: typeof entry['enabled'] === 'boolean' ? entry['enabled'] : true,
       };
-      // CustomAgentDefinition.model stays the chain head (scalar unchanged).
-      const customChain = modelChain(entry['model']);
+      // CustomAgentDefinition.model stays the variant-normalized chain head;
+      // the agent-level variant itself is exposed as `variant`.
+      const entryVariant = agentVariantOf(entry);
+      if (entryVariant !== undefined) definition.variant = entryVariant;
+      const customChain = modelChain(entry['model'], entryVariant);
       if (customChain !== undefined) definition.model = customChain[0]!;
       if (Array.isArray(entry['permissions'])) {
         definition.permissions = (entry['permissions'] as Raw[]).map((rule) => ({
