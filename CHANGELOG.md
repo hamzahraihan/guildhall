@@ -56,7 +56,11 @@ All notable changes to Guildhall are documented here, following
   their two `git config` spawns into `-c user.email`/`user.name` flags
   on the commit itself, and carry a targeted 30s per-test timeout:
   their intrinsic git-spawn setup measures 2.8–4.5s under parallel load
-  and occasionally exceeded the 5s default (observed 5.484s). No
+  and occasionally exceeded the 5s default (observed 5.484s). The
+  `fires review-pending…` lifecycle test likewise timed out at 5s
+  (5.756s reported) in a done-gate run, so it and its three slowest
+  same-describe siblings (3.400s/2.639s/1.736s in that run) carry the
+  same targeted 30s timeout. No
   production behaviour changes; assertions unchanged.
 
 ## [1.1.1] - 2026-12-12
