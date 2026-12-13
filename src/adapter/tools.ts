@@ -991,9 +991,18 @@ async function briefFor(
     const branches = mergeBranchOrder(plan, nodeId).map((id) =>
       byId.get(id)?.role === 'integrate' ? provider.resultBranch() : provider.branchFor(id),
     );
-    const { conflicts } = await provider.mergeIntoResult(branches);
-    if (conflicts.length > 0) {
-      const text = `integrate conflict merging ${branches.join(', ')}: ${conflicts.join(', ')}`;
+    let conflicts: string[] = [];
+    let mergeFailure: string | undefined;
+    try {
+      conflicts = (await provider.mergeIntoResult(branches)).conflicts;
+    } catch (error) {
+      // A missing branch / non-conflict merge failure rejects in the
+      // workspace; fail this node in the ledger (naming the branch) like a
+      // conflict instead of bubbling a bare throw that leaves it unfailed.
+      mergeFailure = `integrate merge failed merging ${branches.join(', ')}: ${error instanceof Error ? error.message : String(error)}`;
+    }
+    if (mergeFailure !== undefined || conflicts.length > 0) {
+      const text = mergeFailure ?? `integrate conflict merging ${branches.join(', ')}: ${conflicts.join(', ')}`;
       store.append('note_added', { nodeId, text });
       store.append('node_failed', { id: nodeId, reason: 'failed' });
       await salvageNodeWorktree(deps, state, deps.runDir, nodeId);

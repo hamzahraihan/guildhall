@@ -45,7 +45,10 @@ export interface GitWorkspace extends Workspace {
   /**
    * Merge `branches` (in the given order) into the result branch. On
    * conflict the merge is aborted, the result branch is left untouched, and
-   * the conflicting paths are returned.
+   * the conflicting paths are returned. A missing branch ref, or any other
+   * merge failure with no conflicting paths, is a loud failure instead:
+   * after the same abort/reset the returned promise rejects naming the
+   * branch, because an empty conflict list would silently drop the merge.
    */
   mergeIntoResult(branches: readonly string[]): Promise<{ conflicts: string[] }>;
   /** Remove every worktree this provider created in this process. Branches stay. */
@@ -194,6 +197,11 @@ export function createGitWorkspace(options: { root: string; runId: string }): Gi
       for (const branch of branches) {
         if (branch === resultBranch() || seen.has(branch)) continue;
         seen.add(branch);
+        const exists = (await runGit(resultDir, ['rev-parse', '--verify', '-q', `${branch}^{commit}`])).status === 0;
+        if (!exists) {
+          if (startHead) await runGit(resultDir, ['reset', '--hard', '-q', startHead]);
+          throw new Error(`integrate merge failed: branch ${branch} does not exist (missing branch ref)`);
+        }
         const merged = await runGit(resultDir, ['merge', '--no-edit', branch]);
         if (merged.status !== 0) {
           const conflicts = (await runGit(resultDir, ['diff', '--name-only', '--diff-filter=U']))
@@ -203,6 +211,10 @@ export function createGitWorkspace(options: { root: string; runId: string }): Gi
             .sort();
           await runGit(resultDir, ['merge', '--abort']);
           if (startHead) await runGit(resultDir, ['reset', '--hard', '-q', startHead]);
+          if (conflicts.length === 0) {
+            const detail = (merged.stderr || merged.stdout).trim();
+            throw new Error(`integrate merge failed for branch ${branch}${detail ? `: ${detail}` : ''}`);
+          }
           return { conflicts };
         }
       }
@@ -226,9 +238,20 @@ export function createGitWorkspace(options: { root: string; runId: string }): Gi
 }
 
 /**
+ * Roles that never acquire a worktree, so no `guild/<run>/<node>` branch
+ * ever exists for them. Plan roles are scout/construct/integrate; scout is
+ * the read-only one. Chronicler is included defensively as the other
+ * read-only agent id even though it cannot appear as a plan role.
+ */
+const READ_ONLY_ROLES: ReadonlySet<string> = new Set(['scout', 'chronicler']);
+
+/**
  * Branches an `integrate` node must merge, in topological order: every
  * construct ancestor's branch (dependencies first), then the result branch
- * itself stands in for nested integrate ancestors. Acyclic by plan
+ * itself stands in for nested integrate ancestors. Read-only ancestors
+ * (scout/chronicler) are excluded - they never acquire a worktree, so their
+ * branch does not exist - but traversal still passes through them, so a
+ * writing ancestor behind a scout is still merged. Acyclic by plan
  * validation; unknown ids are ignored defensively.
  */
 export function mergeBranchOrder(plan: Plan, integrateId: string): string[] {
@@ -244,7 +267,7 @@ export function mergeBranchOrder(plan: Plan, integrateId: string): string[] {
     for (const dep of node.dependsOn) visit(dep);
     visiting.delete(id);
     done.add(id);
-    if (id !== integrateId) order.push(id);
+    if (id !== integrateId && !READ_ONLY_ROLES.has(node.role)) order.push(id);
   };
   const root = byId.get(integrateId);
   if (root) {
