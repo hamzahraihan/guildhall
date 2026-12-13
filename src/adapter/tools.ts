@@ -38,7 +38,13 @@ import { redactText, redactValue } from '../core/redact.ts';
 import { capNote } from '../core/notes.ts';
 import { judgeReport, type DoneEvidence, type ReportVerdict } from '../core/report.ts';
 import { MAX_STALL_NUDGES, nodeActivity, nudgeCounts, STALL_MS, type StallAction } from '../core/stall.ts';
-import { chainExhausted, pickForFailureCount, providerFailureCounts } from '../core/tiers.ts';
+import {
+  agentModelChainFor,
+  buildDispatchChain,
+  chainExhausted,
+  pickForFailureCount,
+  providerFailureCounts,
+} from '../core/tiers.ts';
 import {
   isSettled,
   isTerminal,
@@ -693,7 +699,7 @@ function graphTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
 }
 
 /** Apply the pending transitions and append their events. */
-/** Node ids whose tier chain is exhausted by provider failures (spec s7). */
+/** Node ids whose combined (agent ++ tier) chain is exhausted by provider failures (spec s7). */
 function exhaustedProviderNodes(
   deps: GuildToolDeps,
   specs: readonly NodeSpec[],
@@ -705,8 +711,13 @@ function exhaustedProviderNodes(
   const failures = state
     ? refreshRunCache(deps, state, store).providerFailures
     : providerFailureCounts(store.readAll());
+  const customIds = registeredCustomAgentIds(deps.guildhallConfig);
   for (const spec of specs) {
-    if (chainExhausted(deps.guildhallConfig.tiers[spec.tier], failures.get(spec.id) ?? 0)) {
+    const combined = buildDispatchChain(
+      agentModelChainFor(deps.guildhallConfig, agentForRole(spec.role, customIds)),
+      deps.guildhallConfig.tiers[spec.tier],
+    );
+    if (chainExhausted(combined, failures.get(spec.id) ?? 0)) {
       exhausted.add(spec.id);
     }
   }
@@ -1472,11 +1483,11 @@ function taskErrorText(deps: GuildToolDeps, error: unknown): string {
 const sleepMs = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
- * One dispatch try, with tier-chain fallback: pick the model for the
- * record's provider-failure count, spawn a FRESH child session on it, and
- * bind it. A spawn failure is a provider failure: count it and try the
- * next chain model. Returns false when the task is terminally failed
- * (no chain, or the chain exhausted).
+ * One dispatch try, with combined-chain fallback: pick the model for the
+ * record's provider-failure count from the agent ++ tier chain, spawn a
+ * FRESH child session on it, and bind it. A spawn failure is a provider
+ * failure: count it and try the next chain model. Returns false when the
+ * task is terminally failed (no chain, or the chain exhausted).
  */
 async function spawnTaskTry(
   deps: GuildToolDeps,
@@ -1484,14 +1495,17 @@ async function spawnTaskTry(
 ): Promise<boolean> {
   const spawn = deps.spawnTaskSession;
   if (!spawn) throw new Error('guild_task dispatch unavailable: no host session spawner is wired');
-  const chain = deps.guildhallConfig?.tiers?.[record.tier];
+  const chain = buildDispatchChain(
+    agentModelChainFor(deps.guildhallConfig, record.agent),
+    deps.guildhallConfig?.tiers?.[record.tier],
+  );
   for (;;) {
     let model: string | undefined;
     if (chain && chain.models.length > 0) {
       const step = pickForFailureCount(chain, record.providerFailures);
       if (step.exhausted) {
         record.state = 'failed';
-        const exhaustedText = `tier chain exhausted after ${record.providerFailures} provider failure(s)`;
+        const exhaustedText = `model chain exhausted after ${record.providerFailures} provider failure(s)`;
         record.error = record.error ? `${exhaustedText}: ${record.error}` : exhaustedText;
         record.updatedAt = deps.now?.() ?? Date.now();
         return false;

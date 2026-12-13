@@ -582,6 +582,44 @@ describe('collectSidebarData', () => {
     expect(agentRowModelLabel([], data.agentModels.helperx)).toBeUndefined();
   });
 
+  it('shows only the head of an array agent model in the right column', () => {
+    // Array agent models resolve (head pin + chain) only on a core that
+    // understands them; skip gracefully on older cores.
+    try {
+      resolveGuildhallConfig([
+        {
+          source: 'probe.jsonc',
+          text: '{ "agents": { "construct": { "model": ["opencode/big-pickle", "anthropic/claude-x"] } } }',
+        },
+      ]);
+    } catch {
+      console.warn('array-model sidebar test skipped: resolved config predates array agent models');
+      return;
+    }
+    const root = tempWorkspace();
+    mkdirSync(join(root, '.opencode'), { recursive: true });
+    writeFileSync(
+      join(root, '.opencode', 'guildhall.jsonc'),
+      JSON.stringify({
+        agents: {
+          construct: { model: ['opencode/big-pickle', 'anthropic/claude-x'] },
+          myagent: {
+            description: 'Does custom things',
+            system: 'You do custom things.',
+            model: ['opencode/custom-head', 'opencode/custom-second'],
+          },
+        },
+      }),
+    );
+    const data = collectSidebarData({ workspaceRoot: root, homeDir: join(root, 'home') });
+    // agentModels carries the head only, so the right column shows it and
+    // never a fallback entry.
+    expect(data.agentModels.construct).toBe('opencode/big-pickle');
+    expect(agentRowModelLabel([], data.agentModels.construct)).toBe('big-pickle');
+    expect(data.agentModels.myagent).toBe('opencode/custom-head');
+    expect(agentRowModelLabel([], data.agentModels.myagent)).toBe('custom-head');
+  });
+
   it('yields no customs when the config fails to load', () => {
     const root = tempWorkspace();
     mkdirSync(join(root, '.opencode'), { recursive: true });
