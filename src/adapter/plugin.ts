@@ -639,7 +639,8 @@ export default Plugin.define({
     // enabled agents register visible, disabled ones hide (never removed,
     // so re-enabling is a flag flip).
     // Parse "provider/model[#variant]" into the Agent.Info.model struct the
-    // host draft expects ({id, providerID, variant?} with branded ids).
+    // host draft expects ({id, providerID, variant?} — the Model.Ref struct
+    // in node_modules/@opencode/schema/dist/model.js:11-16; parse at :18-32).
     const parseModelRef = (value: string | undefined) => {
       if (!value) return undefined;
       const hash = value.indexOf('#');
@@ -944,9 +945,13 @@ export default Plugin.define({
         if (step.exhausted) {
           throw new Error(`model chain exhausted for node ${parsed.nodeId}; refusing to dispatch again`);
         }
-        // The host accepts `#variant` in subagent input.model (canonical
-        // Model.Ref.parse splits provider/model#variant), so the normalized
-        // ref goes on the tool input verbatim — never strip the suffix.
+        // The normalized ref goes on the tool input verbatim — never strip
+        // the `#variant` suffix: the installed host schema's
+        // `Model.Ref.parse` splits it (node_modules/@opencode/schema/
+        // dist/model.js:18-32) and slim's v2 bridge uses the same form in
+        // this input on this host (variant-host-support scout). Driver
+        // handling of a variant the model does not define is unverified
+        // live; presets assign variants only where verified.
         if (step.model !== undefined) input.model = step.model;
         tracker.remember(event.id, {
           nodeId: parsed.nodeId,

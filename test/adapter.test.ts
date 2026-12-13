@@ -2,6 +2,7 @@
  * Adapter contract tests: the tools registered with the host, a mock plugin
  * context, and one end-to-end run against a temp directory.
  */
+import './fixture-home.ts';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -521,8 +522,9 @@ describe('adapter tools', () => {
         prompt: '# Task a (construct, standard tier)\nbody',
         agent: 'construct',
       });
-      // The host accepts `#variant` in subagent input.model, so the hook
-      // sets the normalized ref verbatim — suffix included.
+      // The hook sets the normalized ref verbatim — suffix included (host
+      // Model.Ref.parse splits it, schema dist/model.js:18-32; driver
+      // handling of undefined variants is unverified — see plugin.ts).
       expect(constructInput.model).toBe('opencode/a-model#high');
       // No input agent: the brief role routes to the same construct chain.
       const constructRoleInput = await dispatchOnce('c2', { prompt: '# Task a (construct, standard tier)\nbody' });

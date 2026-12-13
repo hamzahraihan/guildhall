@@ -28,15 +28,23 @@ All notable changes to Guildhall are documented here, following
 - Per-agent model variants: `agents.<id>.variant` (agent-level) applies to
   chain entries lacking their own variant; per-entry `{id, variant}`
   objects and `provider/model#variant` strings count as entry-level and
-  win, and chains resolve to `provider/model#variant` strings. The
-  `omo-free` example preset assigns scout/chronicler `low`, artificer
-  `medium`, and construct/arbiter/guildmaster `high` — each verified
-  against its `opencode/muse-ember-1.1-free` head, which defines those
-  variants; cartographer's `medium` stays pending a head model (no entry
-  invented). Variants are assigned only where a model defines them:
-  fallback entries inherit the agent-level variant, and host/driver
-  handling of unknown variants is unverified (a hard rejection advances
-  the fallback chain).
+  win, and chains resolve to `provider/model#variant` strings (deduped
+  after normalization, keyed on the full ref). The `omo-free` example
+  preset assigns scout/chronicler `low`, artificer `medium`, and
+  construct/arbiter/guildmaster `high` **only on the verified
+  `opencode/muse-ember-1.1-free` head** (per-entry `{id, variant}` form);
+  every fallback entry is a bare plain string with no `#variant` suffix
+  and the preset uses no agent-level `variant` (which normalization
+  would suffix onto fallbacks), since fallback variant support is
+  unverified. Cartographer is omitted entirely, pending a head model
+  (no variant faked). Host/driver handling of a variant a model does
+  not define is unverified (the host `Model.Ref.parse` accepts any
+  non-empty variant; driver behavior was not verified live).
+- Fixed: `docs/spec.md` section 9 now distinguishes config
+  normalization (agent-level variant applies to entries lacking their
+  own — unchanged) from preset assignment policy (heads only, fallbacks
+  bare), and the `omo-free` tests resolve the shipped example
+  unconditionally asserting bare fallbacks.
 
 ## [1.1.1] - 2026-12-12
 

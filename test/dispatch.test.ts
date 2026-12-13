@@ -3,6 +3,7 @@
  * provider-failure count, and a mock-host end-to-end where child sessions
  * fail with provider errors and the retry lands on the next model.
  */
+import './fixture-home.ts';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';

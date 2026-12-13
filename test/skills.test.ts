@@ -4,6 +4,7 @@
  * `skills`, and the cold-start budget gate charged with the real skill
  * description tokens.
  */
+import './fixture-home.ts';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
