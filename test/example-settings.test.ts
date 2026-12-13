@@ -173,5 +173,85 @@ describe.skipIf(!SUPPORTS_AGENT_MODEL_CHAINS)(
       expect(config.agentModels.arbiter).toBe('opencode/big-pickle');
       expect(chainsOf(config)?.arbiter).toEqual(['opencode/big-pickle']);
     });
+
+    it('resolves the "omo-free" preset chains, head pins, and caps as documented', () => {
+      // Array-dependent like the rest of this suite (probe-skipped on a
+      // pre-feature base; activates post-merge). The preset is selected by
+      // override over the full shipped example file.
+      const { config } = resolveGuildhallConfig(
+        [{ source: examplePath, text: readFileSync(examplePath, 'utf8') }],
+        { preset: 'omo-free' },
+      );
+      expect(config.preset).toBe('omo-free');
+      // (c) Slim fallback.maxRetries: 6 -> Guildhall caps.maxAttempts: 6.
+      expect(config.caps.maxAttempts).toBe(6);
+      // (a) Every mapped agent's head pin is the muse-ember free model.
+      expect(config.agentModels.guildmaster).toBe('opencode/muse-ember-1.1-free');
+      expect(config.agentModels.arbiter).toBe('opencode/muse-ember-1.1-free');
+      expect(config.agentModels.scout).toBe('opencode/muse-ember-1.1-free');
+      expect(config.agentModels.artificer).toBe('opencode/muse-ember-1.1-free');
+      expect(config.agentModels.construct).toBe('opencode/muse-ember-1.1-free');
+      expect(config.agentModels.chronicler).toBe('opencode/muse-ember-1.1-free');
+      // (b) Full chains, exactly as listed in the omo-free preset.
+      expect(chainsOf(config)?.guildmaster).toEqual([
+        'opencode/muse-ember-1.1-free',
+        'sandbase/deepseek/deepseek-v4.1-flash:free',
+        '100millionseek/deepseek-v4.1-flash-free',
+        'opencode/deepseek-v4.1-flash-free',
+        'opencode/mimo-v2.6-flash-free',
+        'agnes/agnes-3.0-flash',
+        'opencode/seaglass-alpha',
+      ]);
+      expect(chainsOf(config)?.arbiter).toEqual([
+        'opencode/muse-ember-1.1-free',
+        'sandbase/deepseek-v4.1-flash:free',
+        '100millionseek/deepseek-v4.1-flash-free',
+        'opencode/mimo-v2.6-flash-free',
+        'opencode/hy4-flash-free',
+        'agnes/agnes-3.0-flash',
+        'opencode/seaglass-alpha',
+      ]);
+      expect(chainsOf(config)?.scout).toEqual([
+        'opencode/muse-ember-1.1-free',
+        'opencode/deepseek-v4.1-flash-free',
+        'sandbase/deepseek/deepseek-v4.1-flash:free',
+        'opencode/hy4-flash-free',
+        '100millionseek/deepseek-v4.1-flash-free',
+        'opencode/mimo-v2.6-flash-free',
+        'agnes/agnes-3.0-flash',
+        'opencode/seaglass-alpha',
+      ]);
+      expect(chainsOf(config)?.artificer).toEqual([
+        'opencode/muse-ember-1.1-free',
+        'opencode/mimo-v2.6-flash-free',
+        'opencode/hy4-flash-free',
+        'opencode/deepseek-v4.1-flash-free',
+        'sandbase/deepseek/deepseek-v4.1-flash:free',
+        '100millionseek/deepseek-v4.1-flash-free',
+        'agnes/agnes-3.0-flash',
+        'opencode/seaglass-alpha',
+      ]);
+      expect(chainsOf(config)?.construct).toEqual([
+        'opencode/muse-ember-1.1-free',
+        '100millionseek/deepseek-v4.1-flash-free',
+        'opencode/mimo-v2.6-flash-free',
+        'opencode/hy4-flash-free',
+        'sandbase/deepseek/deepseek-v4.1-flash:free',
+        'agnes/agnes-3.0-flash',
+        'opencode/seaglass-alpha',
+      ]);
+      expect(chainsOf(config)?.chronicler).toEqual([
+        'opencode/muse-ember-1.1-free',
+        'opencode/deepseek-v4.1-flash-free',
+        'sandbase/deepseek/deepseek-v4.1-flash:free',
+        'agnes/agnes-3.0-flash',
+        'opencode/seaglass-alpha',
+        'opencode/nemotron-3.5-super-vl-free',
+        'kilo/nvidia/nemotron-3.5-super-vl:free',
+      ]);
+      // (d) Cartographer is omitted by this preset: no pin, no chain.
+      expect(config.agentModels.cartographer).toBeUndefined();
+      expect(chainsOf(config)?.cartographer).toBeUndefined();
+    });
   },
 );

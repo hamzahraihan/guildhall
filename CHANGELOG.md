@@ -18,6 +18,14 @@ All notable changes to Guildhall are documented here, following
   replace a scalar or array wholesale. A commented
   `guildhall.example.jsonc` (repo root, not auto-discovered) shows scalar,
   array, custom-agent, tier, and preset forms.
+- `omo-free` preset in `guildhall.example.jsonc`: adapts
+  oh-my-opencode-slim's `omo-free` preset (slim orchestrator/oracle/
+  explorer/designer/fixer/observer -> guildmaster/arbiter/scout/
+  artificer/construct/chronicler) as per-agent free-model fallback chains,
+  with slim `fallback.maxRetries: 6` mapped to `caps.maxAttempts: 6`.
+  Slim model variants are dropped (Guildhall models are plain strings),
+  the slim `council` agent and `cartographer` are omitted, and slim
+  per-agent skills are not mapped (Guildhall skill grants stay default).
 
 ## [1.1.1] - 2026-12-12
 
