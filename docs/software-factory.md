@@ -1,0 +1,292 @@
+# Software Factory adaptation brief, adjusted to current Guildhall
+
+Status of this note: evidence map against Guildhall **v1.1.1**
+(`package.json:3`). Every bullet below is marked **Implemented**,
+**Partial**, or **Not present**, with a concrete citation (file, config
+key, command, or ledger event) so the claim can be re-checked.
+
+Source caveat (read first): the original pasted "Software Factory"
+brief text is **not in this repo**. A grep of this tree for
+`Software Factory|verification pyramid|five rules` returns no matches;
+the only copy known to the audit is a paraphrase in the uncommitted
+plan context `.guild/plans/software-factory.md:3` (main tree), which
+names the three parts — (1) trigger/loop/output, (2) trust gate,
+high-trust loop, fail closed, correction capture, measurable goals,
+(3) verification pyramid (Codebase, Static analysis, Verification,
+Scripts/generators, Prose, Human review) *plus five rules*, the rules'
+text itself unspecified there. This note therefore maps the paraphrase
+and does **not invent five-rule text**. Where a paraphrased item has no
+counterpart in code, the absence claim states what was searched.
+
+Standing constraints, as they stand today:
+
+- Cold-start ≤ 3,000 tokens — **Implemented and CI-gated**:
+  `src/adapter/coldstart.ts:33` (`COLDSTART_BUDGET_TOKENS = 3000`),
+  asserted in `test/coldstart.test.ts:45-47`, run by `bun run check`
+  in CI (`.github/workflows/ci.yml`). Measured delta 1,092/3,000 per
+  `README.md:16`.
+- `core/` host-import-free — **Implemented**: grep of `src/core/` for
+  `@opencode/` returns no matches; rule stated at `src/core/types.ts:4`
+  and `README.md:33`. Host wiring lives in `src/adapter/` only.
+- Free models only for live runs — **Partial (convention, not
+  enforced)**: eval/Gauntlet profiles hardcode a free model
+  (`eval/run-profile.mjs`, `gauntlet.yaml`; see `README.md:380-382`)
+  and the Chronicler prompt says "for live runs use a free model only"
+  (`src/adapter/agents.ts:200-201`), but tier chains accept arbitrary
+  model strings (`src/core/tiers.ts`) and no paid-model validator was
+  found (grep of `src/` for a model allowlist/validator: none beyond
+  the prompt text).
+
+---
+
+## 1. Trigger / loop / output
+
+- **Quest trigger — Implemented.** First-word cue `quest` (configurable
+  via the `cue` key) or explicit `/quest`: `src/core/cue.ts:6-12`
+  (`detectQuestCue`). Commands `/plan`, `/execute`, `/quest`, `/preset`
+  (when presets exist) and `/stop` are registered in-session
+  (`README.md:58-60`; CHANGELOG 1.0.0 `CHANGELOG.md:66-68`, `/preset`
+  added in 1.1.0 `CHANGELOG.md:31-32`). Ad-hoc spawning outside a run
+  graph exists as `guild_task` (1.1.0, `CHANGELOG.md:38`;
+  `README.md:208-210`).
+- **External triggers beyond cue/`/quest`/in-session commands —
+  Not present.** Searched `src/` for `webhook|cron|schedule|external-trigger`:
+  only unrelated hits (the write-set *scheduler*, a config comment).
+  The plugin reacts to internal host session lifecycle events, not to
+  HTTP, GitHub-issue, or cron intake; `.github/workflows/ci.yml`
+  triggers are dev CI (check/integration/Gauntlet-validate), never
+  Guildhall runs. There is no way to start a run from outside an
+  OpenCode session today.
+- **Loop (scout → plan-as-graph → dispatch → verify → evidence) —
+  Implemented.** The Guildmaster loop is `guild_graph next` → `brief`
+  per node → dispatch all dispatchable nodes → reconcile reports
+  (`src/adapter/agents.ts:54-76`). Quest mode spells the same loop out
+  as a static prompt: scout read-only, plan ≤ `QUEST_CAP` (12) nodes,
+  dispatch all, retry within `maxAttempts`, finish with an evidence
+  report (`src/core/quest.ts:8,17-35`). Node gating is `runWhen` plus
+  caps (`src/core/types.ts:15-16,57-58`; `README.md:220` config keys
+  `caps.maxNodes/maxAttempts/maxTokens`).
+- **Typed artifact / PR output — Partial (altered form).** What exists:
+  a fixed-shape run summary `summary.json`
+  (`{runId, finishedAt, quest, nodes{state,attempts,tokens,reason?},
+  tokens, degradations, resultBranch, branches}`,
+  `src/adapter/tools.ts:2370-2393`), typed ledger events
+  (`src/core/ledger/events.ts:9-26`), per-node `report.md`/artifacts
+  under the run dir, and — in worktree mode — the combined-result
+  branch `guild/<runId>/result` (`src/adapter/workspace.ts:10-11,144`),
+  which is **never auto-merged** into the user's branch
+  (`README.md:357-366`). Exact gaps: no versioned artifact schema, no
+  PR creation (grep of `src/` for `gh pr|pull request`: no matches; no
+  PR reference field in `summary.json` or the ledger events), and a
+  human merges `guild/<runId>/result` explicitly. So "typed artifact"
+  here means *branch + summary.json*, not a PR.
+- **Fail closed — Partial.** Strong in the gate paths: quest and
+  unsandboxed runs refuse non-allowlisted `done` commands
+  (`src/core/done-policy.ts:155-165`); a non-`allow` decision becomes
+  `notRun` evidence and fails judging (`src/adapter/tools.ts:1728-1732`,
+  `src/core/report.ts:76-91`); done commands run as a tokenized argv
+  with a scrubbed environment and no shell metacharacters
+  (`src/core/done-policy.ts:62,177+`). Known exceptions: sessions that
+  cannot be attributed to a node pass shell calls through untouched
+  (`README.md:286-294`); disabling the Arbiter settles flagged nodes
+  without review (with a ledger note); the injection gate's wait mode
+  can deliver after timeout. Fail-closed is the rule in the
+  verification path, not a blanket property of every path.
+
+## 2. Don't automate a bad loop
+
+- **Trust gate / one-shot success rate — Not present.** Searched `src/`
+  for `trust|one-shot`: only unrelated hits ("one-shot probe" for agent
+  detection, `src/adapter/workspace.ts:110`; "never trusted" prose in
+  `src/core/report.ts:2`). Attempts *are* recorded (`node_dispatched`
+  carries `attempt`, `src/core/ledger/events.ts:52-57`; `summary.json`
+  carries per-node `attempts`), so a one-shot rate is derivable
+  offline — but no threshold, config key, or promotion logic consumes
+  it. Closest altered form: review flagging
+  (`needsReview = risk high | no done | unsandboxed`,
+  `src/core/report.ts:93-96`) decides *review*, not *trust*.
+- **High-trust loop — Partial (altered form).** The mechanism exists:
+  Construct writes → the server re-runs the `done` command and judges
+  it itself, never trusting the worker's claim
+  (`src/core/report.ts:1-5,76-91`; `executeDone` at
+  `src/adapter/tools.ts:1714-1754`) → a failed node retries with a
+  fresh attempt while `attempts < maxAttempts` → Arbiter review when
+  flagged (`src/core/report.ts:93-96`; `README.md:337-347`). Exact
+  gaps: (a) no criterion ever *graduates* a loop or task type to
+  trusted/unattended status — every run pays the same gate; (b) the
+  retry is **not** re-briefed with the node's own prior-failure note
+  (see correction capture below), so "retry with failure note" is
+  spec intent, not current code behaviour.
+- **Correction capture — Partial.** Captured as ledger `note_added`
+  events (`src/core/ledger/events.ts:71-74`): worker summaries,
+  verdict notes, review/shell-refusal/sandbox-denial notes (e.g.
+  `src/adapter/tools.ts:986`, `README.md:289-291`). Dependency reports
+  are injected into dependent briefs as capped data blocks
+  (`briefFor`, `src/adapter/tools.ts:1002-1009`). Exact gaps: the fold
+  ignores `note_added` (`src/core/ledger/fold.ts:120-121`), so notes
+  do not survive a resume as state; and `briefFor` includes only
+  *dependencies'*
+  `report.md`, **not the node's own prior-attempt failure note** — a
+  retry starts from the original brief plus a fresh tamper baseline
+  (`src/adapter/tools.ts:998-1009`). There is no structured
+  "correction" event or field (grep of `src/` for `correction`: none).
+- **Measurable-goal nodes — Partial.** Every node must carry a
+  non-empty `goal` string (`src/core/plan.ts:132-133`;
+  `src/core/types.ts:46`), and `done` is required unless the node is a
+  scout or `risk: high` (`src/core/types.ts:50-51`) — an exit-0 proxy
+  for "measurable". Skill guidance pushes one verifiable unit per node
+  with the narrowest check (`skills/to-graph/SKILL.md`). Exact gap:
+  `NodeSpec` (`src/core/types.ts:40-59`) has no metric/target/threshold
+  field and the parser performs no measurability check (grep of
+  `src/` and `skills/` for `measurable`: no matches).
+- **Verifiability probe — Not present.** Nothing pre-flights that a
+  node's `done` command exists or passes on the baseline before
+  dispatch; the parser checks presence, structure, and cycles only
+  (`src/core/plan.ts`). Closest altered forms: quest step 1 tells the
+  Scout to find the tests/commands the work touches
+  (`src/core/quest.ts:23`), and the simulator runs fake outcomes with
+  no model calls (`src/sim/run.ts`) — neither probes the real `done`.
+
+## 3. Verification pyramid + five rules
+
+- **Codebase / Verification layers — Implemented** (as one server-side
+  gate, not as labelled layers): the `done` command's exit status
+  decides, with protected-path and write-set tamper checks alongside
+  (`src/core/report.ts:53-91`). The worker's own claim is never the
+  evidence (`src/core/report.ts:1-5`).
+- **Static analysis — Partial.** `tsc` and `eslint` are in the default
+  allowlist (`src/core/done-policy.ts:18-21`), so a node *can* pick a
+  static check as its `done`; nothing requires one or classifies it as
+  a distinct layer.
+- **Scripts / generators — Partial.** Any allowlisted script can be a
+  `done` (`npm run *`, `eval/flaky-check.mjs`, the simulator;
+  `src/core/done-policy.ts:9-28`), but node roles are only
+  `scout|construct|integrate` (`src/core/types.ts:8`) — there is no
+  generator role and generated scripts are not tracked as a class.
+- **Prose — Partial.** The Arbiter model-reviews the brief, report,
+  changed paths, and done evidence, treating them as data
+  (`src/adapter/agents.ts:217-236`; `README.md:341-347`), but emits no
+  rubric score. Gauntlet scoring is `summary.json` node states
+  (`eval/check-summary.mjs`; `README.md:370-374`), and the README
+  states plainly the score "is not a model-quality measurement"
+  (`README.md:391-396`).
+- **Human review — Partial.** A human sees the plan's done list before
+  `/execute`, can `/stop` at any time, merges `guild/<runId>/result`
+  manually (`README.md:360-361`), and is asked on unresolvable
+  ambiguity (`src/core/quest.ts:22,30`). Exact gap: the in-loop
+  reviewer is the Arbiter subagent, not a human — there is no
+  human-approval ledger event.
+- **Layer taxonomy in gate events — Not present.** `gate_result`
+  carries only `{id, exitCode, tampered, evidencePath?}`
+  (`src/core/ledger/events.ts:59-64`), and the fold no-ops it
+  (`src/core/ledger/fold.ts:104-105`) — no layer, command, or class is
+  recorded. Grep of `src/` for `layer|taxonomy`: only the prose phrase
+  "tools layer" (`src/adapter/workspace.ts:13`).
+- **Correction-to-script promotion — Not present.** Searched `src/`
+  for `promot|correction|generat*script`: no matches. Notes never
+  become scripts, tests, or config automatically.
+- **Prose eval re-runs — Not present.** The Gauntlet suite is the
+  retry-flaky fixture (`suites/guildhall/retry-flaky.yaml`; profiles
+  differ only in `caps.maxAttempts`) judged offline in CI via
+  `gauntlet validate -offline` (`README.md:370-397`). There is no
+  prose suite and no re-run trigger keyed on prose changes.
+- **The five rules — Not present as text; not assessable.** The rules'
+  wording does not exist in this repo (see the source caveat above:
+  tree-wide grep for `Software Factory|verification pyramid|five rules`
+  returns no matches, and `.guild/plans/software-factory.md:3` lists
+  part 3 as "plus five rules" without stating them). This note does
+  not invent rule text. The nearest counterparts, each already marked
+  above, are: fail-closed gating (Partial, Part 1), never trust the
+  worker's claim (Implemented in the judge,
+  `src/core/report.ts:1-5`), capture corrections as notes (Partial,
+  Part 2), measurable node goals (Partial, Part 2), and layer-labelled
+  verification (Not present, above).
+
+---
+
+## Roster correction
+
+The brief names Cartographer, Arbiter, Ranger, and Lorekeeper. The
+repo registers exactly seven built-ins (`GUILD_AGENTS`,
+`src/adapter/agents.ts:49-245`, asserted in
+`test/coldstart.test.ts:24-32`):
+
+| Agent | Where | Default |
+| --- | --- | --- |
+| Guildmaster | `src/adapter/agents.ts:50` | on |
+| Cartographer | `src/adapter/agents.ts:84` | **off (opt-in)** — `agents.cartographer` defaults false (`src/core/config.ts:93,1080`); Guildmaster covers `/plan` while off (`src/adapter/agents.ts:5-7`) |
+| Scout | `src/adapter/agents.ts:111` | on |
+| Construct | `src/adapter/agents.ts:144` | on |
+| Artificer | `src/adapter/agents.ts:171` | on (specialist; renamed from `designer` in 1.1.0, `CHANGELOG.md:42-44`) |
+| Chronicler | `src/adapter/agents.ts:191` | on (specialist; renamed from `observer`, same CHANGELOG entry) |
+| Arbiter | `src/adapter/agents.ts:213` | on — **sole default-on reviewer** (`src/adapter/agents.ts:2-4`; the old `reviewer` agent was removed in 1.1.0 and `agents.reviewer` aliases to `arbiter`, `CHANGELOG.md:45-47`) |
+
+Defaults: all on except Cartographer (`src/core/config.ts:1074-1080`).
+
+- **Ranger / Lorekeeper — Not present.** Grep of `src/`, `skills/`,
+  and config for `Ranger|Lorekeeper` returns no matches; there is no
+  such agent definition, config key, or skill. A user *can* define any
+  custom id via `agents.<id>` with `description` + `system`
+  (`README.md:165-210`) — that is a user-defined extension point, not
+  a built-in roster entry.
+
+## Roadmap, re-slotted honestly
+
+The brief's roadmap slot ("M1 to M6: to be slotted in once their
+contents are defined") is obsolete. At v1.1.1, **M0–M6 are done**
+(`README.md:14-20` status table; `CHANGELOG.md:52-90` for 1.0.0):
+
+- **M0** host contract verified against OpenCode v2.4.3, cold-start
+  delta measured and CI-gated (`README.md:16`; `docs/m0-contract.md`).
+- **M1** graph core, ledger, fingerprints, `runWhen`, caps, CLI
+  simulator (`README.md:17`; `CHANGELOG.md:61-65`).
+- **M2** thin adapter, agents, `guild_graph`/`guild_report` tools;
+  live diamond check passed (`README.md:18`).
+- **M3** `/plan`, `/execute`, quest mode, skills; run lifecycle
+  (lease, resume, `/stop`) (`README.md:19`).
+- **M4** server-side gates, tamper detection, tier chains, stall
+  nudge, null ports, write-set scheduling (`CHANGELOG.md:69-84`).
+- **M5** — *altered form*: worktree workspace is plain `git worktree`
+  (`src/adapter/workspace.ts:1-11`; grep of `src/` for `Antakarsa`:
+  no matches — core never names it), plus agentbox `Sandbox`
+  (`README.md:296-301`). Both degrade to null + a `degradation` ledger
+  event when absent (`CHANGELOG.md:81-84`).
+- **M6a** cold-start CI gate (`test/coldstart.test.ts:45-47`).
+  **M6b** Gauntlet suite, offline in CI, live results recorded
+  (`README.md:368-397`).
+
+Post-1.0 work already shipped (not milestone work): 1.1.0 added the
+interactive TUI sidebar, live agent toggles and per-agent model pins
+via the ~2 s config poll (`README.md:254-268`), custom agents and
+prompt overrides, `/preset` plus named presets, six bundled skills
+wired (`interview`, `to-graph`, `handoff`, `tdd`, `verify`, `debug`),
+lifecycle toasts, and `guild_task` (`CHANGELOG.md:15-50`); the config
+JSON Schema mirrors the core validator with a parity test
+(`README.md:238-252`; `test/config.test.ts`). 1.1.1 is a packaging fix
+(`CHANGELOG.md:7-13`). Note `docs/spec.md:3` still says "Status:
+draft" and `docs/spec.md:108` still claims toggling needs a restart —
+both stale against the live toggles in `README.md:254-268`.
+
+### Post-1.0 backlog (the brief's still-missing items)
+
+These are *not* M1–M6 work; they are gaps between the brief and
+v1.1.1, in the order the brief raises them:
+
+1. External triggers (webhook/issue/cron intake) — Not present.
+2. Versioned typed artifact and/or PR creation from
+   `guild/<runId>/result` — Partial (branch + `summary.json` only).
+3. Trust gate: a one-shot-rate threshold that promotes loops to
+   unattended execution — Not present (attempts recorded, unused).
+4. Retry re-briefing with the node's own prior-failure note, and
+   notes surviving resume in the fold — Partial (capture yes,
+   re-injection no).
+5. Measurable-goal fields (metric/target/threshold) on `NodeSpec`
+   with a parser check — Partial (`goal` string + `done` only).
+6. Verifiability probe: dry-run `done` on the baseline before
+   dispatch — Not present.
+7. Layer taxonomy on `gate_result` events, correction-to-script
+   promotion, and prose eval re-runs — Not present.
+8. The five rules as written text — absent from the repo; to be
+   assessed only once the text is supplied.
+9. Enforcement of free-models-only (today: convention in eval
+   profiles and one prompt line, no validator) — Partial.
