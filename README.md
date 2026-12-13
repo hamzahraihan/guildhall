@@ -258,6 +258,40 @@ preset. It is **not** auto-discovered: copy its contents to
 `~/.config/opencode/guildhall.jsonc` (global) or
 `.opencode/guildhall.jsonc` (project) to use it.
 
+#### The `omo-free` preset (example)
+
+`guildhall.example.jsonc` also carries an `omo-free` preset adapting
+oh-my-opencode-slim's `omo-free` preset (the user's local preset) — free-model
+fallback chains per agent, as array `agents.<id>.model` values whose first
+entry is the registered pin. Slim -> Guildhall mapping:
+
+| oh-my-opencode-slim | Guildhall |
+| --- | --- |
+| `orchestrator` | `guildmaster` |
+| `oracle` | `arbiter` |
+| `explorer` | `scout` |
+| `designer` | `artificer` |
+| `fixer` | `construct` |
+| `observer` | `chronicler` |
+
+Slim `{id, variant}` model objects flatten to the plain `id` string — variants
+are dropped, because Guildhall models are plain strings. Slim's `council`
+agent has no Guildhall equivalent and is omitted, as is `cartographer` (no
+slim equivalent). Slim `fallback.maxRetries: 6` maps to
+`caps.maxAttempts: 6`. Slim per-agent skills are not mapped: Guildhall skill
+grants stay at their defaults, and the preset is model-focused only.
+
+To activate it (instructions only — nothing here is auto-discovered):
+
+1. Copy `guildhall.example.jsonc` to `~/.config/opencode/guildhall.jsonc`
+   (Windows: `C:\Users\<you>\.config\opencode\guildhall.jsonc`), or to a
+   project's `.opencode/guildhall.jsonc`.
+2. Set the top-level selector to `"preset": "omo-free"`.
+3. Replace the placeholder tier model ids (`provider/free-fallback-model`):
+   the file's base `tiers` example (big-pickle / placeholder) still applies
+   as tier fallback after each agent chain when the preset is activated
+   wholesale.
+
 **Per-agent model chains.** `agents.<id>.model` — on a built-in or a custom
 agent — accepts a scalar string or a non-empty array of non-empty strings.
 A scalar is unchanged behavior: one registered model pin. With an array, the
