@@ -4,7 +4,7 @@ All notable changes to Guildhall are documented here, following
 [Keep a Changelog](https://keepachangelog.com/) and
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.2.0] - 2026-12-13
 
 ### Added
 
@@ -45,6 +45,23 @@ All notable changes to Guildhall are documented here, following
   own — unchanged) from preset assignment policy (heads only, fallbacks
   bare), and the `omo-free` tests resolve the shipped example
   unconditionally asserting bare fallbacks.
+
+### Fixed
+
+- Test-suite timeouts/collection: `vitest.config.ts` now scopes
+  collection with `include: ['test/**/*.test.ts']` (all 32 suites live
+  under `test/**`), so a custom `exclude` no longer replaces Vitest's
+  defaults and crawls `.git/`, `dist/`, `.guild/runs/`, `.scratch/` or
+  `.ak/` in the main checkout. The mock-host lifecycle tests also fold
+  their two `git config` spawns into `-c user.email`/`user.name` flags
+  on the commit itself, and carry a targeted 30s per-test timeout:
+  their intrinsic git-spawn setup measures 2.8–4.5s under parallel load
+  and occasionally exceeded the 5s default (observed 5.484s). The
+  `fires review-pending…` lifecycle test likewise timed out at 5s
+  (5.756s reported) in a done-gate run, so it and its three slowest
+  same-describe siblings (3.400s/2.639s/1.736s in that run) carry the
+  same targeted 30s timeout. No
+  production behaviour changes; assertions unchanged.
 
 ## [1.1.1] - 2026-12-12
 

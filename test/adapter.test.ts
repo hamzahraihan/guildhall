@@ -2447,6 +2447,11 @@ nodes:
     return ctx;
   }
 
+  // Targeted 30s timeouts (not a blanket bump) for the slowest tests in this
+  // describe: under done-gate parallel load on 2026-12-13 the review-pending
+  // test timed out at 5000ms (5756ms reported) while its run-failed (3400ms),
+  // node-failed-timeout (2639ms) and throwing-toast (1736ms) siblings ran
+  // 3-4x their unloaded durations (898/314/790/956ms). Assertions unchanged.
   it('fires review-pending when a node is flagged, then run-finished on approval', async () => {
     const ctx = await finishOkRun();
     const review = ctx.toasts.find((t) => t.message.includes('Review pending for node a'));
@@ -2458,7 +2463,7 @@ nodes:
     expect(finished!.variant).toBe('success');
     expect(ctx.toasts.some((t) => t.message.includes('failed'))).toBe(false);
     expect(ledger(ctx.deps).fold().finished).toBe(true);
-  });
+  }, 30000);
 
   it('fires run-failed when the settled run has a failed node', async () => {
     const ctx = collected(SINGLE_FAIL);
@@ -2473,7 +2478,7 @@ nodes:
     expect(failed!.variant).toBe('error');
     expect(ctx.toasts.some((t) => t.message === 'Run test-run finished')).toBe(false);
     expect(ledger(ctx.deps).readAll().filter((e) => e.type === 'run_finished')).toHaveLength(1);
-  });
+  }, 30000);
 
   it('fires node-failed (timeout) when a stalled node exhausts its nudges', async () => {
     const plan = `# Stall plan
@@ -2510,7 +2515,7 @@ nodes:
     expect(timedOut).toHaveLength(1);
     expect(timedOut[0]!.variant).toBe('error');
     expect(ledger(ctx.deps).fold().nodes.c!.state.reason).toBe('timeout');
-  });
+  }, 30000);
 
   it('fires run-stopped once, and not again on an idempotent stop', async () => {
     const ctx = collected();
@@ -2557,7 +2562,7 @@ nodes:
     expect(run.finished).toBe(true);
     expect(run.nodes.a!.state.state).toBe('done');
     expect(existsSync(join(ctx.deps.runDir, 'summary.json'))).toBe(true);
-  });
+  }, 30000);
 
   /**
    * Drive a one-scout run through the tools the plugin registers on a mock
@@ -2576,10 +2581,8 @@ nodes:
     }
     const git = (...args: string[]) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' });
     git('init', '-q');
-    git('config', 'user.email', 'test@example.com');
-    git('config', 'user.name', 'Guildhall Test');
     git('add', '-A');
-    git('commit', '-qm', 'init');
+    git('-c', 'user.email=test@example.com', '-c', 'user.name=Guildhall Test', 'commit', '-qm', 'init');
     const toasts: GuildToast[] = [];
     const added: { name: string; execute: (i: Record<string, unknown>, c: Record<string, unknown>) => Promise<{ output: string }> }[] = [];
     const context = {
@@ -2618,20 +2621,24 @@ nodes:
     }
   }
 
+  // Targeted 30s timeouts (not a blanket bump): mockHostRun spawns ~7 Windows
+  // git processes plus the plugin's own rev-parse probes, measuring 2.8-4.5s
+  // under the suite's parallel load and occasionally exceeding the 5s default
+  // (observed 5.484s timeout, 2026-12-13). Assertions are unchanged.
   it('surfaces toasts through the mock host ui.toast surface by default', async () => {
     const { toasts } = await mockHostRun({});
     expect(toasts.some((t) => t.message.includes('Review pending for node a'))).toBe(true);
     expect(toasts.some((t) => t.message === 'Run notify-run finished')).toBe(true);
-  });
+  }, 30000);
 
   it('stays silent on the mock host when notifications are turned off in guildhall.jsonc', async () => {
     const { root, toasts } = await mockHostRun({ configNotifications: false });
     expect(toasts).toEqual([]);
     expect(existsSync(join(root, '.guild', 'runs', 'notify-run', 'summary.json'))).toBe(true);
-  });
+  }, 30000);
 
   it('lets the notifications plugin option override guildhall.jsonc', async () => {
     const { toasts } = await mockHostRun({ configNotifications: false, notifications: true });
     expect(toasts.some((t) => t.message === 'Run notify-run finished')).toBe(true);
-  });
+  }, 30000);
 });

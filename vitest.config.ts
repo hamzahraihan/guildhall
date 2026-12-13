@@ -6,6 +6,7 @@ import { defineConfig } from 'vitest/config';
 // branches of this repo, not part of the root suite.
 export default defineConfig({
   test: {
+    include: ['test/**/*.test.ts'],
     exclude: ['**/node_modules/**', '**/.gauntlet/**', '**/.guild/worktrees/**'],
   },
 });
