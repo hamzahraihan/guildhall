@@ -423,6 +423,22 @@ describe('adapter tools', () => {
       expect(reloads).toBeGreaterThanOrEqual(1);
       expect(drafts.get('construct')?.['model']).toBeUndefined();
       expect(drafts.get('scout')?.['model']).toEqual({ providerID: 'anthropic', id: 'claude-x', variant: 'high' });
+      // A variant-only edit (`#high` -> `#low`, same bare model) must flip
+      // the poll signature (agentModels/agentModelChains carry the suffix)
+      // and re-apply live to the registered agent's model.variant.
+      writeFileSync(
+        configPath,
+        '{ "integrations": { "sandbox": "off" }, "agents": { "construct": true, "scout": { "model": "anthropic/claude-x#low" } } }',
+        'utf8',
+      );
+      const variantDeadline = Date.now() + 3000;
+      while (
+        Date.now() < variantDeadline &&
+        (drafts.get('scout')?.['model'] as { variant?: string } | undefined)?.variant !== 'low'
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 15));
+      }
+      expect(drafts.get('scout')?.['model']).toEqual({ providerID: 'anthropic', id: 'claude-x', variant: 'low' });
     } finally {
       cleanup?.();
     }
@@ -463,8 +479,8 @@ describe('adapter tools', () => {
       JSON.stringify({
         integrations: { sandbox: 'off' },
         agents: {
-          construct: { model: ['opencode/a-model', 'opencode/b-model'] },
-          arbiter: { model: ['opencode/r-model', 'opencode/r2-model'] },
+          construct: { model: ['opencode/a-model#high', 'opencode/b-model'] },
+          arbiter: { model: ['opencode/r-model#max', 'opencode/r2-model'] },
         },
       }),
       'utf8',
@@ -505,13 +521,15 @@ describe('adapter tools', () => {
         prompt: '# Task a (construct, standard tier)\nbody',
         agent: 'construct',
       });
-      expect(constructInput.model).toBe('opencode/a-model');
+      // The host accepts `#variant` in subagent input.model, so the hook
+      // sets the normalized ref verbatim — suffix included.
+      expect(constructInput.model).toBe('opencode/a-model#high');
       // No input agent: the brief role routes to the same construct chain.
       const constructRoleInput = await dispatchOnce('c2', { prompt: '# Task a (construct, standard tier)\nbody' });
-      expect(constructRoleInput.model).toBe('opencode/a-model');
-      // Review dispatches hit the arbiter chain, not construct's.
+      expect(constructRoleInput.model).toBe('opencode/a-model#high');
+      // Review dispatches hit the arbiter chain (variant included), not construct's.
       const reviewInput = await dispatchOnce('c3', { prompt: '# Review a (arbiter, deep tier)\nbody' });
-      expect(reviewInput.model).toBe('opencode/r-model');
+      expect(reviewInput.model).toBe('opencode/r-model#max');
     } finally {
       cleanup?.();
     }
@@ -529,11 +547,11 @@ describe('adapter tools', () => {
       JSON.stringify({
         integrations: { sandbox: 'off' },
         agents: {
-          construct: { model: ['opencode/a-model', 'opencode/b-model'] },
+          construct: { model: ['opencode/a-model#high', 'opencode/b-model'] },
           myagent: {
             description: 'Helper.',
             system: 'You help.',
-            model: ['opencode/c-model', 'opencode/c2-model'],
+            model: ['opencode/c-model#low', 'opencode/c2-model'],
           },
         },
       }),
@@ -564,10 +582,11 @@ describe('adapter tools', () => {
     };
     const cleanup = (await plugin.setup(context as never)) as (() => void) | undefined;
     try {
-      // Built-in: chain head only, as a host ModelRef.
-      expect(drafts.get('construct')?.['model']).toEqual({ providerID: 'opencode', id: 'a-model' });
+      // Built-in: chain head only, as a host ModelRef — a head carrying
+      // `#variant` lands in agent.model.variant via parseModelRef.
+      expect(drafts.get('construct')?.['model']).toEqual({ providerID: 'opencode', id: 'a-model', variant: 'high' });
       // Custom: definition.model carries the head the same way.
-      expect(drafts.get('myagent')?.['model']).toEqual({ providerID: 'opencode', id: 'c-model' });
+      expect(drafts.get('myagent')?.['model']).toEqual({ providerID: 'opencode', id: 'c-model', variant: 'low' });
     } finally {
       cleanup?.();
     }
@@ -1774,6 +1793,61 @@ describe('guild_task background tasks', () => {
     } finally {
       cleanup?.();
       pushEvent(null);
+    }
+  }, 30_000);
+
+  it('hands a variant-bearing chain pick to session.create as {providerID, id, variant}', async () => {
+    const { root } = fixture();
+    // spawnTaskTry picks the full normalized ref; the plugin's
+    // spawnTaskSession parseModel must split its `#variant` suffix into
+    // the host model struct (no separate variant field on the chain step).
+    writeFileSync(
+      join(root, '.opencode', 'guildhall.jsonc'),
+      '{ "tiers": { "standard": { "models": ["opencode/big-pickle#high"] } }, "integrations": { "sandbox": "off" } }',
+      'utf8',
+    );
+    const creates: Array<Record<string, unknown>> = [];
+    const added = new Map<string, ReturnType<typeof tool>>();
+    const context = {
+      app: { version: '2.4.3' },
+      options: { runId: 'taskvariant', agentPollMs: 0 },
+      location: { directory: root },
+      agent: { transform: () => ({ dispose() {} }) },
+      command: { transform: () => ({ dispose() {} }) },
+      session: {
+        hook: () => ({ dispose() {} }),
+        create: async (input: Record<string, unknown>) => {
+          creates.push(input);
+          return { id: 'ses_variant_1' };
+        },
+        prompt: async () => undefined,
+      },
+      tool: {
+        transform: (callback: (editor: { add(entry: ReturnType<typeof tool>): void }) => void) => {
+          callback({
+            add: (entry) => {
+              added.set(entry.name, entry);
+            },
+          });
+          return { dispose() {} };
+        },
+        hook: () => ({ dispose() {} }),
+      },
+      shell: { hook: () => ({ dispose() {} }) },
+    };
+    const cleanup = (await plugin.setup(context as never)) as (() => void) | undefined;
+    try {
+      const task = added.get('guild_task')!;
+      const dispatched = await task.execute(
+        { action: 'dispatch', taskId: 'variant1', role: 'construct', tier: 'standard', prompt: 'Build it.' },
+        { sessionID: 'gm' },
+      );
+      expect(dispatched.output).toContain('task variant1: running');
+      expect(dispatched.output).toContain('model=opencode/big-pickle#high');
+      expect(creates).toHaveLength(1);
+      expect(creates[0]!.model).toEqual({ providerID: 'opencode', id: 'big-pickle', variant: 'high' });
+    } finally {
+      cleanup?.();
     }
   }, 30_000);
 });
