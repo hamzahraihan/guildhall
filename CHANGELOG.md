@@ -4,6 +4,21 @@ All notable changes to Guildhall are documented here, following
 [Keep a Changelog](https://keepachangelog.com/) and
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Per-agent model fallback chains: `agents.<id>.model` (built-in or
+  custom) now accepts an array in addition to a scalar string. The first
+  entry stays the registered pin; the remaining entries are tried on
+  provider failure before the tier chain (one combined, deduped chain —
+  agent chain then tier chain — indexed by the provider-failure count,
+  with tier `backoffMs` indexed by the combined position). Scalars still
+  resolve to a one-element chain, and merges (global/project/preset)
+  replace a scalar or array wholesale. A commented
+  `guildhall.example.jsonc` (repo root, not auto-discovered) shows scalar,
+  array, custom-agent, tier, and preset forms.
+
 ## [1.1.1] - 2026-12-12
 
 ### Fixed
