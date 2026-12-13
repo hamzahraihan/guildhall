@@ -4,6 +4,7 @@
  * pointer. Driven with a mock host and fake sessions; the stall nudge
  * hook itself is covered in test/adapter.test.ts (issue #6).
  */
+import './fixture-home.ts';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';

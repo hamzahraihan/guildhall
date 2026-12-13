@@ -274,9 +274,12 @@ entry is the registered pin. Slim -> Guildhall mapping:
 | `fixer` | `construct` |
 | `observer` | `chronicler` |
 
-Slim `{id, variant}` model variants are carried over with Guildhall's
-agent-level `variant` form (see "Model variants" below): the preset assigns
-each agent its job variant, verified against its head model. Slim's
+Slim `{id, variant}` model variants are carried over in per-entry form on
+the head model only (see "Model variants" below): the preset assigns each
+agent its job variant on its verified head (`opencode/muse-ember-1.1-free`),
+and every fallback entry is a bare plain string with no `#variant` suffix —
+the preset deliberately uses no agent-level `variant`, since config
+normalization would apply one onto the fallbacks too. Slim's
 `council` agent has no Guildhall equivalent and is omitted, as is
 `cartographer` (no slim equivalent, and no head model chosen yet). Slim
 `fallback.maxRetries: 6` maps to `caps.maxAttempts: 6`. Slim per-agent
@@ -295,7 +298,8 @@ To activate it (instructions only — nothing here is auto-discovered):
    wholesale.
 
 **Per-agent model chains.** `agents.<id>.model` — on a built-in or a custom
-agent — accepts a scalar string or a non-empty array of non-empty strings.
+agent — accepts a scalar string or a non-empty array of non-empty strings
+or `{id, variant?}` entry objects (see "Model variants" below).
 A scalar is unchanged behavior: one registered model pin. With an array, the
 **first entry is the registered pin** (at registration; the chain head in
 `agentModels` for built-ins, or the custom definition's `model` for custom
@@ -324,8 +328,10 @@ A model may carry a variant — a per-model knob (such as reasoning effort)
 that only some models define. There are two written forms, plus a string
 shorthand that counts as the per-entry form:
 
-- **Agent-level:** `"agents.<id>.variant"` next to `model`, as the
-  `omo-free` example preset uses.
+- **Agent-level:** `"agents.<id>.variant"` next to `model`. Note the
+  `omo-free` example preset does NOT use this form (see the assignment
+  table below): normalization applies an agent-level variant to every
+  entry lacking its own, fallbacks included.
 - **Per-entry:** a chain entry object `{ "id": "provider/model", "variant": "medium" }`.
 - **String suffix:** a plain string entry `"provider/model#low"` — the
   `#suffix` counts as that entry's variant.
@@ -352,31 +358,39 @@ variants when fallbacks need different (or no) variants.
 
 **Assign a variant only where the model defines one.** In the `omo-free`
 example preset every head is `opencode/muse-ember-1.1-free`, which defines
-`minimal`/`low`/`medium`/`high`/`xhigh`/`max`, so the per-job assignments
-there are verified for the heads:
+`minimal`/`low`/`medium`/`high`/`xhigh`/`max` (verified per-model
+inventory, variant-host-support scout), so the per-job assignments there
+are verified **for the heads only**, expressed with the per-entry
+`{id, variant}` form on the first entry. Every fallback entry is a bare
+plain string with no `#variant` suffix — the fallback models' variant
+support is unverified (several define none), so no variant is transferred
+onto them, and the preset uses no agent-level `variant` (which
+normalization would apply to fallbacks):
 
-| Agent | Variant |
-| --- | --- |
-| `scout` | `low` |
-| `chronicler` | `low` |
-| `artificer` | `medium` |
-| `cartographer` | `medium` \* |
-| `construct` | `high` |
-| `arbiter` | `high` |
-| `guildmaster` | `high` |
+| Agent | Head variant (entry form) | Fallbacks |
+| --- | --- | --- |
+| `scout` | `low` | bare strings |
+| `chronicler` | `low` | bare strings |
+| `artificer` | `medium` | bare strings |
+| `cartographer` | — omitted \* | — |
+| `construct` | `high` | bare strings |
+| `arbiter` | `high` | bare strings |
+| `guildmaster` | `high` | bare strings |
 
 \* `cartographer` has no entry (and no head model) in the `omo-free`
-preset, so its `medium` assignment is pending a head model — it is not
-invented there. Where a model defines no variants, omit the variant for
-that agent/entry instead of guessing one.
+preset: no variant, pending a head model — never faked. Where a model
+defines no variants, omit the variant for that agent/entry instead of
+guessing one.
 
-**Unknown variants:** the host parser accepts any non-empty variant
-string, so Guildhall does not reject an unknown variant at load — but
-what the driver does with a variant a model does not define is
-**unverified**. If the driver hard-rejects it, dispatch treats that as a
-provider failure and advances the fallback chain to the next entry (with
-the agent-level variant inherited, a fallback that does not define it may
-be skipped the same way). Do not rely on unknown variants being ignored.
+**Unknown variants:** the installed host schema's canonical parser
+(`node_modules/@opencode/schema/dist/model.js:18-32`, `Model.Ref.parse`)
+splits any non-empty `#variant` into `{providerID, id, variant}`, so
+Guildhall does not reject an unknown variant at load. What the host
+driver then does with a variant a model does not define is **unverified**
+(no live test exercised an undefined variant; oh-my-opencode-slim's v2
+bridge puts the same `id#variant` form in subagent `input.model` on this
+host, per the scout evidence). Do not rely on unknown variants being
+accepted, ignored, or rejected — assign variants only where verified.
 
 Live reload: the plugin re-reads `guildhall.jsonc` every ~2 s and applies
 agent toggles/model pins and per-agent model chains (via `agent.reload()`), the `preset` selector,

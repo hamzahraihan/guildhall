@@ -6,20 +6,14 @@
  * <root>/.opencode/guildhall.jsonc), so nothing loads it at runtime; this
  * test is the only consumer.
  *
- * Branch-base proofing: until the agent-model-chains-config node lands in
- * this branch's base (topo-order integrate merge), the core validator
- * rejects array `model` values, so the full-example resolve below would
- * fail for a reason outside this file. A runtime probe detects that case
- * and skips ONLY the array-dependent full-resolve assertions (with the
- * pending node named in the suite title); the JSONC-parse, scalar-model,
- * tier, and preset-subset assertions derived from the example still run
- * on every base. Once array-model support is present, every assertion
- * activates — nothing here is permanently weakened.
+ * Array-model and variant support are in this base, so the full-example
+ * resolve below runs unconditionally (the earlier branch-base probe
+ * gating was removed once those nodes merged).
  *
- * Variant proofing follows the same pattern: the "omo-free" variant
- * assertions additionally probe for agent-level/entry variant support
- * (pending the agent-variants config node on this branch's base) and
- * skip only until that support lands; post-merge they run in full.
+ * The "omo-free" variant assertions resolve the shipped example's own
+ * presets map unconditionally (agent-model-chains and variant support
+ * are in this base now, so no probe gating remains for them): heads
+ * carry their assigned `#variant`, fallbacks are bare strings.
  */
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -59,82 +53,10 @@ function parseExample(): RawExample {
   return value as RawExample;
 }
 
-/** `agentModelChains` exists on the resolved config only post-config-node. */
+/** `agentModelChains` on the resolved config (always populated post-chains). */
 function chainsOf(config: unknown): Readonly<Record<string, readonly string[]>> | undefined {
   return (config as { agentModelChains?: Readonly<Record<string, readonly string[]>> }).agentModelChains;
 }
-
-function supportsAgentModelChains(): boolean {
-  try {
-    const { config } = resolveGuildhallConfig([
-      {
-        source: 'probe.jsonc',
-        text: JSON.stringify({
-          agents: { construct: { model: ['opencode/big-pickle', 'provider/free-fallback-model'] } },
-        }),
-      },
-    ]);
-    const chain = chainsOf(config)?.construct;
-    return (
-      config.agentModels.construct === 'opencode/big-pickle' &&
-      chain?.length === 2 &&
-      chain[0] === 'opencode/big-pickle' &&
-      chain[1] === 'provider/free-fallback-model'
-    );
-  } catch {
-    return false;
-  }
-}
-
-const SUPPORTS_AGENT_MODEL_CHAINS = supportsAgentModelChains();
-
-/** The raw `presets["omo-free"]` entry of the shipped example. */
-function omoFreePresetEntry(raw: RawExample): unknown {
-  const presets = raw.presets;
-  if (typeof presets !== 'object' || presets === null || Array.isArray(presets)) {
-    throw new Error('guildhall.example.jsonc: expected a "presets" object');
-  }
-  return (presets as Readonly<Record<string, unknown>>)['omo-free'];
-}
-
-/**
- * Variant support probe (see the header note): agent-level `variant`
- * applies to entries lacking their own; an entry `{id, variant}` object
- * or a `"provider/model#variant"` string counts as entry-level and wins;
- * chains resolve to `"provider/model#variant"` strings, warning-free.
- */
-function supportsAgentVariants(): boolean {
-  try {
-    const { config, warnings } = resolveGuildhallConfig([
-      {
-        source: 'probe.jsonc',
-        text: JSON.stringify({
-          agents: {
-            construct: {
-              variant: 'high',
-              model: ['opencode/big-pickle', { id: 'provider/free-fallback-model', variant: 'low' }],
-            },
-            scout: { variant: 'low', model: ['opencode/big-pickle#medium'] },
-          },
-        }),
-      },
-    ]);
-    const construct = chainsOf(config)?.construct;
-    const scout = chainsOf(config)?.scout;
-    return (
-      warnings.length === 0 &&
-      construct?.length === 2 &&
-      construct[0] === 'opencode/big-pickle#high' &&
-      construct[1] === 'provider/free-fallback-model#low' &&
-      scout?.length === 1 &&
-      scout[0] === 'opencode/big-pickle#medium'
-    );
-  } catch {
-    return false;
-  }
-}
-
-const SUPPORTS_AGENT_VARIANTS = supportsAgentVariants();
 
 describe('guildhall.example.jsonc', () => {
   it('lives at the repo root under a non-discovered name', () => {
@@ -187,22 +109,12 @@ describe('guildhall.example.jsonc', () => {
   });
 });
 
-describe.skipIf(!SUPPORTS_AGENT_MODEL_CHAINS)(
-  'guildhall.example.jsonc full resolve (pending agent-model-chains-config: array models unsupported on this base)',
-  () => {
+describe('guildhall.example.jsonc full resolve', () => {
     it('resolves the construct array chain and its head pin as documented', () => {
       const { config, warnings } = loadExample();
       // "$schema" is editor-only; tolerate its unknown-key warning if present,
-      // but the rest of the example must resolve warning-free. Until variant
-      // support lands on this base, tolerate only the omo-free "variant"
-      // unknown-key warnings too (post-merge the probe turns this strict).
-      expect(
-        warnings.filter(
-          (warning) =>
-            !warning.includes('"$schema"') &&
-            (SUPPORTS_AGENT_VARIANTS || !warning.includes('.variant"')),
-        ),
-      ).toEqual([]);
+      // but the rest of the example must resolve warning-free.
+      expect(warnings.filter((warning) => !warning.includes('"$schema"'))).toEqual([]);
       // First array entry = registered pin (head); full chain on agentModelChains.
       expect(config.agentModels.construct).toBe('opencode/big-pickle');
       expect(chainsOf(config)?.construct).toEqual(['opencode/big-pickle', 'provider/free-fallback-model']);
@@ -235,19 +147,18 @@ describe.skipIf(!SUPPORTS_AGENT_MODEL_CHAINS)(
       expect(chainsOf(config)?.arbiter).toEqual(['opencode/big-pickle']);
     });
 
-    it.skipIf(!SUPPORTS_AGENT_VARIANTS)(
-      'resolves the "omo-free" preset chains, head pins, job variants, and caps as documented',
+    it(
+      'resolves the shipped "omo-free" preset: variant heads, bare fallbacks, caps',
       () => {
-        // Array- and variant-dependent like the rest of this suite
-        // (probe-skipped on a pre-feature base; activates post-merge).
-        // The preset entry is resolved on its own, derived from the
-        // shipped example, so the warnings assertion below is a literal
-        // zero; a resolve error would throw and fail the test, covering
-        // the zero-errors half.
+        // Unconditional: variant support is in this base. The shipped
+        // example's own presets map is resolved verbatim (no synthetic
+        // preset, no probe gating) with "omo-free" selected, so the
+        // warnings assertion below is a literal zero; a resolve error
+        // would throw and fail the test, covering the zero-errors half.
         const { config, warnings } = resolveGuildhallConfig([
           {
             source: examplePath,
-            text: JSON.stringify({ preset: 'omo-free', presets: { 'omo-free': omoFreePresetEntry(parseExample()) } }),
+            text: JSON.stringify({ preset: 'omo-free', presets: parseExample().presets }),
           },
         ]);
         expect(warnings).toEqual([]);
@@ -263,67 +174,84 @@ describe.skipIf(!SUPPORTS_AGENT_MODEL_CHAINS)(
         expect(config.agentModels.artificer).toBe('opencode/muse-ember-1.1-free#medium');
         expect(config.agentModels.construct).toBe('opencode/muse-ember-1.1-free#high');
         expect(config.agentModels.chronicler).toBe('opencode/muse-ember-1.1-free#low');
-        // (b) Full chains, exactly as listed in the omo-free preset, each
-        // entry carrying the agent-level job variant (entries without their
-        // own variant inherit it, fallbacks included).
+        // (b) Full chains, exactly as listed in the omo-free preset: the
+        // head carries its job variant via the {id, variant} entry form;
+        // every fallback is a BARE plain string (no '#' suffix) — the
+        // preset assigns no agent-level variant, so nothing transfers
+        // onto fallbacks whose variant support is unverified.
         expect(chainsOf(config)?.guildmaster).toEqual([
           'opencode/muse-ember-1.1-free#high',
-          'sandbase/deepseek/deepseek-v4.1-flash:free#high',
-          '100millionseek/deepseek-v4.1-flash-free#high',
-          'opencode/deepseek-v4.1-flash-free#high',
-          'opencode/mimo-v2.6-flash-free#high',
-          'agnes/agnes-3.0-flash#high',
-          'opencode/seaglass-alpha#high',
+          'sandbase/deepseek/deepseek-v4.1-flash:free',
+          '100millionseek/deepseek-v4.1-flash-free',
+          'opencode/deepseek-v4.1-flash-free',
+          'opencode/mimo-v2.6-flash-free',
+          'agnes/agnes-3.0-flash',
+          'opencode/seaglass-alpha',
         ]);
         expect(chainsOf(config)?.arbiter).toEqual([
           'opencode/muse-ember-1.1-free#high',
-          'sandbase/deepseek-v4.1-flash:free#high',
-          '100millionseek/deepseek-v4.1-flash-free#high',
-          'opencode/mimo-v2.6-flash-free#high',
-          'opencode/hy4-flash-free#high',
-          'agnes/agnes-3.0-flash#high',
-          'opencode/seaglass-alpha#high',
+          'sandbase/deepseek-v4.1-flash:free',
+          '100millionseek/deepseek-v4.1-flash-free',
+          'opencode/mimo-v2.6-flash-free',
+          'opencode/hy4-flash-free',
+          'agnes/agnes-3.0-flash',
+          'opencode/seaglass-alpha',
         ]);
         expect(chainsOf(config)?.scout).toEqual([
           'opencode/muse-ember-1.1-free#low',
-          'opencode/deepseek-v4.1-flash-free#low',
-          'sandbase/deepseek/deepseek-v4.1-flash:free#low',
-          'opencode/hy4-flash-free#low',
-          '100millionseek/deepseek-v4.1-flash-free#low',
-          'opencode/mimo-v2.6-flash-free#low',
-          'agnes/agnes-3.0-flash#low',
-          'opencode/seaglass-alpha#low',
+          'opencode/deepseek-v4.1-flash-free',
+          'sandbase/deepseek/deepseek-v4.1-flash:free',
+          'opencode/hy4-flash-free',
+          '100millionseek/deepseek-v4.1-flash-free',
+          'opencode/mimo-v2.6-flash-free',
+          'agnes/agnes-3.0-flash',
+          'opencode/seaglass-alpha',
         ]);
         expect(chainsOf(config)?.artificer).toEqual([
           'opencode/muse-ember-1.1-free#medium',
-          'opencode/mimo-v2.6-flash-free#medium',
-          'opencode/hy4-flash-free#medium',
-          'opencode/deepseek-v4.1-flash-free#medium',
-          'sandbase/deepseek/deepseek-v4.1-flash:free#medium',
-          '100millionseek/deepseek-v4.1-flash-free#medium',
-          'agnes/agnes-3.0-flash#medium',
-          'opencode/seaglass-alpha#medium',
+          'opencode/mimo-v2.6-flash-free',
+          'opencode/hy4-flash-free',
+          'opencode/deepseek-v4.1-flash-free',
+          'sandbase/deepseek/deepseek-v4.1-flash:free',
+          '100millionseek/deepseek-v4.1-flash-free',
+          'agnes/agnes-3.0-flash',
+          'opencode/seaglass-alpha',
         ]);
         expect(chainsOf(config)?.construct).toEqual([
           'opencode/muse-ember-1.1-free#high',
-          '100millionseek/deepseek-v4.1-flash-free#high',
-          'opencode/mimo-v2.6-flash-free#high',
-          'opencode/hy4-flash-free#high',
-          'sandbase/deepseek/deepseek-v4.1-flash:free#high',
-          'agnes/agnes-3.0-flash#high',
-          'opencode/seaglass-alpha#high',
+          '100millionseek/deepseek-v4.1-flash-free',
+          'opencode/mimo-v2.6-flash-free',
+          'opencode/hy4-flash-free',
+          'sandbase/deepseek/deepseek-v4.1-flash:free',
+          'agnes/agnes-3.0-flash',
+          'opencode/seaglass-alpha',
         ]);
         expect(chainsOf(config)?.chronicler).toEqual([
           'opencode/muse-ember-1.1-free#low',
-          'opencode/deepseek-v4.1-flash-free#low',
-          'sandbase/deepseek/deepseek-v4.1-flash:free#low',
-          'agnes/agnes-3.0-flash#low',
-          'opencode/seaglass-alpha#low',
-          'opencode/nemotron-3.5-super-vl-free#low',
-          'kilo/nvidia/nemotron-3.5-super-vl:free#low',
+          'opencode/deepseek-v4.1-flash-free',
+          'sandbase/deepseek/deepseek-v4.1-flash:free',
+          'agnes/agnes-3.0-flash',
+          'opencode/seaglass-alpha',
+          'opencode/nemotron-3.5-super-vl-free',
+          'kilo/nvidia/nemotron-3.5-super-vl:free',
         ]);
-        // (d) Cartographer is omitted by this preset: no pin, no chain (its
-        // "medium" job variant stays pending a head model).
+        // (b2) Belt-and-braces: no fallback in any chain carries a '#'.
+        for (const chain of Object.values(chainsOf(config) ?? {})) {
+          for (const fallback of chain.slice(1)) expect(fallback).not.toContain('#');
+        }
+        // Raw shipped form: the preset uses no agent-level `variant` key
+        // (which normalization would apply onto fallbacks) — heads use
+        // the {id, variant} entry form, fallbacks are plain strings.
+        const rawAgents = (parseExample().presets as Record<string, { agents?: Record<string, { variant?: unknown; model?: unknown }> }>)['omo-free']!.agents!;
+        for (const agentId of ['guildmaster', 'arbiter', 'scout', 'artificer', 'construct', 'chronicler']) {
+          expect(rawAgents[agentId]?.variant).toBeUndefined();
+          for (const entry of (rawAgents[agentId]?.model as unknown[]).slice(1)) {
+            expect(typeof entry).toBe('string');
+            expect(entry as string).not.toContain('#');
+          }
+        }
+        // (d) Cartographer is omitted by this preset: no pin, no chain, no
+        // variant — pending a head model, never faked.
         expect(config.agentModels.cartographer).toBeUndefined();
         expect(chainsOf(config)?.cartographer).toBeUndefined();
       },

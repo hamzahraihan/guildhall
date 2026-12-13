@@ -81,24 +81,27 @@
     // orchestrator -> guildmaster, oracle -> arbiter, explorer -> scout,
     // designer -> artificer, fixer -> construct, observer -> chronicler.
     // Cartographer has no slim equivalent and is omitted here (no chain or
-    // pin from this preset). Its job variant would be "medium", pending a
-    // head model — add an entry only once a head is chosen, never fake a
-    // variant for a model that defines none. Slim's "council" agent has no
-    // Guildhall equivalent and is omitted.
+    // pin from this preset): no variant, pending a head model — add an
+    // entry only once a head is chosen, never fake a variant for a model
+    // that defines none. Slim's "council" agent has no Guildhall
+    // equivalent and is omitted.
     //
-    // Job variants use the agent-level "variant" form below:
+    // Job variants are assigned ONLY on the verified head model, using
+    // the per-entry {id, variant} form on the FIRST entry:
     // scout=low, chronicler=low, artificer=medium, construct=high,
-    // arbiter=high, guildmaster=high. The agent-level variant applies to
-    // every chain entry lacking its own variant, and chains resolve to
-    // "provider/model#variant" strings — so fallback entries inherit it
-    // too. Every head here is opencode/muse-ember-1.1-free, which defines
-    // minimal/low/medium/high/xhigh/max, so each assigned variant is
-    // verified for its head; only assign a variant where the model
-    // defines one. The per-entry form (shown here only as a comment, to
-    // keep this preset readable) is:
-    //   "model": [{ "id": "opencode/muse-ember-1.1-free", "variant": "low" }, "opencode/deepseek-v4.1-flash-free"]
-    // An entry variant beats the agent-level one, and a "#variant" suffix
-    // on a string entry counts as that entry's variant.
+    // arbiter=high, guildmaster=high. Every head here is
+    // opencode/muse-ember-1.1-free, verified (variant-host-support scout,
+    // agent-variants run) to define minimal/low/medium/high/xhigh/max, so
+    // each assigned variant is verified for its head. Every FALLBACK
+    // entry is a bare plain string with NO "#variant" suffix: the
+    // fallback models' variant support is unverified (several define
+    // none — see the scout's per-model inventory), so no variant is
+    // transferred onto them. That is why this preset does NOT use the
+    // agent-level "variant" form: config normalization applies an
+    // agent-level variant to every entry lacking its own, which would
+    // suffix the fallbacks too. (Normalization semantics are unchanged;
+    // this is only the preset's assignment policy: assign a variant
+    // only where the model defines one, leave fallbacks bare.)
     //
     // Slim per-agent skills are NOT mapped — Guildhall skill grants stay
     // at their defaults (construct already gets tdd by default); this
@@ -114,9 +117,8 @@
       "caps": { "maxAttempts": 6 },
       "agents": {
         "guildmaster": {
-          "variant": "high",
           "model": [
-            "opencode/muse-ember-1.1-free",
+            { "id": "opencode/muse-ember-1.1-free", "variant": "high" },
             "sandbase/deepseek/deepseek-v4.1-flash:free",
             "100millionseek/deepseek-v4.1-flash-free",
             "opencode/deepseek-v4.1-flash-free",
@@ -126,9 +128,8 @@
           ]
         },
         "arbiter": {
-          "variant": "high",
           "model": [
-            "opencode/muse-ember-1.1-free",
+            { "id": "opencode/muse-ember-1.1-free", "variant": "high" },
             "sandbase/deepseek-v4.1-flash:free",
             "100millionseek/deepseek-v4.1-flash-free",
             "opencode/mimo-v2.6-flash-free",
@@ -138,9 +139,8 @@
           ]
         },
         "scout": {
-          "variant": "low",
           "model": [
-            "opencode/muse-ember-1.1-free",
+            { "id": "opencode/muse-ember-1.1-free", "variant": "low" },
             "opencode/deepseek-v4.1-flash-free",
             "sandbase/deepseek/deepseek-v4.1-flash:free",
             "opencode/hy4-flash-free",
@@ -151,9 +151,8 @@
           ]
         },
         "artificer": {
-          "variant": "medium",
           "model": [
-            "opencode/muse-ember-1.1-free",
+            { "id": "opencode/muse-ember-1.1-free", "variant": "medium" },
             "opencode/mimo-v2.6-flash-free",
             "opencode/hy4-flash-free",
             "opencode/deepseek-v4.1-flash-free",
@@ -164,9 +163,8 @@
           ]
         },
         "construct": {
-          "variant": "high",
           "model": [
-            "opencode/muse-ember-1.1-free",
+            { "id": "opencode/muse-ember-1.1-free", "variant": "high" },
             "100millionseek/deepseek-v4.1-flash-free",
             "opencode/mimo-v2.6-flash-free",
             "opencode/hy4-flash-free",
@@ -176,9 +174,8 @@
           ]
         },
         "chronicler": {
-          "variant": "low",
           "model": [
-            "opencode/muse-ember-1.1-free",
+            { "id": "opencode/muse-ember-1.1-free", "variant": "low" },
             "opencode/deepseek-v4.1-flash-free",
             "sandbase/deepseek/deepseek-v4.1-flash:free",
             "agnes/agnes-3.0-flash",

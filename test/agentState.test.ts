@@ -3,6 +3,7 @@
  * the project guildhall.jsonc agents toggles. Comments/formatting are lost
  * on rewrite (documented tradeoff); malformed files are left untouched.
  */
+import './fixture-home.ts';
 import { existsSync, mkdtempSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

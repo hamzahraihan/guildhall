@@ -220,8 +220,15 @@ export const defaultSleep: Sleep = (ms) => new Promise((resolve) => setTimeout(r
  * Chain entries are normalized refs (`provider/model#variant`): the suffix
  * is part of the step's model string and survives buildDispatchChain's
  * dedupe (keyed on the full ref, so one model at two variants stays two
- * steps), because the host accepts `#variant` in subagent `input.model`
- * (its canonical Model.Ref.parse splits provider/model#variant).
+ * steps). Evidence for putting the suffix on subagent `input.model`
+ * verbatim: the installed host schema's `Model.Ref.parse` splits
+ * `provider/model#variant` into `{providerID, id, variant}`
+ * (node_modules/@opencode/schema/dist/model.js:18-32), and
+ * oh-my-opencode-slim's v2 bridge sets the same `id#variant` form in
+ * subagent input.model on this host (variant-host-support scout,
+ * agent-variants run). What the driver does with a variant a model does
+ * not define is unverified live — hence shipped presets assign variants
+ * only where the model defines them (see guildhall.example.jsonc).
  */
 export async function resolveChainPick(
   baseDeps: GuildToolDeps,

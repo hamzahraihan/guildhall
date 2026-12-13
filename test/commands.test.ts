@@ -2,6 +2,7 @@
  * Command template tests (issue #5): /plan and /execute prompt building,
  * argument parsing, and registration through a mock plugin context.
  */
+import './fixture-home.ts';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

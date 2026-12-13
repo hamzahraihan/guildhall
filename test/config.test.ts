@@ -3,6 +3,7 @@
  * unknown-key warnings, global/project merge precedence, file discovery in
  * the adapter, and plugin wiring (cue + caps reach the tools).
  */
+import './fixture-home.ts';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -1506,6 +1507,7 @@ describe('guildhall.schema.json parity with the core validator', () => {
       'presetEntry',
       'customAgent',
       'customAgentPermission',
+      'modelEntryObject',
     ]) {
       expect(schema.$defs[name]!['additionalProperties'], `$defs.${name}`).toBe(false);
     }
@@ -1564,25 +1566,30 @@ describe('guildhall.schema.json parity with the core validator', () => {
         variant: { type: 'string', minLength: 1 },
       },
     };
-    const expectedModel = {
+    const expectedVariant = { type: 'string', minLength: 1, description: expect.any(String) };
+    const toggleProps = objectVariant('agentToggle')['properties'] as Record<string, unknown>;
+    expect(toggleProps['variant']).toEqual(expectedVariant);
+    const customProps = defProperties('customAgent');
+    expect(customProps['variant']).toEqual(expectedVariant);
+    // Both agent forms share ONE $defs entry for the model value (and the
+    // {id, variant?} entry object it references) — no duplicated shapes.
+    expect(toggleProps['model']).toEqual({ $ref: '#/$defs/agentModel' });
+    expect(customProps['model']).toEqual({ $ref: '#/$defs/agentModel' });
+    expect(schema.$defs['agentModel']).toEqual({
+      description: expect.any(String),
       anyOf: [
         { type: 'string', minLength: 1 },
         {
           type: 'array',
           minItems: 1,
-          items: {
-            anyOf: [{ type: 'string', minLength: 1 }, modelEntryObject],
-          },
+          items: { anyOf: [{ type: 'string', minLength: 1 }, { $ref: '#/$defs/modelEntryObject' }] },
         },
       ],
-    };
-    const expectedVariant = { type: 'string', minLength: 1, description: expect.any(String) };
-    const toggleProps = objectVariant('agentToggle')['properties'] as Record<string, unknown>;
-    expect(toggleProps['model']).toEqual(expectedModel);
-    expect(toggleProps['variant']).toEqual(expectedVariant);
-    const customProps = defProperties('customAgent');
-    expect(customProps['model']).toEqual(expectedModel);
-    expect(customProps['variant']).toEqual(expectedVariant);
+    });
+    expect(schema.$defs['modelEntryObject']).toEqual({
+      description: expect.any(String),
+      ...modelEntryObject,
+    });
   });
 
   it('accepts a $schema key in guildhall.jsonc without failing resolution', () => {
