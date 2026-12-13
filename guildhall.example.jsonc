@@ -81,14 +81,28 @@
     // orchestrator -> guildmaster, oracle -> arbiter, explorer -> scout,
     // designer -> artificer, fixer -> construct, observer -> chronicler.
     // Cartographer has no slim equivalent and is omitted here (no chain or
-    // pin from this preset). Slim's "council" agent has no Guildhall
-    // equivalent and is omitted.
+    // pin from this preset). Its job variant would be "medium", pending a
+    // head model — add an entry only once a head is chosen, never fake a
+    // variant for a model that defines none. Slim's "council" agent has no
+    // Guildhall equivalent and is omitted.
     //
-    // Slim {id, variant} model objects flatten to the plain id string in
-    // these chains: variants are dropped because Guildhall models are
-    // plain strings (no slim variant concept). Slim per-agent skills are
-    // NOT mapped — Guildhall skill grants stay at their defaults (construct
-    // already gets tdd by default); this preset is model-focused only.
+    // Job variants use the agent-level "variant" form below:
+    // scout=low, chronicler=low, artificer=medium, construct=high,
+    // arbiter=high, guildmaster=high. The agent-level variant applies to
+    // every chain entry lacking its own variant, and chains resolve to
+    // "provider/model#variant" strings — so fallback entries inherit it
+    // too. Every head here is opencode/muse-ember-1.1-free, which defines
+    // minimal/low/medium/high/xhigh/max, so each assigned variant is
+    // verified for its head; only assign a variant where the model
+    // defines one. The per-entry form (shown here only as a comment, to
+    // keep this preset readable) is:
+    //   "model": [{ "id": "opencode/muse-ember-1.1-free", "variant": "low" }, "opencode/deepseek-v4.1-flash-free"]
+    // An entry variant beats the agent-level one, and a "#variant" suffix
+    // on a string entry counts as that entry's variant.
+    //
+    // Slim per-agent skills are NOT mapped — Guildhall skill grants stay
+    // at their defaults (construct already gets tdd by default); this
+    // preset is model-focused only.
     //
     // WARNING: activating this preset wholesale still leaves the base
     // "tiers" example above (opencode/big-pickle / the
@@ -100,6 +114,7 @@
       "caps": { "maxAttempts": 6 },
       "agents": {
         "guildmaster": {
+          "variant": "high",
           "model": [
             "opencode/muse-ember-1.1-free",
             "sandbase/deepseek/deepseek-v4.1-flash:free",
@@ -111,6 +126,7 @@
           ]
         },
         "arbiter": {
+          "variant": "high",
           "model": [
             "opencode/muse-ember-1.1-free",
             "sandbase/deepseek-v4.1-flash:free",
@@ -122,6 +138,7 @@
           ]
         },
         "scout": {
+          "variant": "low",
           "model": [
             "opencode/muse-ember-1.1-free",
             "opencode/deepseek-v4.1-flash-free",
@@ -134,6 +151,7 @@
           ]
         },
         "artificer": {
+          "variant": "medium",
           "model": [
             "opencode/muse-ember-1.1-free",
             "opencode/mimo-v2.6-flash-free",
@@ -146,6 +164,7 @@
           ]
         },
         "construct": {
+          "variant": "high",
           "model": [
             "opencode/muse-ember-1.1-free",
             "100millionseek/deepseek-v4.1-flash-free",
@@ -157,6 +176,7 @@
           ]
         },
         "chronicler": {
+          "variant": "low",
           "model": [
             "opencode/muse-ember-1.1-free",
             "opencode/deepseek-v4.1-flash-free",

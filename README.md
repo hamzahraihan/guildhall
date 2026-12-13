@@ -220,7 +220,7 @@ the file. Keys: `tiers` (model fallback chains per tier), `shell`, `cue`,
 `caps` (`maxNodes`, `maxAttempts`, `maxTokens`), `doneAllowlist`, `agents`
 (`cartographer` (default off), `arbiter` (the default-on reviewer),
 `artificer`, `chronicler` toggles and per-agent
-`{enabled, model}` pins (a scalar model pin or a fallback chain — see
+`{enabled, model, variant}` pins (a scalar model pin or a fallback chain — see
 "Per-agent model chains" below), plus `{prompt, promptAppend}` prompt overrides on
 built-ins and full custom-agent definitions under any other id — see
 "Custom agents and prompt overrides" above), `skills` (per-agent skill grants),
@@ -274,12 +274,14 @@ entry is the registered pin. Slim -> Guildhall mapping:
 | `fixer` | `construct` |
 | `observer` | `chronicler` |
 
-Slim `{id, variant}` model objects flatten to the plain `id` string — variants
-are dropped, because Guildhall models are plain strings. Slim's `council`
-agent has no Guildhall equivalent and is omitted, as is `cartographer` (no
-slim equivalent). Slim `fallback.maxRetries: 6` maps to
-`caps.maxAttempts: 6`. Slim per-agent skills are not mapped: Guildhall skill
-grants stay at their defaults, and the preset is model-focused only.
+Slim `{id, variant}` model variants are carried over with Guildhall's
+agent-level `variant` form (see "Model variants" below): the preset assigns
+each agent its job variant, verified against its head model. Slim's
+`council` agent has no Guildhall equivalent and is omitted, as is
+`cartographer` (no slim equivalent, and no head model chosen yet). Slim
+`fallback.maxRetries: 6` maps to `caps.maxAttempts: 6`. Slim per-agent
+skills are not mapped: Guildhall skill grants stay at their defaults, and
+the preset is model-focused only.
 
 To activate it (instructions only — nothing here is auto-discovered):
 
@@ -315,6 +317,66 @@ or a non-string/non-array model) are rejected at load naming
 with `[index]` for a bad array entry); duplicate entries collapse to their
 first occurrence. Chain edits apply live via the ~2 s poll below, to
 subsequent dispatches only.
+
+#### Model variants
+
+A model may carry a variant — a per-model knob (such as reasoning effort)
+that only some models define. There are two written forms, plus a string
+shorthand that counts as the per-entry form:
+
+- **Agent-level:** `"agents.<id>.variant"` next to `model`, as the
+  `omo-free` example preset uses.
+- **Per-entry:** a chain entry object `{ "id": "provider/model", "variant": "medium" }`.
+- **String suffix:** a plain string entry `"provider/model#low"` — the
+  `#suffix` counts as that entry's variant.
+
+```jsonc
+{
+  "agents": {
+    "scout": { "variant": "low", "model": ["opencode/muse-ember-1.1-free", "opencode/deepseek-v4.1-flash-free"] },
+    "construct": { "variant": "high", "model": [{ "id": "opencode/muse-ember-1.1-free", "variant": "medium" }, "provider/free-fallback-model#low"] }
+  }
+}
+```
+
+**Precedence: entry > agent-level.** A per-entry variant (object form or
+`#suffix`) wins over the agent-level `variant`; the agent-level variant
+applies to every chain entry lacking its own. Resolution normalizes each
+entry to a `"provider/model#variant"` string (the chain head likewise in
+`agentModels`), so the dispatch chain above resolves the scout to
+`opencode/muse-ember-1.1-free#low` / `opencode/deepseek-v4.1-flash-free#low`
+and the construct to `opencode/muse-ember-1.1-free#medium` /
+`provider/free-fallback-model#low`. Note the inheritance: fallback entries
+without their own variant inherit the agent-level one too — use per-entry
+variants when fallbacks need different (or no) variants.
+
+**Assign a variant only where the model defines one.** In the `omo-free`
+example preset every head is `opencode/muse-ember-1.1-free`, which defines
+`minimal`/`low`/`medium`/`high`/`xhigh`/`max`, so the per-job assignments
+there are verified for the heads:
+
+| Agent | Variant |
+| --- | --- |
+| `scout` | `low` |
+| `chronicler` | `low` |
+| `artificer` | `medium` |
+| `cartographer` | `medium` \* |
+| `construct` | `high` |
+| `arbiter` | `high` |
+| `guildmaster` | `high` |
+
+\* `cartographer` has no entry (and no head model) in the `omo-free`
+preset, so its `medium` assignment is pending a head model — it is not
+invented there. Where a model defines no variants, omit the variant for
+that agent/entry instead of guessing one.
+
+**Unknown variants:** the host parser accepts any non-empty variant
+string, so Guildhall does not reject an unknown variant at load — but
+what the driver does with a variant a model does not define is
+**unverified**. If the driver hard-rejects it, dispatch treats that as a
+provider failure and advances the fallback chain to the next entry (with
+the agent-level variant inherited, a fallback that does not define it may
+be skipped the same way). Do not rely on unknown variants being ignored.
 
 Live reload: the plugin re-reads `guildhall.jsonc` every ~2 s and applies
 agent toggles/model pins and per-agent model chains (via `agent.reload()`), the `preset` selector,
