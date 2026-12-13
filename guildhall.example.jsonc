@@ -1,0 +1,79 @@
+{
+  // Example Guildhall settings — NOT auto-discovered.
+  //
+  // Guildhall only reads ~/.config/opencode/guildhall.jsonc (global) and
+  // <root>/.opencode/guildhall.jsonc (project). This repo-root example file
+  // does nothing until you copy its contents to one of those paths (or copy
+  // the whole file there and rename it to guildhall.jsonc).
+  //
+  // Free models only: every concrete model id below is opencode/big-pickle,
+  // a known free model. "provider/free-fallback-model" is a placeholder —
+  // replace it with a real free
+  // provider/model id you have access to before relying on it live; Guildhall
+  // validates the shape of the string, not that the model exists.
+  "$schema": "./guildhall.schema.json",
+
+  // Tier chains: ordered fallback models per tier, tried on provider
+  // failure (429/5xx/timeout/unavailable model). A tier may be a bare
+  // array, or an object with models plus optional backoff settings
+  // (backoffMs: delay before each fallback step; exhaustedBackoffMs:
+  // delay when the chain is exhausted).
+  "tiers": {
+    "fast": ["opencode/big-pickle"],
+    "standard": {
+      "models": ["opencode/big-pickle", "provider/free-fallback-model"],
+      "backoffMs": [250],
+      "exhaustedBackoffMs": 5000
+    },
+    // Replaced wholesale by the active "deep-free" preset below.
+    "deep": ["opencode/big-pickle", "provider/free-fallback-model"]
+  },
+
+  "agents": {
+    // Built-in agent, scalar model: a single registered pin (unchanged
+    // behavior; equivalent to a one-element array chain).
+    "scout": { "model": "opencode/big-pickle" },
+
+    // Built-in agent, array model chain: the FIRST entry is the registered
+    // pin (the chain head, exposed as agentModels.construct). The remaining
+    // entries form the per-agent fallback chain, tried in order on provider
+    // failure before the tier chain.
+    "construct": {
+      "model": ["opencode/big-pickle", "provider/free-fallback-model"]
+    },
+
+    // Custom agent (any non-built-in id with description + system), also
+    // with an array model chain: the first entry is the registered pin
+    // (customAgents.proofreader.model), the rest are its fallback chain.
+    "proofreader": {
+      "description": "Proofreads Markdown and reports wording issues.",
+      "system": "You proofread text. Report only concrete wording, grammar and clarity issues.",
+      "mode": "subagent",
+      "model": ["opencode/big-pickle", "provider/free-fallback-model"]
+    }
+  },
+
+  // Preset example: "presets" maps names to partial configs (same sections
+  // as the base config, plus optional "extends" naming another preset to
+  // inherit from, root first). The active preset is selected by "preset"
+  // and overlays the base config; records merge deeply while scalars and
+  // arrays (including agent model chains) replace wholesale.
+  "preset": "deep-free",
+  "presets": {
+    "base-free": {
+      "caps": { "maxNodes": 12 }
+    },
+    "deep-free": {
+      "extends": "base-free",
+      "caps": { "maxAttempts": 3 },
+      "tiers": {
+        "deep": {
+          "models": ["opencode/big-pickle", "provider/free-fallback-model"],
+          "backoffMs": [500]
+        }
+      },
+      // A scalar model pin inside a preset; replaces any base pin wholesale.
+      "agents": { "arbiter": { "model": "opencode/big-pickle" } }
+    }
+  }
+}

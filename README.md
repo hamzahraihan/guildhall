@@ -220,7 +220,8 @@ the file. Keys: `tiers` (model fallback chains per tier), `shell`, `cue`,
 `caps` (`maxNodes`, `maxAttempts`, `maxTokens`), `doneAllowlist`, `agents`
 (`cartographer` (default off), `arbiter` (the default-on reviewer),
 `artificer`, `chronicler` toggles and per-agent
-`{enabled, model}` pins, plus `{prompt, promptAppend}` prompt overrides on
+`{enabled, model}` pins (a scalar model pin or a fallback chain — see
+"Per-agent model chains" below), plus `{prompt, promptAppend}` prompt overrides on
 built-ins and full custom-agent definitions under any other id — see
 "Custom agents and prompt overrides" above), `skills` (per-agent skill grants),
 `paths` (`plansDir`, `runsDir`), `ledger.snapshotEvery`, `preset` /
@@ -251,8 +252,38 @@ test in `test/config.test.ts` asserts parity at every level (`$schema` is
 the one intentional schema-only key) — so a config the schema accepts is a
 config the validator accepts, and vice versa.
 
+`guildhall.example.jsonc` at the repo root is a commented, copyable example
+covering scalar and array agent models, a custom agent, tier chains, and a
+preset. It is **not** auto-discovered: copy its contents to
+`~/.config/opencode/guildhall.jsonc` (global) or
+`.opencode/guildhall.jsonc` (project) to use it.
+
+**Per-agent model chains.** `agents.<id>.model` — on a built-in or a custom
+agent — accepts a scalar string or a non-empty array of non-empty strings.
+A scalar is unchanged behavior: one registered model pin. With an array, the
+**first entry is the registered pin** (at registration; the chain head in
+`agentModels` for built-ins, or the custom definition's `model` for custom
+agents) and the **remaining entries are the per-agent fallback chain**:
+tried, in order, on provider failure (429/5xx/timeout/unavailable model)
+*before* the tier chain. Dispatch uses one combined chain — the agent chain
+first, then the node's tier-chain models, duplicates removed preserving
+order — **indexed by the provider-failure count** (0 picks the head; after N
+provider failures it picks combined index N). The tier chain's `backoffMs`
+passes through unchanged, so `backoffMs[j]` is the delay before the step
+*into combined index j+1* (likewise `exhaustedBackoffMs`); exhausting the
+combined chain (or `maxAttempts`) fails the node with reason `provider`.
+Merging treats the model value as one leaf: a closer scalar replaces an
+array wholesale and a closer array replaces a scalar wholesale — across
+global/project files and preset overlays alike (arrays are never
+concatenated). Invalid shapes (an empty array, a blank or non-string entry,
+or a non-string/non-array model) are rejected at load naming
+`agents.<id>.model` (in a preset entry, `presets.<name>.agents.<id>.model`,
+with `[index]` for a bad array entry); duplicate entries collapse to their
+first occurrence. Chain edits apply live via the ~2 s poll below, to
+subsequent dispatches only.
+
 Live reload: the plugin re-reads `guildhall.jsonc` every ~2 s and applies
-agent toggles/model pins (via `agent.reload()`), the `preset` selector,
+agent toggles/model pins and per-agent model chains (via `agent.reload()`), the `preset` selector,
 `tier` chains, `caps`, `doneAllowlist`, and `cue` to subsequent dispatches,
 verifications, and prompts only — never retroactively. A lowered
 `caps.maxNodes` below an in-flight plan's size surfaces as a plan-limit
