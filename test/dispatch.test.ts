@@ -337,6 +337,39 @@ describe('combined agent ++ tier dispatch chains', () => {
     expect((await resolveChainPick(deps, parsed, noopSleep, 'construct')).model).toBe('m1');
   });
 
+  it('preserves #variant suffixes in the combined chain, deduped on the full ref', () => {
+    // Same bare model at different variants are DISTINCT steps; only an
+    // identical full ref (`provider/model#variant`) dedupes.
+    const chain = buildDispatchChain(['free/model', 'free/model#high'], {
+      models: ['free/model#high', 'free/model#low'],
+    });
+    expect(chain.models).toEqual(['free/model', 'free/model#high', 'free/model#low']);
+  });
+
+  it('resolveChainPick returns variant-bearing steps for agent entries and the agent-level default', async () => {
+    const variantTier =
+      '{ "tiers": { "standard": { "models": ["free/tier#low"], "backoffMs": [7] } } }';
+    // Per-entry variants (normalized `provider/model#variant` chain strings,
+    // the {id, variant} entry after config normalization), then the tier's.
+    const deps = depsWithChains(variantTier, { construct: ['free/agent#high', 'free/agent#low'] });
+    const parsed = { nodeId: 'a', role: 'construct', tier: 'standard' } as const;
+    expect((await resolveChainPick(deps, parsed, noopSleep, 'construct')).model).toBe('free/agent#high');
+    seedProviderFailures(deps, 'a', 1);
+    expect((await resolveChainPick(deps, parsed, noopSleep, 'construct')).model).toBe('free/agent#low');
+    seedProviderFailures(deps, 'a', 1);
+    expect((await resolveChainPick(deps, parsed, noopSleep, 'construct')).model).toBe('free/tier#low');
+
+    // Agent-level default: a scalar agents.<id>.model resolves to a
+    // one-element chain, picked at failures=0 ahead of the tier chain.
+    const { deps: bareDeps } = fixture();
+    const scalarConfig = resolveGuildhallConfig([
+      { source: 'test.jsonc', text: '{ "agents": { "construct": { "model": "free/default#high" } } }' },
+    ]).config;
+    const scalarDeps: GuildToolDeps = { ...bareDeps, guildhallConfig: scalarConfig };
+    expect(agentModelChainFor(scalarConfig, 'construct')).toEqual(['free/default#high']);
+    expect((await resolveChainPick(scalarDeps, parsed, noopSleep, 'construct')).model).toBe('free/default#high');
+  });
+
   it('hits the arbiter chain for a review brief (role fallback and explicit agent)', async () => {
     const deps = depsWithChains(TIER_TEXT, { construct: ['a1'], arbiter: ['r1', 'r2'] });
     const parsed = parseBriefPrompt('# Review a (arbiter, standard tier)')!;
