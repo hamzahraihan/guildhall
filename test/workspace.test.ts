@@ -217,7 +217,12 @@ describe('GitWorkspace provider', () => {
 });
 
 describe('isolated adapter flow (issue #12)', () => {
-  async function fixture(planText: string, runCommand: () => Promise<number> = async () => 0) {
+  async function fixture(
+    planText: string,
+    // Probe-aware (backlog #6): baseline probe (probe.log) fails, report gate passes.
+    runCommand: (command: string, outputPath: string) => Promise<number> = async (_command, outputPath) =>
+      outputPath.endsWith('probe.log') ? 1 : 0,
+  ) {
     const root = await gitRepo('guildhall-ws-e2e-');
     const planPath = join(root, '.guild', 'plans', 'current.md');
     mkdirSync(join(root, '.guild', 'plans'), { recursive: true });

@@ -37,8 +37,13 @@ async function setupHost(options: Record<string, unknown> = {}) {
   mkdirSync(join(root, '.opencode'), { recursive: true });
   writeFileSync(join(root, '.opencode', 'guildhall.jsonc'), '{ "integrations": { "sandbox": "off" } }', 'utf8');
   writeFileSync(join(root, '.guild', 'plans', 'current.md'), PLAN, 'utf8');
-  // Written before any brief, so it lands in the tamper baseline.
-  writeFileSync(join(root, 'package.json'), JSON.stringify({ scripts: { test: 'node -e ""' } }), 'utf8');
+  // Written before any brief, so it lands in the tamper baseline. It FAILS
+  // first (backlog #6: a baseline pass withholds the brief); dispatchWorker
+  // rewrites it to passing after the brief, before any report gate runs.
+  // The path is already in the tamper baseline, so the rewrite is exempt.
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ scripts: { test: 'exit 1' } }), 'utf8');
+  const passTestScript = () =>
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ scripts: { test: 'node -e ""' } }), 'utf8');
 
   const toolHooks = new Map<string, HookFn>();
   // The real host runs every registration for a hook name; mocks keyed by
@@ -107,6 +112,7 @@ async function setupHost(options: Record<string, unknown> = {}) {
   const fold = () => LedgerStore.open({ dir: runDir, runId: 'current', now: () => 0 }).fold();
   const dispatchWorker = async (childSessionID: string) => {
     const brief = await graph.execute({ action: 'brief', nodeId: 'a' }, { sessionID: 'gm' });
+    passTestScript();
     const input: Record<string, unknown> = { prompt: brief.output };
     await before({
       tool: 'subagent',
@@ -130,11 +136,12 @@ async function setupHost(options: Record<string, unknown> = {}) {
   const shell = (sessionID: string, input: Record<string, unknown>, id = 's1', agent = 'construct') =>
     before({ tool: 'shell', id, sessionID, agent, messageID: 'm1', input } as never) as Promise<void>;
 
-  return { root, graph, report, before, after, sessionHooks, shellHooks, runDir, fold, dispatchWorker, shell };
+  return { root, graph, report, before, after, sessionHooks, shellHooks, runDir, fold, dispatchWorker, shell, passTestScript };
 }
 
 describe('shell tool enforcement (issue #8)', () => {
-  it('allows allowlisted commands from a tracked worker and bounds them', async () => {
+  // 30s: dispatchWorker now runs the real baseline probe (npm spawn) under parallel load.
+  it('allows allowlisted commands from a tracked worker and bounds them', { timeout: 30_000 }, async () => {
     const host = await setupHost();
     await host.graph.execute({ action: 'next' }, { sessionID: 'gm' });
     await host.dispatchWorker('ses_worker');
@@ -195,7 +202,8 @@ describe('shell tool enforcement (issue #8)', () => {
     );
   });
 
-  it('gates attributed scout probes and ledgers refusals', async () => {
+  // 30s: dispatchWorker now runs the real baseline probe (npm spawn) under parallel load.
+  it('gates attributed scout probes and ledgers refusals', { timeout: 30_000 }, async () => {
     const host = await setupHost();
     await host.graph.execute({ action: 'next' }, { sessionID: 'gm' });
     await host.dispatchWorker('ses_worker');
@@ -216,6 +224,7 @@ describe('shell tool enforcement (issue #8)', () => {
     const host = await setupHost();
     await host.graph.execute({ action: 'next' }, { sessionID: 'gm' });
     await host.graph.execute({ action: 'brief', nodeId: 'a' }, { sessionID: 'gm' });
+    host.passTestScript();
     const reported = await host.report.execute(
       { nodeId: 'a', status: 'done', summary: 'created alpha.txt' },
       { sessionID: 'ses_reporter' },

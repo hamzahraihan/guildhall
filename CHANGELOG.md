@@ -8,6 +8,14 @@ All notable changes to Guildhall are documented here, following
 
 ### Added
 
+- Baseline verifiability probe (backlog #6), default on with no config
+  flag: before a node's first brief the server dry-runs its `done`
+  command on the untouched tree (attempt 1 only, same policy, scrubbed
+  environment and 300 s timeout). A baseline pass — or a policy refusal —
+  withholds the brief and leaves the node ready, recording a
+  `note_added` (never a `gate_result`) with evidence in `probe.log`; a
+  baseline failure hands the brief out as before. Probe writes are
+  absorbed into the tamper baseline, taken right after the probe.
 - Free-model visibility (backlog #9), **warn-only by explicit decision**:
   at plugin setup and on every config poll, every configured model ref
   (tier chains, agent chains, custom-agent models) is classified against

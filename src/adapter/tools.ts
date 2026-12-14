@@ -451,6 +451,18 @@ export interface ToolsState {
    * that pre-date the node (transcripts, build output) never trip it.
    */
   baselines: Map<string, ReadonlySet<string>>;
+  /**
+   * Baseline-probe outcomes by `<runDir>:<nodeId>` (backlog #6): the done
+   * command dry-run on the untouched tree before the first brief. Both a
+   * pass (exit 0) and a policy refusal (`'not-run'`, with the reason) are
+   * cached so a withheld brief re-briefs identically without re-running or
+   * duplicating the ledger note; a mismatched `done` string re-probes.
+   * Optional so hand-built literal states still work — lazily created.
+   */
+  probes?: Map<
+    string,
+    { done: string; exitCode: number | 'not-run'; notRunReason?: string }
+  >;
   /** Current changed paths, excluding Guildhall's own `.guild/` tree. */
   changedNow: () => Promise<string[]>;
   /** Run leases by run directory (issue #9): one writer per run. */
@@ -576,6 +588,7 @@ export function createToolsState(deps: GuildToolDeps): ToolsState {
   const state: ToolsState = {
     serialize: deps.serialize ?? createSerializer(),
     baselines: new Map(),
+    probes: new Map(),
     leases: new Map(),
     workspaces: new Map(),
     nodeRoots: new Map(),
@@ -973,6 +986,71 @@ async function releaseRunWorktrees(deps: GuildToolDeps, state: ToolsState): Prom
   }
 }
 
+/**
+ * Baseline verifiability probe (backlog #6): dry-run the node's done
+ * command on the untouched tree before its first brief. A command that
+ * already exits 0 proves nothing, and one policy refuses would fail at
+ * report anyway — either way the brief is withheld (the node stays
+ * ready; no `gate_result`, no dispatch) until the plan is fixed. A
+ * non-zero exit falls through to the normal brief flow. Attempt-1 only,
+ * default on, no config flag; the outcome is cached per `done` string so
+ * repeat briefs neither re-run the probe nor duplicate the ledger note.
+ * Only `note_added` is written — never `gate_result`, which would corrupt
+ * the report-gate assertions.
+ */
+async function baselineProbe(
+  deps: GuildToolDeps,
+  state: ToolsState,
+  spec: NodeSpec,
+  run: RunState,
+  store: LedgerStore,
+  nodeId: string,
+  root: string,
+): Promise<string | undefined> {
+  const done = spec.done;
+  if (!done) return undefined;
+  if ((run.nodes[nodeId]?.state.attempts ?? 0) !== 0) return undefined;
+  if (!state.probes) state.probes = new Map();
+  const key = `${deps.runDir}:${nodeId}`;
+  const probeOutputPath = join(deps.runDir, 'nodes', nodeId, 'probe.log');
+  const withheldPass = (): string =>
+    `node ${nodeId} not dispatched: its done command already passes on the untouched baseline. evidence: ${probeOutputPath}. Fix the plan's done command (or the goal) and re-brief.`;
+  const withheldRefused = (reason: string): string =>
+    `node ${nodeId} not dispatched: its done command was not run (${reason}); it would fail at report anyway. Fix the plan's done command (or the goal) and re-brief.`;
+
+  const cached = state.probes.get(key);
+  if (cached?.done === done) {
+    if (cached.exitCode === 0) return withheldPass();
+    if (cached.exitCode === 'not-run') {
+      return withheldRefused(cached.notRunReason ?? 'the done command was not run');
+    }
+    return undefined;
+  }
+
+  const result = await executeDone(deps, spec, undefined, run.quest === true, root, {
+    outputPath: probeOutputPath,
+  });
+  if (result.notRunReason !== undefined) {
+    state.probes.set(key, { done, exitCode: 'not-run', notRunReason: result.notRunReason });
+    store.append('note_added', {
+      nodeId,
+      text: `baseline probe: done command was not run: ${result.notRunReason}; brief withheld (it would fail at report anyway).`,
+    });
+    return withheldRefused(result.notRunReason);
+  }
+  const exitCode = result.evidence?.exitCode;
+  if (exitCode === undefined) return undefined;
+  state.probes.set(key, { done, exitCode });
+  if (exitCode === 0) {
+    store.append('note_added', {
+      nodeId,
+      text: `baseline probe: done command already exits 0 on the untouched tree; brief withheld (a passing done proves nothing). evidence: ${probeOutputPath}`,
+    });
+    return withheldPass();
+  }
+  return undefined;
+}
+
 async function briefFor(
   deps: GuildToolDeps,
   state: ToolsState,
@@ -1026,6 +1104,11 @@ async function briefFor(
     }
   }
   const { root } = await nodeRootFor(deps, state, spec);
+  // Baseline probe (backlog #6) BEFORE the tamper snapshot, so any writes
+  // the probe makes are absorbed into the baseline. A withheld brief
+  // returns here without composing the brief or snapshotting.
+  const withheld = await baselineProbe(deps, state, spec, run, store, nodeId, root);
+  if (withheld !== undefined) return withheld;
   // Tamper baseline: snapshot the changed paths as the brief is handed out,
   // i.e. when the worker starts. Re-briefing (a retry) re-baselines.
   const baselineKey = `${deps.runDir}:${nodeId}`;
@@ -1283,6 +1366,7 @@ function reportTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
           state.lastSeenTokens.delete(ctx.sessionID);
         }
         state.baselines.delete(baselineKey);
+        state.probes?.delete(baselineKey);
         return verdictOutput;
       });
       return { output };
@@ -1783,13 +1867,19 @@ interface DoneRun {
   denied?: string;
 }
 
-/** Execute the node's done command when policy allows it. No ledger writes. */
+/**
+ * Execute the node's done command when policy allows it. No ledger writes.
+ * `options.outputPath` overrides the evidence file (the baseline probe
+ * writes `probe.log` instead of clobbering the report-time `done.log`);
+ * the default is exactly the report-time path.
+ */
 async function executeDone(
   deps: GuildToolDeps,
   spec: NodeSpec,
   sessionID: string | undefined,
   questRun = false,
   cwd: string = deps.workspaceRoot,
+  options?: { outputPath?: string },
 ): Promise<DoneRun> {
   const command = spec.done;
   if (!command) return {};
@@ -1804,7 +1894,7 @@ async function executeDone(
         decision.kind === 'refuse' ? decision.reason : 'the done command needs host approval, which is not available',
     };
   }
-  const outputPath = doneOutputPath(deps.runDir, spec.id);
+  const outputPath = options?.outputPath ?? doneOutputPath(deps.runDir, spec.id);
   mkdirSync(dirname(outputPath), { recursive: true });
   const runOptions = {
     cwd,

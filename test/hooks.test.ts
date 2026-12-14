@@ -126,7 +126,9 @@ async function setupHost() {
   mkdirSync(join(root, '.opencode'), { recursive: true });
   writeFileSync(join(root, '.opencode', 'guildhall.jsonc'), '{ "integrations": { "sandbox": "off" } }', 'utf8');
   writeFileSync(join(root, '.guild', 'plans', 'current.md'), PLAN, 'utf8');
-  writeFileSync(join(root, 'package.json'), JSON.stringify({ scripts: { test: 'node -e ""' } }), 'utf8');
+  // Fails first (backlog #6 baseline probe); dispatchWorker rewrites it to
+  // passing after the brief. Already in the tamper baseline, so exempt.
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ scripts: { test: 'exit 1' } }), 'utf8');
 
   const toolHooks = new Map<string, HookFn>();
   const sessionHookLists = new Map<string, HookFn[]>();
@@ -206,6 +208,7 @@ async function setupHost() {
   };
   const dispatchWorker = async (childSessionID: string) => {
     const brief = await graph.execute({ action: 'brief', nodeId: 'a' }, { sessionID: 'gm' });
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ scripts: { test: 'node -e ""' } }), 'utf8');
     const input: Record<string, unknown> = { prompt: brief.output };
     await before({
       tool: 'subagent',

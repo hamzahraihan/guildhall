@@ -76,7 +76,12 @@ function fixture(plan = PLAN): Fixture {
       return 1_700_000_000_000 + clock;
     },
     sandboxed: false,
-    runCommand: async () => 0,
+    // Probe-aware (backlog #6): the baseline probe writes probe.log and
+    // must fail so the brief is handed out; the report gate writes done.log
+    // and passes, exactly as the old always-0 fake behaved at report time.
+    // Discriminating by output path (not call sequence) stays correct when
+    // several nodes share one done command string.
+    runCommand: async (_command, outputPath) => (outputPath.endsWith('probe.log') ? 1 : 0),
     changedPaths: async () => changed,
     env: {},
     // Default fake host spawner: `guild_task` registers only with one.
@@ -1871,6 +1876,153 @@ nodes:
     expect(retry.output).not.toContain('UNIQUE_SUMMARY_TEXT');
   });
 
+  // Backlog #6: the verifiability probe runs the done command on the
+  // untouched baseline before the first brief; a baseline pass (or a policy
+  // refusal) withholds the brief instead of dispatching work whose gate
+  // already passes.
+  const PROBE_PLAN = `# Plan
+
+\`\`\`guild-graph
+nodes:
+  - id: build
+    role: construct
+    goal: Touch code.
+    writes: [src/**]
+    done: npm run test
+\`\`\`
+`;
+
+  it('withholds the brief when the done command already passes on the baseline (backlog #6)', async () => {
+    const { deps } = fixture(PROBE_PLAN);
+    let calls = 0;
+    deps.runCommand = async () => {
+      calls += 1;
+      return 0;
+    };
+    const [graph] = createGuildTools(deps);
+    await graph!.execute({ action: 'next' }, {});
+    const brief = await graph!.execute({ action: 'brief', nodeId: 'build' }, {});
+    expect(brief.output).toContain('node build not dispatched');
+    expect(brief.output).toContain('already passes on the untouched baseline');
+    expect(brief.output).toContain('probe.log');
+    expect(brief.output).not.toContain('# Task build');
+
+    let events = ledger(deps).readAll();
+    expect(events.filter((e) => e.type === 'gate_result')).toHaveLength(0);
+    expect(events.filter((e) => e.type === 'node_dispatched')).toHaveLength(0);
+    const probeNotes = () =>
+      ledger(deps)
+        .readAll()
+        .filter(
+          (e) =>
+            e.type === 'note_added' &&
+            ((e.payload as { text?: string }).text ?? '').includes('baseline probe'),
+        );
+    expect(probeNotes()).toHaveLength(1);
+    expect((probeNotes()[0]!.payload as { text?: string }).text).toContain('already exits 0 on the untouched tree');
+    expect(ledger(deps).fold().nodes.build!.state.state).toBe('ready');
+
+    // Cached: the second brief returns the same withheld text without
+    // re-running the probe or duplicating the ledger note.
+    const again = await graph!.execute({ action: 'brief', nodeId: 'build' }, {});
+    expect(again.output).toBe(brief.output);
+    expect(calls).toBe(1);
+    events = ledger(deps).readAll();
+    expect(probeNotes()).toHaveLength(1);
+    expect(events.filter((e) => e.type === 'gate_result')).toHaveLength(0);
+    expect(ledger(deps).fold().nodes.build!.state.state).toBe('ready');
+  });
+
+  it('hands out the brief normally when the done command fails on the baseline (backlog #6)', async () => {
+    const { deps } = fixture(PROBE_PLAN);
+    let calls = 0;
+    deps.runCommand = async () => {
+      calls += 1;
+      return calls === 1 ? 1 : 0;
+    };
+    const tools = createGuildTools(deps);
+    const graph = tools[0]!;
+    const report = tools[1]!;
+    await graph.execute({ action: 'next' }, {});
+    const brief = await graph.execute({ action: 'brief', nodeId: 'build' }, {});
+    expect(brief.output).toContain('# Task build');
+    expect(calls).toBe(1);
+
+    // The report-time gate is a fresh run (second call) and settles the node
+    // through the existing verifying flow.
+    const outcome = await report.execute({ nodeId: 'build', status: 'done', summary: 'built it' }, {});
+    expect(outcome.output).toContain('reported done');
+    expect(calls).toBe(2);
+    await approveReview(graph, 'build');
+    expect(ledger(deps).fold().nodes.build!.state.state).toBe('done');
+  });
+
+  it('withholds the brief when policy refuses the done command at probe time (backlog #6)', async () => {
+    const plan = PROBE_PLAN.replace('done: npm run test', 'done: make deploy');
+    const { deps } = fixture(plan);
+    deps.quest = (sessionID) => sessionID === 'gm';
+    deps.sandboxed = true; // a sandbox alone would only ask; quest refuses outright
+    let calls = 0;
+    deps.runCommand = async () => {
+      calls += 1;
+      return 0;
+    };
+    const [graph] = createGuildTools(deps);
+    await graph!.execute({ action: 'next' }, { sessionID: 'gm' });
+    const brief = await graph!.execute({ action: 'brief', nodeId: 'build' }, { sessionID: 'gm' });
+    expect(brief.output).toContain('node build not dispatched');
+    expect(brief.output).toContain('quest mode runs only allowlisted done commands');
+    expect(brief.output).not.toContain('# Task build');
+    expect(calls).toBe(0);
+
+    const events = ledger(deps).readAll();
+    expect(events.filter((e) => e.type === 'gate_result')).toHaveLength(0);
+    expect(events.filter((e) => e.type === 'node_dispatched')).toHaveLength(0);
+    const notes = events
+      .filter((e) => e.type === 'note_added')
+      .map((e) => (e.payload as { text?: string }).text ?? '');
+    expect(notes.some((text) => text.includes('baseline probe') && text.includes('quest mode'))).toBe(true);
+    expect(ledger(deps).fold().nodes.build!.state.state).toBe('ready');
+
+    // Cached refusal: no duplicate note and still no command run.
+    const again = await graph!.execute({ action: 'brief', nodeId: 'build' }, { sessionID: 'gm' });
+    expect(again.output).toBe(brief.output);
+    expect(calls).toBe(0);
+    expect(
+      ledger(deps)
+        .readAll()
+        .filter(
+          (e) =>
+            e.type === 'note_added' &&
+            ((e.payload as { text?: string }).text ?? '').includes('baseline probe'),
+        ),
+    ).toHaveLength(1);
+  });
+
+  it('does not probe a retry brief (attempts already spent) (backlog #6)', async () => {
+    const { deps } = fixture(PROBE_PLAN);
+    let calls = 0;
+    deps.runCommand = async () => {
+      calls += 1;
+      return 1;
+    };
+    const tools = createGuildTools(deps);
+    const graph = tools[0]!;
+    const report = tools[1]!;
+    await graph.execute({ action: 'next' }, {});
+    const first = await graph.execute({ action: 'brief', nodeId: 'build' }, {});
+    expect(first.output).toContain('# Task build');
+    expect(calls).toBe(1); // the attempt-1 probe
+    const failed = await report.execute({ nodeId: 'build', status: 'done', summary: 'claimed ok' }, {});
+    expect(failed.output).toContain('failed');
+    expect(calls).toBe(2); // the report-time gate
+    await graph.execute({ action: 'next' }, {});
+    const retry = await graph.execute({ action: 'brief', nodeId: 'build' }, {});
+    expect(retry.output).toContain('# Task build');
+    expect(retry.output).toContain('## Previous attempt');
+    expect(calls).toBe(2); // no probe on a retry
+  });
+
   it('composes a brief for a dependent node from its dependency report', async () => {
     const { deps } = fixture();
     await tool(deps, 'guild_graph').execute({ action: 'next' }, {});
@@ -2971,7 +3123,10 @@ nodes:
 `;
     const { deps } = fixture(single);
     let gateRuns = 0;
-    deps.runCommand = async () => {
+    // Probe-aware (backlog #6): probe.log is the baseline dry-run and does
+    // not count as a report gate; done.log fails first, then passes.
+    deps.runCommand = async (_command, outputPath) => {
+      if (outputPath.endsWith('probe.log')) return 1;
       gateRuns += 1;
       return gateRuns === 1 ? 1 : 0;
     };
@@ -3141,7 +3296,9 @@ nodes:
 `;
     const { deps } = fixture(plan);
     let gateRuns = 0;
-    deps.runCommand = async () => {
+    // Probe-aware (backlog #6): probe.log must not consume the first gate.
+    deps.runCommand = async (_command, outputPath) => {
+      if (outputPath.endsWith('probe.log')) return 1;
       gateRuns += 1;
       return gateRuns === 1 ? 1 : 0;
     };

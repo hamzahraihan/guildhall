@@ -328,6 +328,9 @@ describe('sandbox through the guild tools', () => {
       confinesFs: true,
       deniesNetwork: true,
       async run(command, options) {
+        // Baseline probe (backlog #6): fail so the brief is handed out; only
+        // the report-time done routing is recorded/asserted below.
+        if (options.outputPath.endsWith('probe.log')) return { exitCode: 1, outputPath: options.outputPath };
         seen.push(`${command} @ ${options.cwd}`);
         writeFileSync(options.outputPath, 'confined output\n', 'utf8');
         return {

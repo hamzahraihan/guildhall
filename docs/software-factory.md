@@ -284,7 +284,9 @@ v1.1.1, in the order the brief raises them:
 5. Measurable-goal fields (metric/target/threshold) on `NodeSpec`
    with a parser check — Partial (`goal` string + `done` only).
 6. Verifiability probe: dry-run `done` on the baseline before
-   dispatch — Not present.
+   dispatch — Shipped (backlog #6): attempt-1 only, default on; a
+   baseline pass or policy refusal withholds the brief (node stays
+   ready, `note_added` only, evidence in `probe.log`).
 7. Layer taxonomy on `gate_result` events, correction-to-script
    promotion, and prose eval re-runs — Not present.
 8. The five rules as written text — absent from the repo; to be

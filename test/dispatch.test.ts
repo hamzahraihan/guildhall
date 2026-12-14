@@ -74,7 +74,9 @@ function fixture() {
     runDir: join(root, '.guild', 'runs', 'test-run'),
     planPath,
     now: () => 1_700_000_000_000,
-    runCommand: async () => 0,
+    // Probe-aware (backlog #6): probe.log (baseline) fails so briefs are
+    // handed out; done.log (report gate) passes, as the old fake did.
+    runCommand: async (_command, outputPath) => (outputPath.endsWith('probe.log') ? 1 : 0),
     changedPaths: async () => [],
     env: {},
     guildhallConfig: config,
@@ -754,9 +756,11 @@ describe('plugin tier-dispatch wiring', () => {
       'utf8',
     );
     writeFileSync(join(root, '.guild', 'plans', 'current.md'), PLAN, 'utf8');
-    // The node's done command runs for real at report time; let it pass
-    // before the brief snapshots its tamper baseline.
-    writeFileSync(join(root, 'package.json'), '{"scripts":{"test":"node --version"}}', 'utf8');
+    // The node's done command runs for real. It must FAIL at the baseline
+    // probe (backlog #6: a baseline pass withholds the brief), then pass at
+    // report time — package.json is rewritten to passing after the brief.
+    // Its path is already in the tamper baseline, so the rewrite is exempt.
+    writeFileSync(join(root, 'package.json'), '{"scripts":{"test":"exit 1"}}', 'utf8');
 
     const hooks = new Map<string, (event: never) => unknown>();
     const queue: unknown[] = [];
@@ -838,6 +842,8 @@ describe('plugin tier-dispatch wiring', () => {
     try {
       expect((await graph.execute({ action: 'next' }, { sessionID: 'gm' })).output).toContain('ready: a');
       const brief = await graph.execute({ action: 'brief', nodeId: 'a' }, { sessionID: 'gm' });
+      // Baseline probe already failed above; now let the report gate pass.
+      writeFileSync(join(root, 'package.json'), '{"scripts":{"test":"node --version"}}', 'utf8');
       await dispatch('call1', brief.output, 'ses_child1');
 
       // Retained while the worker is still working: the ledger has no

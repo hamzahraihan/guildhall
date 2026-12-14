@@ -95,7 +95,8 @@ function makeWriter(
     leaseOwner: options.owner,
     sandboxed: options.sandboxed ?? false,
     isolated: options.isolated ?? false,
-    runCommand: async () => 0,
+    // Probe-aware (backlog #6): baseline probe (probe.log) fails, report gate passes.
+    runCommand: async (_command, outputPath) => (outputPath.endsWith('probe.log') ? 1 : 0),
     changedPaths: async () => [],
     env: {},
     interruptSession: async (sessionID) => {

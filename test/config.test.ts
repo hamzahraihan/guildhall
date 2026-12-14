@@ -1825,7 +1825,10 @@ describe('plugin wiring', () => {
         '    role: construct',
         '    goal: Look.',
         '    writes: [src/**]',
-        '    done: node --version',
+        // File-dependent done (backlog #6): src/check.js is absent at the
+        // baseline probe (fails, brief handed out) and written after the
+        // brief so the report gate passes.
+        '    done: node src/check.js',
         '  - id: b',
         '    role: scout',
         '    goal: Also look.',
@@ -1915,6 +1918,8 @@ describe('plugin wiring', () => {
 
       // Tier chains: the next dispatch picks the live chain's first model.
       const brief = await graph!.execute({ action: 'brief', nodeId: 'a' }, {} as never);
+      mkdirSync(join(root, 'src'), { recursive: true });
+      writeFileSync(join(root, 'src', 'check.js'), 'console.log("ok");\n', 'utf8');
       const dispatchInput: Record<string, unknown> = { prompt: brief.output };
       const before = toolHooks.get('execute.before');
       expect(before).toBeDefined();
@@ -1930,7 +1935,7 @@ describe('plugin wiring', () => {
       );
       expect(dispatchInput['model']).toBe('live-model');
 
-      // Done allowlist: "node --version" was refused under the old list
+      // Done allowlist: "node src/check.js" was refused under the old list
       // (boguscheck only, no sandbox) and runs under the live one.
       const reportResult = await report!.execute({ nodeId: 'a', status: 'done', summary: 'looked' }, {} as never);
       expect(reportResult.output).toContain('reported done');

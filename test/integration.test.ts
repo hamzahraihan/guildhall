@@ -83,7 +83,8 @@ describe(`integration matrix (leg: ${legName()})`, () => {
       },
       sandboxed: leg.sandboxed,
       isolated: leg.isolated,
-      runCommand: async () => 0,
+      // Probe-aware (backlog #6): baseline probe (probe.log) fails, report gate passes.
+      runCommand: async (_command, outputPath) => (outputPath.endsWith('probe.log') ? 1 : 0),
       changedPaths: async () => changed,
       env: {},
     };

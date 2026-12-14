@@ -131,7 +131,8 @@ nodes:
       runDir: join(root, '.guild', 'runs', 'test-run'),
       planPath,
       sandboxed: true, // a sandbox alone would only ask; quest refuses outright
-      runCommand: async () => 0,
+      // Probe-aware (backlog #6): baseline probe (probe.log) fails, report gate passes.
+      runCommand: async (_command, outputPath) => (outputPath.endsWith('probe.log') ? 1 : 0),
       changedPaths: async () => [],
       env: {},
       quest: (sessionID) => sessions.isQuest(sessionID),
