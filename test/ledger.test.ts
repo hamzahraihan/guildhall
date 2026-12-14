@@ -148,6 +148,27 @@ describe('fold', () => {
     expect(fold([ev('run_started', {})]).quest).toBeUndefined();
     expect(fold([ev('run_started', { quest: false })]).quest).toBeUndefined();
   });
+
+  it('run_epoch reopens a finished run as a new execution without touching node state', () => {
+    seq = 0;
+    const finished: LedgerEvent[] = [
+      ev('run_started', {}),
+      ev('node_added', { spec: spec('a'), fingerprint: 'f-a' }),
+      ev('node_ready', { id: 'a' }),
+      ev('node_failed', { id: 'a', reason: 'provider' }),
+      ev('run_finished', {}),
+    ];
+    const before = fold(finished);
+    expect(before.finished).toBe(true);
+    expect(before.epoch).toBeUndefined();
+    const reused = fold([...finished, ev('run_epoch', { epoch: 1 })]);
+    expect(reused.finished).toBe(false);
+    expect(reused.epoch).toBe(1);
+    // The boundary only reopens the execution: node state carries over so
+    // the retry policy can retry the failed node.
+    expect(reused.nodes.a!.state.state).toBe('failed');
+    expect(reused.nodes.a!.state.reason).toBe('provider');
+  });
 });
 
 describe('LedgerStore', () => {

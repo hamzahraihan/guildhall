@@ -23,7 +23,8 @@ export type LedgerEventType =
   | 'degradation'
   | 'usage'
   | 'run_stopped'
-  | 'run_finished';
+  | 'run_finished'
+  | 'run_epoch';
 
 export interface LedgerEvent<T = unknown> {
   /** Per-event schema version. Readers accept <= their own, refuse newer. */
@@ -86,6 +87,15 @@ export interface RunFinishedPayload {
   resultBranch?: string;
 }
 
+/**
+ * Boundary between executions in one run directory: a finished run being
+ * reused for a new execution appends this, and per-execution accounting
+ * (provider-failure counts today) restarts after it.
+ */
+export interface RunEpochPayload {
+  epoch: number;
+}
+
 export type LedgerPayloadByType = {
   run_started: { planPath?: string; quest?: boolean };
   node_added: NodeAddedPayload;
@@ -104,4 +114,5 @@ export type LedgerPayloadByType = {
   usage: UsagePayload;
   run_stopped: Record<string, never>;
   run_finished: RunFinishedPayload;
+  run_epoch: RunEpochPayload;
 };

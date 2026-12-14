@@ -151,6 +151,15 @@ function apply(state: RunState, event: LedgerEvent): void {
       if (branch !== undefined) state.resultBranch = branch;
       break;
     }
+    case 'run_epoch': {
+      // A finished run directory reused for a new execution: the run is
+      // active again. Node state (attempts, failures) intentionally carries
+      // over so the retry policy can retry the nodes the old execution left.
+      const epoch = (payload as { epoch?: unknown } | undefined)?.epoch;
+      state.epoch = typeof epoch === 'number' ? epoch : (state.epoch ?? 0) + 1;
+      state.finished = false;
+      break;
+    }
     default:
       break;
   }

@@ -413,9 +413,9 @@ export interface BackgroundTaskRecord {
  * Folded ledger cache for one run directory (ledger-cache). `state` is the
  * folded base at `seq` and is never handed out directly (`cachedRun` returns
  * a clone, so callers' in-place mutations cannot pollute it); the maps are
- * the incremental counterparts of `providerFailureCounts` / `nodeActivity`
- * / `nudgeCounts` over the whole ledger. Refreshed by tail fingerprint —
- * see `refreshRunCache`.
+ * the incremental counterparts of `providerFailureCounts` (scoped to the
+ * latest execution epoch) / `nodeActivity` / `nudgeCounts` over the whole
+ * ledger. Refreshed by tail fingerprint — see `refreshRunCache`.
  */
 export interface RunCacheEntry {
   /** Last seq folded into `state`/maps. */
@@ -669,7 +669,9 @@ function graphTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
         const action = input.action;
         const sessionQuest = isQuestSession(baseDeps, ctx.sessionID);
         const plan = loadPlan(deps, sessionQuest || peekQuestRun(deps, state), state);
-        const { store, run, readOnly } = openRun(deps, plan, sessionQuest, state);
+        const { store, run, readOnly } = openRun(deps, plan, sessionQuest, state, {
+          startsExecution: action === 'next',
+        });
         if (action === 'status') return { output: formatStatus(deps, run) };
         if (readOnly) throw readOnlyError(deps, state);
         if (action === 'brief') {
@@ -2074,6 +2076,11 @@ function refreshRunCache(deps: GuildToolDeps, state: ToolsState, store: LedgerSt
     return seeded;
   }
   existing.state = foldLedger(delta, existing.state);
+  // A run_epoch boundary restarts per-execution accounting: failures before
+  // it belong to the finished execution. providerFailureCounts(delta) already
+  // counts only after the LAST epoch in the delta, so replace (not add) when
+  // the delta crosses a boundary.
+  if (delta.some((event) => event.type === 'run_epoch')) existing.providerFailures = new Map();
   for (const [id, count] of providerFailureCounts(delta)) {
     existing.providerFailures.set(id, (existing.providerFailures.get(id) ?? 0) + count);
   }
@@ -2105,6 +2112,7 @@ function openRun(
   plan: Plan,
   quest = false,
   state?: ToolsState,
+  options: { startsExecution?: boolean } = {},
 ): { store: LedgerStore; run: RunState; readOnly: boolean } {
   const store = openStore(deps);
   let run = state ? cachedRun(deps, state, store) : store.fold();
@@ -2132,7 +2140,48 @@ function openRun(
   } else if (state) {
     sweepOrphaned(deps, store, run, state);
   }
+  // A finished run directory reused for a new execution gets an explicit
+  // epoch boundary, so per-execution accounting (provider-failure counts
+  // and the chain exhaustion derived from them) starts over. Only the
+  // `next` action starts one, and only when the reset reopens work: a
+  // `brief`/`status` after a finished execution must keep seeing the
+  // exhausted chain (the refusal test), and a repeat `next` with nothing to
+  // reopen must not churn epoch events.
+  if (options.startsExecution && startEpochIfReused(deps, plan, store, run, state)) {
+    run = state ? cachedRun(deps, state, store) : store.fold();
+  }
   return { store, run, readOnly: false };
+}
+
+/**
+ * Append a `run_epoch` boundary when a finished run is advanced again and
+ * the reset actually reopens work: a provider-exhausted node that still has
+ * attempts left. Returns true when the boundary was appended.
+ */
+function startEpochIfReused(
+  deps: GuildToolDeps,
+  plan: Plan,
+  store: LedgerStore,
+  run: RunState,
+  state?: ToolsState,
+): boolean {
+  if (!run.finished || run.stopped) return false;
+  const exhausted = exhaustedProviderNodes(deps, plan.nodes, store, state);
+  if (exhausted.size === 0) return false;
+  const retryable = Object.keys(run.nodes).some((id) => {
+    const record = run.nodes[id]!;
+    return (
+      exhausted.has(id) &&
+      record.state.state === 'failed' &&
+      // A budget-halted node is re-halted by the next advance, so reopening
+      // it would only append epoch+run_finished pairs forever.
+      record.state.reason !== 'over_budget' &&
+      record.state.attempts < record.spec.maxAttempts
+    );
+  });
+  if (!retryable) return false;
+  store.append('run_epoch', { epoch: (run.epoch ?? 0) + 1 });
+  return true;
 }
 
 /**

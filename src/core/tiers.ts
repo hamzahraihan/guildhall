@@ -24,13 +24,21 @@ export interface ChainStep {
 }
 
 /**
- * How many provider failures each node has had, from the ledger. The count
- * doubles as the chain index: after N provider failures the next dispatch
- * tries models[N] (docs/spec.md section 7).
+ * How many provider failures each node has had in the LATEST execution
+ * epoch, from the ledger. The count doubles as the chain index: after N
+ * provider failures the next dispatch tries models[N] (docs/spec.md
+ * section 7). A `run_epoch` boundary starts a new execution on a reused run
+ * directory, so failures before it belong to the finished execution and no
+ * longer count; a ledger without any epoch is one execution (epoch 0) and
+ * keeps the plain whole-run count.
  */
 export function providerFailureCounts(events: readonly LedgerEvent[]): Map<string, number> {
   const counts = new Map<string, number>();
   for (const event of events) {
+    if (event.type === 'run_epoch') {
+      counts.clear();
+      continue;
+    }
     if (event.type !== 'node_failed') continue;
     const payload = event.payload as { id?: unknown; reason?: unknown };
     if (payload.reason !== 'provider' || typeof payload.id !== 'string') continue;

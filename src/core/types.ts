@@ -89,6 +89,12 @@ export interface RunState {
   degradations: string[];
   stopped: boolean;
   finished: boolean;
+  /**
+   * Latest execution epoch in this run directory (absent = 0: a ledger that
+   * predates epochs is one execution). Bumped by `run_epoch` when a finished
+   * run is reused for a new execution.
+   */
+  epoch?: number;
   /** True when the run was started by a quest cue (docs/spec.md section 8). */
   quest?: boolean;
   resultBranch?: string;

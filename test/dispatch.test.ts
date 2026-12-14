@@ -245,6 +245,24 @@ describe('tier chain picking', () => {
     expect(step).toEqual({ model: 'm2', delayMs: 7, exhausted: false });
     expect(sleeps).toEqual([7]);
   });
+
+  it('scopes provider-failure counts to the latest execution epoch', () => {
+    const { deps } = fixture();
+    mkdirSync(deps.runDir, { recursive: true });
+    const store = openLedger(deps);
+    store.append('node_failed', { id: 'a', reason: 'provider' });
+    store.append('node_failed', { id: 'a', reason: 'provider' });
+    // No epoch event: the whole ledger is one execution (epoch 0), so old
+    // ledgers keep counting exactly as before.
+    expect(providerFailureCounts(store.readAll()).get('a')).toBe(2);
+    // A finished run directory reused for a new execution starts an epoch:
+    // failures from the finished execution no longer count, so the next
+    // dispatch is back on the chain head.
+    store.append('run_epoch', { epoch: 1 });
+    expect(providerFailureCounts(store.readAll()).get('a')).toBeUndefined();
+    store.append('node_failed', { id: 'a', reason: 'provider' });
+    expect(providerFailureCounts(store.readAll()).get('a')).toBe(1);
+  });
 });
 
 describe('combined agent ++ tier dispatch chains', () => {
@@ -1039,6 +1057,54 @@ describe('fallback advance on provider failures (diagnose-fallback)', () => {
       await expect(
         h.before({ tool: 'subagent', id: 'call3', sessionID: 'gm', agent: 'guildmaster', messageID: 'm3', input: { prompt: brief3.output } } as never),
       ).rejects.toThrow(/model chain exhausted for node a/);
+    } finally {
+      h.stop();
+    }
+  });
+
+  it('starts a fresh epoch when a finished run is re-executed', { timeout: 30_000 }, async () => {
+    const h = await hostHarness(AGENT_CHAIN_CONFIG);
+    try {
+      await h.graph.execute({ action: 'next' }, { sessionID: 'gm' });
+      const fail = async (callID: string, messageID: string): Promise<Record<string, unknown>> => {
+        const brief = await h.graph.execute({ action: 'brief', nodeId: 'a' }, { sessionID: 'gm' });
+        const input: Record<string, unknown> = { prompt: brief.output };
+        await h.before({ tool: 'subagent', id: callID, sessionID: 'gm', agent: 'guildmaster', messageID, input } as never);
+        await h.after({
+          tool: 'subagent',
+          id: callID,
+          sessionID: 'gm',
+          agent: 'guildmaster',
+          messageID,
+          input,
+          status: 'error',
+          error: { type: 'ProviderError', status: 429, message: 'Free usage limit reached' },
+        } as never);
+        await until(() => h.fold().nodes.a!.state.state === 'failed');
+        return input;
+      };
+
+      expect((await fail('call1', 'm1')).model).toBe('a1');
+      expect((await h.graph.execute({ action: 'next' }, { sessionID: 'gm' })).output).toContain('retry: a');
+      expect((await fail('call2', 'm2')).model).toBe('a2');
+      const settled = await h.graph.execute({ action: 'next' }, { sessionID: 'gm' });
+      expect(settled.output).toContain('exhausted: a');
+      expect(h.fold().finished).toBe(true);
+      expect(providerFailureCounts(h.events()).get('a')).toBe(2);
+
+      // Reusing the run directory for a new execution: the epoch boundary
+      // makes the exhausted node retryable again...
+      const reused = await h.graph.execute({ action: 'next' }, { sessionID: 'gm' });
+      expect(reused.output).toContain('retry: a');
+      expect(h.events().filter((event) => event.type === 'run_epoch')).toHaveLength(1);
+      expect(h.fold().finished).toBe(false);
+      // ...and its first dispatch of the new execution is the chain HEAD,
+      // not the entry the finished execution had fallen back to.
+      expect(providerFailureCounts(h.events()).get('a')).toBeUndefined();
+      const brief = await h.graph.execute({ action: 'brief', nodeId: 'a' }, { sessionID: 'gm' });
+      const input: Record<string, unknown> = { prompt: brief.output };
+      await h.before({ tool: 'subagent', id: 'call3', sessionID: 'gm', agent: 'guildmaster', messageID: 'm3', input } as never);
+      expect(input.model).toBe('a1');
     } finally {
       h.stop();
     }
