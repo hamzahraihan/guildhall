@@ -95,16 +95,17 @@ Standing constraints, as they stand today:
 
 ## 2. Don't automate a bad loop
 
-- **Trust gate / one-shot success rate — Not present.** Searched `src/`
-  for `trust|one-shot`: only unrelated hits ("one-shot probe" for agent
-  detection, `src/adapter/workspace.ts:110`; "never trusted" prose in
-  `src/core/report.ts:2`). Attempts *are* recorded (`node_dispatched`
-  carries `attempt`, `src/core/ledger/events.ts:52-57`; `summary.json`
-  carries per-node `attempts`), so a one-shot rate is derivable
-  offline — but no threshold, config key, or promotion logic consumes
-  it. Closest altered form: review flagging
-  (`needsReview = risk high | no done | unsandboxed`,
-  `src/core/report.ts:93-96`) decides *review*, not *trust*.
+- **Trust gate / one-shot success rate — Partial (report-only shipped,
+  backlog #3).** `src/core/trust.ts` aggregates gate-proven one-shot
+  settlements per trust bucket (plan/run name, node id, fingerprint,
+  role, tier, risk) over all run ledgers, and `guild_graph status`
+  prints one `trust <nodeId>: one-shot <k>/<n> (n=<n>)` line per
+  eligible node. Segments restart at `run_epoch` and fingerprint-
+  changing amendments; arbiter-disabled, scout and no-`done`
+  settlements never count. Exact gap unchanged: no threshold, config
+  key, or promotion logic consumes the rate — v1 is reporting only.
+  (Earlier note: no `trust` mechanism existed; only unrelated hits.
+  Review flagging still decides *review*, not *trust*.)
 - **High-trust loop — Partial (altered form).** The mechanism exists:
   Construct writes → the server re-runs the `done` command and judges
   it itself, never trusting the worker's claim

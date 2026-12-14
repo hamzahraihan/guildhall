@@ -196,6 +196,7 @@ Guildhall runs with none of agentbox, Antakarsa or Gauntlet installed. Core depe
 - The section 5 guarantees that depend on a sandbox are not claimed. The remaining boundary is the allowlist, scrubbed env and timeout.
 - Non-allowlisted `done` commands are refused outright; there is no host-approval path.
 - Nodes with `risk: high`, and nodes without `done`, always get independent review.
+- Trust reporting (backlog #3) is report-only in v1: `graph status` shows per-bucket one-shot counts (plan/run, node, fingerprint, role, tier, risk) over gate-proven settlements, with no threshold, config key, or behavior change.
 
 ### Gauntlet boundary
 

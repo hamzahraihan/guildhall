@@ -3,7 +3,7 @@
  * `verifying`; the arbiter subagent approves or rejects through guild_graph
  * action "review". Unsandboxed runs always review.
  */
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -216,6 +216,43 @@ describe('independent review (issue #10)', () => {
     const { outcome } = await flagNode(deps, changed);
     expect(outcome.output).toContain('node a: done (review unavailable: arbiter disabled)');
     expect(fold(deps).nodes.a!.state.state).toBe('done');
+  });
+
+  it('status reports per-bucket one-shot trust from sibling run history (report-only)', async () => {
+    const { deps, root } = fixture();
+    const { graph } = tools(deps);
+    // Seed the current run so its spec + fingerprint are on disk.
+    await graph.execute({ action: 'next' }, { sessionID: 'gm' });
+    const seeded = fold(deps).nodes.a!;
+    expect(seeded.state.fingerprint).toBeDefined();
+
+    // A sibling run dir (same planPath in run_started) with history: one
+    // clean one-shot settlement, then a post-epoch provider failure that
+    // settles on a later attempt (denominator only).
+    const sibling = LedgerStore.open({
+      dir: join(root, '.guild', 'runs', 'sibling-1'),
+      runId: 'sibling-1',
+      now: () => 0,
+    });
+    sibling.append('run_started', { planPath: deps.planPath });
+    sibling.append('node_added', { spec: seeded.spec, fingerprint: seeded.state.fingerprint! });
+    sibling.append('node_dispatched', { id: 'a', sessionID: 'ses_sib_1', attempt: 1 });
+    sibling.append('gate_result', { id: 'a', exitCode: 0, tampered: false });
+    sibling.append('node_done', { id: 'a', provenance: 'direct' });
+    sibling.append('run_epoch', { epoch: 1 });
+    sibling.append('node_dispatched', { id: 'a', sessionID: 'ses_sib_2', attempt: 2 });
+    sibling.append('node_failed', { id: 'a', reason: 'provider' });
+    sibling.append('node_dispatched', { id: 'a', sessionID: 'ses_sib_3', attempt: 3 });
+    sibling.append('gate_result', { id: 'a', exitCode: 0, tampered: false });
+    sibling.append('node_done', { id: 'a', provenance: 'direct' });
+
+    // A corrupt sibling must be skipped, never thrown from status.
+    const brokenDir = join(root, '.guild', 'runs', 'broken');
+    mkdirSync(brokenDir, { recursive: true });
+    writeFileSync(join(brokenDir, 'events.jsonl'), 'not json\n', 'utf8');
+
+    const status = await graph.execute({ action: 'status' }, { sessionID: 'gm' });
+    expect(status.output).toContain('trust a: one-shot 1/2 (n=2)');
   });
 
   it('reviews are only accepted for nodes awaiting review', async () => {

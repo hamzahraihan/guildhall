@@ -64,6 +64,14 @@ _Avoid_: Reminder, ping
 An independent check of a high-risk node's result by a separate read-only session that does not share the planner's context.
 _Avoid_: Test (gates are deterministic; review is judgment)
 
+**One-shot success**:
+A gate-proven settlement that succeeded on the first dispatch of its segment (segments restart at a run epoch or a fingerprint-changing amendment), with no failure before it. Reported per trust bucket in `guild_graph status`; v1 is report-only, with no threshold or promotion.
+_Avoid_: First-try pass (attempt numbers carry over epochs and amendments)
+
+**Trust bucket**:
+The full key a one-shot rate accumulates under: plan/run name, node id, fingerprint, role, tier and risk. Only gate-proven settlements (direct or review-approved, with a passing gate result) enter it; arbiter-disabled, scout and no-`done` settlements never do.
+_Avoid_: Trust score (v1 reports counts, not a score)
+
 **Run**:
 One execution of a plan, identified by `runId`.
 _Avoid_: Session (the host's word for a conversation)

@@ -20,7 +20,7 @@
  *   itself runs outside the lock so reports still overlap their gates.
  */
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { composeBrief, DATA_BLOCK_WARNING, measureLine, type BriefNote } from '../core/brief.ts';
 import { isPlanName, planFilePath } from '../core/commands.ts';
@@ -39,6 +39,14 @@ import { redactText, redactValue } from '../core/redact.ts';
 import { capNote } from '../core/notes.ts';
 import { judgeReport, type DoneEvidence, type ReportVerdict } from '../core/report.ts';
 import { MAX_STALL_NUDGES, nodeActivity, nudgeCounts, STALL_MS, type StallAction } from '../core/stall.ts';
+import {
+  deriveTrustPlanName,
+  formatTrustLine,
+  oneShotRates,
+  planNameFromPath,
+  trustBucketKey,
+  type OneShotRate,
+} from '../core/trust.ts';
 import {
   agentModelChainFor,
   buildDispatchChain,
@@ -1950,7 +1958,7 @@ function recordVerdict(
           text: 'review unavailable (arbiter is disabled): settling done without independent review',
         });
         verify(run.nodes, nodeId, { ok: true });
-        store.append('node_done', { id: nodeId });
+        store.append('node_done', { id: nodeId, provenance: 'arbiter-disabled' });
         return `node ${nodeId}: done (review unavailable: arbiter disabled)`;
       }
       const reasons: string[] = [];
@@ -1973,7 +1981,7 @@ function recordVerdict(
       return `node ${nodeId}: reported done - flagged for independent review; dispatch agent ${info.reviewAgent} with the review brief (guild_graph action "brief", nodeId "${nodeId}")`;
     }
     verify(run.nodes, nodeId, { ok: true });
-    store.append('node_done', { id: nodeId });
+    store.append('node_done', { id: nodeId, provenance: 'direct' });
     return `node ${nodeId}: done`;
   }
   if (verdict.kind === 'tampered') {
@@ -2023,7 +2031,7 @@ async function recordReview(
     await workspaceForRun(deps, state)?.commitNodeWorktree(nodeId);
     store.append('note_added', { nodeId, text: `review approved by ${who}${reasonText}` });
     verify(run.nodes, nodeId, { ok: true });
-    store.append('node_done', { id: nodeId });
+    store.append('node_done', { id: nodeId, provenance: 'review-approved' });
   } else {
     const rejectNote = `review rejected by ${who}${reasonText}`;
     store.append('note_added', { nodeId, text: rejectNote });
@@ -2645,6 +2653,64 @@ async function finishIfSettled(deps: GuildToolDeps, state: ToolsState, store: Le
   }
 }
 
+/**
+ * Trust rates (backlog #3, report-only) over every run directory under the
+ * runs dir, archives included via `LedgerStore.readAll`. Status-only: this
+ * scan never runs on brief/next/poll paths. Missing or unreadable run
+ * directories are skipped — status must never throw over history.
+ */
+function collectTrustRates(deps: GuildToolDeps): Map<string, OneShotRate> {
+  const runsDir = deps.runsDir ?? dirname(deps.runDir);
+  let entries: string[];
+  try {
+    entries = readdirSync(runsDir);
+  } catch {
+    return new Map();
+  }
+  const runs: { name: string; events: ReturnType<LedgerStore['readAll']> }[] = [];
+  for (const entry of [...entries].sort()) {
+    const dir = join(runsDir, entry);
+    try {
+      if (!statSync(dir).isDirectory()) continue;
+      const sibling = LedgerStore.open({
+        dir,
+        runId: entry,
+        ...(deps.now ? { now: deps.now } : {}),
+      });
+      const events = sibling.readAll();
+      runs.push({ name: deriveTrustPlanName(events, entry), events });
+    } catch {
+      continue;
+    }
+  }
+  return oneShotRates(runs);
+}
+
+/** One `trust <nodeId>: …` line per eligible current-plan node (done present, not scout). */
+function trustLinesForStatus(deps: GuildToolDeps, run: RunState): string[] {
+  const eligible = Object.keys(run.nodes)
+    .sort()
+    .filter((id) => {
+      const { spec } = run.nodes[id]!;
+      return spec.role !== 'scout' && spec.done !== undefined && spec.done !== '';
+    });
+  if (eligible.length === 0) return [];
+  const plan = planNameFromPath(deps.planPath) ?? deps.runId ?? basename(deps.runDir);
+  const rates = collectTrustRates(deps);
+  return eligible.map((id) => {
+    const record = run.nodes[id]!;
+    const key = trustBucketKey({
+      plan,
+      nodeId: id,
+      fingerprint: record.state.fingerprint ?? '',
+      role: record.spec.role,
+      tier: record.spec.tier,
+      risk: record.spec.risk,
+    });
+    return formatTrustLine(id, rates.get(key));
+  });
+}
+
 function formatStatus(deps: GuildToolDeps, run: RunState): string {
   const integ = deps.guildhallConfig?.integrations;
   const sandbox = deps.sandboxed
@@ -2664,6 +2730,7 @@ function formatStatus(deps: GuildToolDeps, run: RunState): string {
     const reviewing = state.state === 'verifying' ? ' review=pending' : '';
     lines.push(`${id.padEnd(20)} ${state.state.padEnd(10)} attempts=${state.attempts} model=${state.model ?? '-'}${retried}${reviewing}`);
   }
+  lines.push(...trustLinesForStatus(deps, run));
   lines.push('', `tokens: ${run.usage.tokens}`, `degradations: ${run.degradations.join(', ') || '-'}`);
   return lines.join('\n');
 }

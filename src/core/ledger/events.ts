@@ -50,6 +50,20 @@ export interface NodeTransitionPayload {
   id: string;
 }
 
+/**
+ * How a `node_done` settlement was proven (backlog #3 trust reporting):
+ * `direct` (gate passed, no review needed), `review-approved` (independent
+ * review approved a verified node), or `arbiter-disabled` (settled without
+ * review because the arbiter is off). Optional and backward compatible:
+ * ledgers written before this field fall back to the note-text heuristic
+ * in src/core/trust.ts.
+ */
+export type NodeDoneProvenance = 'direct' | 'review-approved' | 'arbiter-disabled';
+
+export interface NodeDonePayload extends NodeTransitionPayload {
+  provenance?: NodeDoneProvenance;
+}
+
 export interface NodeDispatchedPayload {
   id: string;
   sessionID: string;
@@ -105,7 +119,7 @@ export type LedgerPayloadByType = {
   node_dispatched: NodeDispatchedPayload;
   node_reported: NodeTransitionPayload;
   gate_result: GateResultPayload;
-  node_done: NodeTransitionPayload;
+  node_done: NodeDonePayload;
   node_failed: NodeFailedPayload;
   node_skipped: NodeTransitionPayload;
   note_added: NoteAddedPayload;

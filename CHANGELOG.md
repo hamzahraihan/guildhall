@@ -8,6 +8,19 @@ All notable changes to Guildhall are documented here, following
 
 ### Added
 
+- Per-bucket one-shot trust reporting (backlog #3), **report-only by
+  explicit decision**: `guild_graph status` prints one
+  `trust <nodeId>: one-shot <k>/<n> (n=<n>)` line per eligible
+  current-plan node (`-` when n=0), aggregated over every run directory
+  under the runs dir (archives included) by the pure `src/core/trust.ts`
+  aggregator. A settlement counts only when gate-proven (passing
+  `gate_result` for its latest attempt in its segment, provenance
+  direct or review-approved); arbiter-disabled, scout and no-`done`
+  settlements never count, and segments restart at `run_epoch` and
+  fingerprint-changing amendments. `node_done` events now carry an
+  optional structured `provenance` field (legacy ledgers fall back to
+  the existing review note texts). No threshold, no config key, and no
+  behavior change.
 - Advisory measurable-goal fields (backlog #5): nodes may carry
   optional `metric`, `target` and operator-prefixed `threshold`
   strings (`target`/`threshold` require `metric`; non-string or
