@@ -198,6 +198,75 @@ describe('scrubEnv', () => {
     ).toEqual({ PATH: '/bin' });
   });
 
+  it('keeps toolchain location variables, including CARGO_TARGET_DIR with mixed-case keys', () => {
+    expect(
+      scrubEnv({
+        PATH: '/bin',
+        CARGO_TARGET_DIR: 'G:\\Temp\\rust\\target',
+        Cargo_Target_Dir: 'x',
+        GOCACHE: '/cache/go',
+        GOMODCACHE: '/cache/gomod',
+        GOROOT: '/usr/local/go',
+        JAVA_HOME: '/jdk',
+        PNPM_HOME: '/pnpm',
+        BUN_INSTALL: '/bun',
+        GRADLE_USER_HOME: '/gradle',
+        DOTNET_ROOT: '/dotnet',
+        NUGET_PACKAGES: '/nuget',
+        PIP_CACHE_DIR: '/pip',
+        UV_CACHE_DIR: '/uv',
+        CONDA_PREFIX: '/conda',
+        VIRTUAL_ENV: '/venv',
+        PYENV_ROOT: '/pyenv',
+        NVM_DIR: '/nvm',
+        VOLTA_HOME: '/volta',
+        MISE_DATA_DIR: '/mise',
+        ASDF_DATA_DIR: '/asdf',
+        XDG_CACHE_HOME: '/xdg-cache',
+        XDG_DATA_HOME: '/xdg-data',
+        XDG_CONFIG_HOME: '/xdg-config',
+      }),
+    ).toEqual(
+      expect.objectContaining({
+        CARGO_TARGET_DIR: 'G:\\Temp\\rust\\target',
+        Cargo_Target_Dir: 'x',
+        GOCACHE: '/cache/go',
+        JAVA_HOME: '/jdk',
+      }),
+    );
+  });
+
+  it('keeps a custom variable only via the passthrough list, case-insensitively', () => {
+    expect(scrubEnv({ PATH: '/bin', MY_CUSTOM_DIR: '/x' })).toEqual({ PATH: '/bin' });
+    expect(scrubEnv({ PATH: '/bin', my_custom_dir: '/x' }, ['MY_CUSTOM_DIR'])).toEqual({ PATH: '/bin', my_custom_dir: '/x' });
+  });
+
+  it('hard-denies secret-named and loader/code-exec variables even via passthrough', () => {
+    expect(
+      scrubEnv(
+        {
+          PATH: '/bin',
+          MY_API_KEY: 'k',
+          GITHUB_TOKEN: 't',
+          APP_SECRET: 's',
+          DB_PASSWORD: 'p',
+          RUSTFLAGS: '-C link-arg=-x',
+          GOFLAGS: '-mod=mod',
+          LD_LIBRARY_PATH: '/evil',
+          LD_PRELOAD: '/evil.so',
+          DYLD_INSERT_LIBRARIES: '/evil.dylib',
+          NODE_OPTIONS: '--require evil',
+          NODE_PATH: '/evil',
+          PYTHONPATH: '/evil',
+          PYTHONHOME: '/evil',
+          RUBYOPT: '-require evil',
+          JAVA_TOOL_OPTIONS: '-javaagent:/evil.jar',
+        },
+        ['MY_API_KEY', 'GITHUB_TOKEN', 'APP_SECRET', 'DB_PASSWORD', 'RUSTFLAGS', 'GOFLAGS', 'LD_LIBRARY_PATH', 'NODE_OPTIONS'],
+      ),
+    ).toEqual({ PATH: '/bin' });
+  });
+
   it('drops undefined values', () => {
     expect(scrubEnv({ PATH: '/bin', HOME: undefined })).toEqual({ PATH: '/bin' });
   });

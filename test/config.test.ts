@@ -28,6 +28,7 @@ describe('guildhall config defaults', () => {
     expect(config.notifications).toBe(true);
     expect(config.caps).toEqual({ maxNodes: 24, maxAttempts: 2 });
     expect(config.doneAllowlist).toEqual([...DEFAULT_DONE_ALLOWLIST]);
+    expect(config.envPassthrough).toEqual([]);
     expect(config.ledger.snapshotEvery).toBe(500);
     expect(config.paths).toEqual({ plansDir: '.guild/plans', runsDir: '.guild/runs' });
     expect(config.agents).toEqual({
@@ -120,6 +121,36 @@ describe('validation', () => {
     expect(() => resolveGuildhallConfig([{ source: 'c.jsonc', text: '{ "caps": { "maxAttempts": "2" } }' }])).toThrow(
       /caps\.maxAttempts/,
     );
+  });
+
+  it('parses envPassthrough top-level and in a preset, replacing wholesale', () => {
+    const { config } = resolveGuildhallConfig([
+      { source: 'c.jsonc', text: '{ "envPassthrough": ["MY_TOOL_HOME"] }' },
+    ]);
+    expect(config.envPassthrough).toEqual(['MY_TOOL_HOME']);
+    const preset = resolveGuildhallConfig([
+      {
+        source: 'c.jsonc',
+        text: `{
+          "envPassthrough": ["BASE_HOME"],
+          "preset": "p",
+          "presets": { "p": { "envPassthrough": ["PRESET_HOME"] } }
+        }`,
+      },
+    ]);
+    expect(preset.config.envPassthrough).toEqual(['PRESET_HOME']);
+  });
+
+  it('rejects bad envPassthrough naming the key', () => {
+    expect(() => resolveGuildhallConfig([{ source: 'c.jsonc', text: '{ "envPassthrough": "MY_HOME" }' }])).toThrow(
+      /envPassthrough/,
+    );
+    expect(() => resolveGuildhallConfig([{ source: 'c.jsonc', text: '{ "envPassthrough": ["ok", 7] }' }])).toThrow(
+      /envPassthrough\[1\]/,
+    );
+    expect(() =>
+      resolveGuildhallConfig([{ source: 'c.jsonc', text: '{ "presets": { "p": { "envPassthrough": [""] } } }' }]),
+    ).toThrow(/presets\.p\.envPassthrough/);
   });
 
   it('rejects empty tier chains and bad tier shapes', () => {

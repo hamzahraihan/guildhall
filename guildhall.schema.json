@@ -29,6 +29,11 @@
       "items": { "type": "string", "minLength": 1 },
       "description": "Plain-invocation patterns done commands must match (last \"*\" token matches any remaining tokens)."
     },
+    "envPassthrough": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "description": "Extra environment variable names passed through to done commands beyond Guildhall's curated allowlist. Secret-named and loader/code-exec hook variables are hard-denied even when listed here. Defaults to []."
+    },
     "agents": { "$ref": "#/$defs/agents" },
     "skills": { "$ref": "#/$defs/skills" },
     "paths": { "$ref": "#/$defs/paths" },
@@ -280,6 +285,10 @@
         "doneAllowlist": {
           "type": "array",
           "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "envPassthrough": {
+          "type": "array",
           "items": { "type": "string", "minLength": 1 }
         },
         "agents": { "$ref": "#/$defs/agents" },

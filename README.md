@@ -217,7 +217,10 @@ built-in defaults. Values set in `opencode.json` plugin options override
 the file. Keys: `tiers` (model fallback chains per tier), `shell`, `cue`,
 `preset`/`presets` (named partial-config profiles with optional
 `extends`; switch live with `/preset <name>`), `notifications` (lifecycle toasts, default on),
-`caps` (`maxNodes`, `maxAttempts`, `maxTokens`), `doneAllowlist`, `agents`
+`caps` (`maxNodes`, `maxAttempts`, `maxTokens`), `doneAllowlist`,
+`envPassthrough` (extra env names passed to done commands beyond the
+curated toolchain-location allowlist; secret/hook names stay denied —
+see `docs/spec.md` section 5 and ADR 0004), `agents`
 (`cartographer` (default off), `arbiter` (the default-on reviewer),
 `artificer`, `chronicler` toggles and per-agent
 `{enabled, model, variant}` pins (a scalar model pin or a fallback chain — see
@@ -394,7 +397,7 @@ accepted, ignored, or rejected — assign variants only where verified.
 
 Live reload: the plugin re-reads `guildhall.jsonc` every ~2 s and applies
 agent toggles/model pins and per-agent model chains (via `agent.reload()`), the `preset` selector,
-`tier` chains, `caps`, `doneAllowlist`, and `cue` to subsequent dispatches,
+`tier` chains, `caps`, `doneAllowlist`, `envPassthrough`, and `cue` to subsequent dispatches,
 verifications, and prompts only — never retroactively. A lowered
 `caps.maxNodes` below an in-flight plan's size surfaces as a plan-limit
 error on the next `guild_graph` call rather than silently overshooting the

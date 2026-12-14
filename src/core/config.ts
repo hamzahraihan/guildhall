@@ -102,6 +102,8 @@ export interface GuildhallConfig {
   readonly notifications: boolean;
   readonly caps: Caps;
   readonly doneAllowlist: readonly string[];
+  /** Extra env names passed through to done commands (config `envPassthrough`); defaults to []. Hard-denied secret/loader names still never pass (src/core/done-policy.ts). */
+  readonly envPassthrough: readonly string[];
   /** Agent toggles. guildmaster/scout/construct/artificer/chronicler/arbiter default on; cartographer defaults off (spec section 9). */
   readonly agents: {
     readonly guildmaster: boolean;
@@ -214,6 +216,7 @@ const TOP_LEVEL_KEYS = new Set([
   'notifications',
   'caps',
   'doneAllowlist',
+  'envPassthrough',
   'agents',
   'skills',
   'paths',
@@ -231,6 +234,7 @@ const PRESET_ENTRY_KEYS = new Set([
   'notifications',
   'caps',
   'doneAllowlist',
+  'envPassthrough',
   'agents',
   'skills',
   'paths',
@@ -764,6 +768,13 @@ function validateConfigBody(
     if (allowlist !== undefined) raw['doneAllowlist'] = allowlist;
   }
 
+  if (value['envPassthrough'] !== undefined) {
+    // Like doneAllowlist (array of non-empty strings) except an empty array
+    // is allowed: it is the default and a preset may clear a base list.
+    const passthrough = stringArray(value['envPassthrough'], p('envPassthrough'), issues, true);
+    if (passthrough !== undefined) raw['envPassthrough'] = passthrough;
+  }
+
   const agents = expectSection(value, 'agents', p('agents'), issues);
   if (agents) {
     const cleanAgents: Raw = {};
@@ -1264,6 +1275,7 @@ function resolve(
     notifications: boolean;
     caps: Caps;
     doneAllowlist: readonly string[];
+    envPassthrough: readonly string[];
     agents: GuildhallConfig['agents'];
     agentModels: GuildhallConfig['agentModels'];
     agentModelChains: Readonly<Record<string, readonly string[]>>;
@@ -1281,6 +1293,7 @@ function resolve(
     notifications: (merged['notifications'] as boolean | undefined) ?? true,
     caps,
     doneAllowlist: (merged['doneAllowlist'] as string[] | undefined) ?? [...DEFAULT_DONE_ALLOWLIST],
+    envPassthrough: [...((merged['envPassthrough'] as string[] | undefined) ?? [])],
     agents: {
       guildmaster: agentEnabled('guildmaster', true),
       scout: agentEnabled('scout', true),

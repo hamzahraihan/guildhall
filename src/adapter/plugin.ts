@@ -610,6 +610,7 @@ export default Plugin.define({
       isolated: options.isolated ?? gitWorkspace,
       env: process.env,
       doneAllowlist: config.doneAllowlist,
+      envPassthrough: config.envPassthrough,
       caps: config.caps,
       // Token accounting (issue #6 follow-up): host session totals via
       // session.get, the only verified per-session usage source. Absent on
@@ -936,6 +937,7 @@ export default Plugin.define({
           tiers: candidate.tiers,
           caps: candidate.caps,
           doneAllowlist: candidate.doneAllowlist,
+          envPassthrough: candidate.envPassthrough,
           cue: options.cue ?? candidate.cue,
         });
       let lastSignature = liveConfigSignature(config, currentCustom);
@@ -955,6 +957,7 @@ export default Plugin.define({
             toolDeps.guildhallConfig = configWithCustomAgents(fresh.config, freshCustom);
             toolDeps.caps = fresh.config.caps;
             toolDeps.doneAllowlist = fresh.config.doneAllowlist;
+            toolDeps.envPassthrough = fresh.config.envPassthrough;
             chainsOn = hasTierChains(fresh.config.tiers) || hasAgentModelChains(fresh.config);
             guildCommandsOptions.maxNodes = fresh.config.caps.maxNodes;
             guildCommandsOptions.presets = fresh.config.presets;

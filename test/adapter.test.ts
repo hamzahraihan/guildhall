@@ -34,6 +34,8 @@ import {
   type FallbackDebugEntry,
 } from '../src/adapter/fallbackDebug.ts';
 import { LedgerStore } from '../src/core/ledger/store.ts';
+import type { Sandbox } from '../src/core/ports.ts';
+import type { GitWorkspace } from '../src/adapter/workspace.ts';
 
 const PLAN = `# Demo plan
 
@@ -3557,4 +3559,82 @@ nodes:
     const { toasts } = await mockHostRun({ configNotifications: false, notifications: true });
     expect(toasts.some((t) => t.message === 'Run notify-run finished')).toBe(true);
   }, 30000);
+});
+
+describe('executeDone CARGO_TARGET_DIR handling', () => {
+  const CARGO_PLAN = `# Cargo plan\n\n\`\`\`guild-graph\nnodes:\n  - id: a\n    role: construct\n    goal: Build it.\n    writes: [src/**]\n    done: cargo test\n\`\`\`\n`;
+
+  async function runCargoScenario(options: { isolated: boolean; cargoTargetDir: string }) {
+    const root = mkdtempSync(join(tmpdir(), 'guildhall-cargo-env-'));
+    const planPath = join(root, 'plan.md');
+    writeFileSync(planPath, CARGO_PLAN, 'utf8');
+    const seen: Array<{ cwd: string; env: Record<string, string>; outputPath: string }> = [];
+    const sandbox: Sandbox = {
+      confinesFs: false,
+      deniesNetwork: false,
+      async run(_command, runOptions) {
+        seen.push({ cwd: runOptions.cwd, env: runOptions.env, outputPath: runOptions.outputPath });
+        writeFileSync(runOptions.outputPath, 'out\n', 'utf8');
+        return { exitCode: runOptions.outputPath.endsWith('probe.log') ? 1 : 0, outputPath: runOptions.outputPath };
+      },
+    };
+    const worktreeRoot = join(root, '.guild', 'worktrees', 'test-run', 'a');
+    const fakeWorkspace: GitWorkspace = {
+      isolated: true,
+      branchFor: (nodeId) => `guild/test-run/${nodeId}`,
+      resultBranch: () => 'guild/test-run/result',
+      branchNames: () => [],
+      async acquire() {
+        mkdirSync(worktreeRoot, { recursive: true });
+        return { root: worktreeRoot };
+      },
+      async acquireResult() {
+        const resultRoot = join(root, '.guild', 'worktrees', 'test-run', 'result');
+        mkdirSync(resultRoot, { recursive: true });
+        return { root: resultRoot };
+      },
+      async commitNodeWorktree() {},
+      async mergeIntoResult() {
+        return { conflicts: [] };
+      },
+      async release() {},
+      async releaseAll() {},
+    };
+    const deps: GuildToolDeps = {
+      workspaceRoot: root,
+      runId: 'test-run',
+      runDir: join(root, '.guild', 'runs', 'test-run'),
+      planPath,
+      sandboxed: false,
+      sandbox,
+      changedPaths: async () => [],
+      env: { PATH: '/bin', CARGO_TARGET_DIR: options.cargoTargetDir },
+      ...(options.isolated ? { isolated: true, workspaceFor: () => fakeWorkspace } : {}),
+    };
+    const tools = createGuildTools(deps);
+    const graph = tools.find((t) => t.name === 'guild_graph')!;
+    const report = tools.find((t) => t.name === 'guild_report')!;
+    await graph.execute({ action: 'next' }, { sessionID: 'gm' });
+    await graph.execute({ action: 'brief', nodeId: 'a' }, { sessionID: 'gm' });
+    await report.execute({ nodeId: 'a', status: 'done', summary: 'built' }, { sessionID: 'ses_a' });
+    const doneRun = seen.find((entry) => entry.outputPath.endsWith('done.log'));
+    return { root, doneRun };
+  }
+
+  it('rewrites absolute CARGO_TARGET_DIR per-node when isolated', async () => {
+    const { root, doneRun } = await runCargoScenario({ isolated: true, cargoTargetDir: join(tmpdir(), 'gh-cargo-abs') });
+    expect(doneRun!.env['CARGO_TARGET_DIR']).toBe(join(join(tmpdir(), 'gh-cargo-abs'), 'guildhall-test-run-a'));
+    expect(doneRun!.cwd).toBe(join(root, '.guild', 'worktrees', 'test-run', 'a'));
+  });
+
+  it('leaves CARGO_TARGET_DIR verbatim in the shared tree', async () => {
+    const abs = join(tmpdir(), 'gh-cargo-shared');
+    const { doneRun } = await runCargoScenario({ isolated: false, cargoTargetDir: abs });
+    expect(doneRun!.env['CARGO_TARGET_DIR']).toBe(abs);
+  });
+
+  it('absolutizes a relative CARGO_TARGET_DIR against the workspace root when isolated', async () => {
+    const { root, doneRun } = await runCargoScenario({ isolated: true, cargoTargetDir: 'rel-cargo' });
+    expect(doneRun!.env['CARGO_TARGET_DIR']).toBe(join(root, 'rel-cargo', 'guildhall-test-run-a'));
+  });
 });

@@ -213,6 +213,33 @@ export const ENV_ALLOWLIST: readonly string[] = [
   'CARGO_HOME',
   'RUSTUP_HOME',
   'GOPATH',
+  // Toolchain location/cache roots (where, never what runs): the user's
+  // configured homes and caches, so a scrubbed done command builds and
+  // resolves exactly as the user's shell would. CARGO_TARGET_DIR's
+  // per-node isolation in worktrees is handled at the executeDone call
+  // site (src/adapter/tools.ts); here it only passes through.
+  'CARGO_TARGET_DIR',
+  'GOMODCACHE',
+  'GOCACHE',
+  'GOROOT',
+  'PNPM_HOME',
+  'BUN_INSTALL',
+  'JAVA_HOME',
+  'GRADLE_USER_HOME',
+  'DOTNET_ROOT',
+  'NUGET_PACKAGES',
+  'PIP_CACHE_DIR',
+  'UV_CACHE_DIR',
+  'CONDA_PREFIX',
+  'VIRTUAL_ENV',
+  'PYENV_ROOT',
+  'NVM_DIR',
+  'VOLTA_HOME',
+  'MISE_DATA_DIR',
+  'ASDF_DATA_DIR',
+  'XDG_CACHE_HOME',
+  'XDG_DATA_HOME',
+  'XDG_CONFIG_HOME',
   // Identity and locale.
   'USER',
   'USERNAME',
@@ -241,12 +268,66 @@ export const ENV_ALLOWLIST: readonly string[] = [
  */
 const ENV_ALLOWLIST_SET: ReadonlySet<string> = new Set(ENV_ALLOWLIST.map((name) => name.toUpperCase()));
 
-/** Keep only allowlisted variables from `env`; undefined values are dropped. */
-export function scrubEnv(env: Record<string, string | undefined>): Record<string, string> {
+/**
+ * Variables hard-denied even when named in {@link ENV_ALLOWLIST} or the
+ * config `envPassthrough` escape hatch (ADR 0003 rationale: a done command
+ * is model-written, so its environment must never carry code-loading
+ * hooks). Two classes: (i) secret-named variables — matched by the same
+ * name pattern family as `src/core/redact.ts` (`SECRET_NAME`, mirrored
+ * here as {@link SECRET_ENV_NAME} because redact.ts does not export it) —
+ * and (ii) loader/code-exec hooks below, plus any `LD_*`/`DYLD_*` prefixed
+ * name. Erring on deny for debatable hooks (PYTHONHOME, RUBYOPT, ...) is
+ * deliberate: a location variable mis-denied costs a config workaround,
+ * a hook passed through costs the host.
+ */
+export const ENV_DENYLIST: readonly string[] = [
+  'NODE_OPTIONS',
+  'LD_PRELOAD',
+  'LD_LIBRARY_PATH',
+  'PYTHONPATH',
+  'PYTHONHOME',
+  'RUBYOPT',
+  'RUSTFLAGS',
+  'GOFLAGS',
+  'JAVA_TOOL_OPTIONS',
+  'NODE_PATH',
+];
+
+const ENV_DENYLIST_SET: ReadonlySet<string> = new Set(ENV_DENYLIST.map((name) => name.toUpperCase()));
+
+/** Prefixes of loader-hook variables, denied whatever follows. */
+const ENV_DENY_PREFIXES: readonly string[] = ['LD_', 'DYLD_'];
+
+/** Secret-name pattern; mirrors `SECRET_NAME` in src/core/redact.ts. */
+const SECRET_ENV_NAME = /KEY|TOKEN|SECRET|PASSWORD/i;
+
+function envHardDenied(key: string): boolean {
+  if (SECRET_ENV_NAME.test(key)) return true;
+  const upper = key.toUpperCase();
+  if (ENV_DENYLIST_SET.has(upper)) return true;
+  return ENV_DENY_PREFIXES.some((prefix) => upper.startsWith(prefix));
+}
+
+/**
+ * Keep only allowlisted variables from `env`; undefined values are dropped.
+ * `extraPassthrough` (config `envPassthrough`) widens the allowlist per
+ * call — matching stays case-insensitive with original key casing
+ * preserved — but the hard denylist above always wins.
+ */
+export function scrubEnv(
+  env: Record<string, string | undefined>,
+  extraPassthrough?: readonly string[],
+): Record<string, string> {
+  const extra =
+    extraPassthrough !== undefined && extraPassthrough.length > 0
+      ? new Set(extraPassthrough.map((name) => name.toUpperCase()))
+      : undefined;
   const out: Record<string, string> = {};
   for (const [key, value] of Object.entries(env)) {
     if (value === undefined) continue;
-    if (!ENV_ALLOWLIST_SET.has(key.toUpperCase())) continue;
+    if (envHardDenied(key)) continue;
+    const upper = key.toUpperCase();
+    if (!ENV_ALLOWLIST_SET.has(upper) && !extra?.has(upper)) continue;
     out[key] = value;
   }
   return out;

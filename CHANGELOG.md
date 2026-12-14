@@ -6,6 +6,21 @@ All notable changes to Guildhall are documented here, following
 
 ## [Unreleased]
 
+### Fixed
+
+- Done commands now inherit the user's toolchain location environment
+  (curated `scrubEnv` allowlist: `CARGO_TARGET_DIR`, `GOMODCACHE`,
+  `GOCACHE`, `GOROOT`, `JAVA_HOME`, `PNPM_HOME`, `BUN_INSTALL`,
+  `GRADLE_USER_HOME`, `DOTNET_ROOT`, `NUGET_PACKAGES`, `PIP_CACHE_DIR`,
+  `UV_CACHE_DIR`, `CONDA_PREFIX`, `VIRTUAL_ENV`, `PYENV_ROOT`, `NVM_DIR`,
+  `VOLTA_HOME`, `MISE_DATA_DIR`, `ASDF_DATA_DIR`, `XDG_*_HOME`), plus a
+  config `envPassthrough: string[]` escape hatch (default `[]`) for
+  anything the curated list lacks — secret-named and loader/code-exec
+  hook variables stay hard-denied even when listed there (ADR 0004). In
+  isolated worktrees `CARGO_TARGET_DIR` gains a per-node
+  `guildhall-<runId>-<nodeId>` subdirectory; in the shared tree it
+  passes verbatim.
+
 ### Added
 
 - Gate layer taxonomy, correction detector, and prose eval (backlog #7),

@@ -21,7 +21,7 @@
  */
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { composeBrief, DATA_BLOCK_WARNING, measureLine, type BriefNote } from '../core/brief.ts';
 import { isPlanName, planFilePath } from '../core/commands.ts';
 import type { Caps } from '../core/caps.ts';
@@ -134,6 +134,8 @@ export interface GuildToolDeps {
   /** Quest runs refuse non-allowlisted done commands outright; a function checks per session. */
   quest?: boolean | ((sessionID: string | undefined) => boolean);
   doneAllowlist?: readonly string[];
+  /** Extra env names scrubEnv passes to done commands (config `envPassthrough`); the plugin refreshes it on config poll alongside `guildhallConfig`. */
+  envPassthrough?: readonly string[];
   /** Runs the done command in the current workspace. Defaults to the null sandbox. */
   runCommand?: (command: string, outputPath: string) => Promise<number>;
   /**
@@ -1881,6 +1883,48 @@ interface DoneRun {
   denied?: string;
 }
 
+/** One path segment safe for a directory name: anything outside `[A-Za-z0-9._-]` becomes `-`. */
+function sanitizeSegment(value: string): string {
+  return value.replace(/[^A-Za-z0-9._-]/g, '-');
+}
+
+/**
+ * True when `cwd` is an isolated node worktree: inside
+ * `<workspaceRoot>/.guild/worktrees` (where the git workspace provider
+ * roots every node tree, see workspace.ts), or — for a custom workspace
+ * provider rooting trees elsewhere — the deps say isolated and the cwd
+ * is not the shared workspace root. `nodeRootFor` already returns the
+ * shared root for scouts and shared-tree runs, so those stay verbatim.
+ */
+function isIsolatedNodeWorktree(deps: GuildToolDeps, cwd: string): boolean {
+  const resolvedCwd = resolve(cwd);
+  const worktreesDir = join(resolve(deps.workspaceRoot), '.guild', 'worktrees');
+  const rel = relative(worktreesDir, resolvedCwd);
+  if (rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)) return true;
+  return deps.isolated === true && resolvedCwd !== resolve(deps.workspaceRoot);
+}
+
+/**
+ * Per-node CARGO_TARGET_DIR (ADR 0004): the environment value is the
+ * root; in an isolated worktree each node gets its own subdirectory
+ * `guildhall-<runSegment>-<nodeId>` under it, so parallel worktrees
+ * never share (and lock-fight over) one target dir, and builds land
+ * outside the worktree. A relative root absolutizes against the
+ * workspace root first. Shared-tree cwd and an absent/empty value are
+ * left exactly as scrubbed.
+ */
+function rewriteCargoTargetDirForNode(deps: GuildToolDeps, spec: NodeSpec, cwd: string, env: Record<string, string>): void {
+  if (!isIsolatedNodeWorktree(deps, cwd)) return;
+  const key = Object.keys(env).find((name) => name.toUpperCase() === 'CARGO_TARGET_DIR');
+  if (key === undefined) return;
+  const value = env[key]!;
+  if (value.trim() === '') return;
+  const absRoot = isAbsolute(value) ? resolve(value) : resolve(deps.workspaceRoot, value);
+  const runSegment = sanitizeSegment(basename(deps.runDir));
+  const nodeSegment = sanitizeSegment(spec.id);
+  env[key] = join(absRoot, `guildhall-${runSegment}-${nodeSegment}`);
+}
+
 /**
  * Execute the node's done command when policy allows it. No ledger writes.
  * `options.outputPath` overrides the evidence file (the baseline probe
@@ -1910,11 +1954,16 @@ async function executeDone(
   }
   const outputPath = options?.outputPath ?? doneOutputPath(deps.runDir, spec.id);
   mkdirSync(dirname(outputPath), { recursive: true });
+  const env = scrubEnv(
+    deps.env ?? process.env,
+    deps.envPassthrough ?? deps.guildhallConfig?.envPassthrough ?? [],
+  );
+  rewriteCargoTargetDirForNode(deps, spec, cwd, env);
   const runOptions = {
     cwd,
     outputPath,
     timeoutMs: DONE_TIMEOUT_MS,
-    env: scrubEnv(deps.env ?? process.env),
+    env,
   };
   if (deps.runCommand) {
     const exitCode = await deps.runCommand(command, outputPath);

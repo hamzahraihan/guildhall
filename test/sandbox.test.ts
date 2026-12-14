@@ -128,7 +128,7 @@ describe('agentbox sandbox runner', () => {
       cwd: root,
       outputPath: out(root),
       timeoutMs: 3000,
-      env: { FOO: 'bar', SECRET_TOKEN: 'nope' },
+      env: { FOO: 'bar', SECRET_TOKEN: 'nope', CARGO_TARGET_DIR: '/home/x/cargo-target' },
     });
     expect(result.exitCode).toBe(0);
     expect(result.denied).toBeUndefined();
@@ -141,6 +141,7 @@ describe('agentbox sandbox runner', () => {
     expect(calls[0]!.args).toContain('off');
     // Portable env forwarded as an inner /usr/bin/env prefix.
     expect(calls[0]!.args).toContain('/usr/bin/env');
+    expect(calls[0]!.args).toContain('CARGO_TARGET_DIR=/home/x/cargo-target');
     expect(calls[0]!.args).toContain('FOO=bar');
     expect(calls[0]!.args).toContain('SECRET_TOKEN=nope');
     expect(calls[0]!.args.slice(-3)).toEqual(['npm', 'run', 'test-a']);
