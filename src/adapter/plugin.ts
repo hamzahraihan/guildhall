@@ -1361,8 +1361,11 @@ export default Plugin.define({
             isConfiguredGuildhallAgent(liveConfig, adHocAgent)
           ) {
             const head = agentModelChainFor(liveConfig, adHocAgent)?.[0];
-            const ref = parseModelRef(head);
-            if (ref) input.model = ref;
+            // The tool input takes the string ref verbatim (the host
+            // Model.Ref.parse splits `#variant`), exactly like the
+            // parsed-brief path below: the object form is only for
+            // Agent.Info.model at registration.
+            if (head) input.model = head;
           }
           return;
         }

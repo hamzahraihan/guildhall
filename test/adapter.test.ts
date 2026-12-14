@@ -541,9 +541,12 @@ describe('adapter tools', () => {
 
       // An ad-hoc prompt (no brief to parse) to a configured Guildhall agent
       // still starts on the agent's MAIN model: the dispatcher session may
-      // have inherited a previously failover-switched model.
+      // have inherited a previously failover-switched model. The stamped
+      // value is the chain-head STRING, the form the installed host's
+      // subagent tool schema accepts (and the parsed-brief path assigns).
       const adHoc = await dispatchOnce('c4', { prompt: 'just help out', agent: 'construct' });
-      expect(adHoc.model).toEqual({ providerID: 'opencode', id: 'a-model', variant: 'high' });
+      expect(typeof adHoc.model).toBe('string');
+      expect(adHoc.model).toBe('opencode/a-model#high');
       // An explicit caller-supplied model is never overridden.
       const explicit = await dispatchOnce('c5', {
         prompt: 'just help out',
