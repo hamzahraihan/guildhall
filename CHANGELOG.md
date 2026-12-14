@@ -6,6 +6,20 @@ All notable changes to Guildhall are documented here, following
 
 ## [Unreleased]
 
+### Added
+
+- Free-model visibility (backlog #9), **warn-only by explicit decision**:
+  at plugin setup and on every config poll, every configured model ref
+  (tier chains, agent chains, custom-agent models) is classified against
+  the host `model.list()` pricing registry. Paid models and models with
+  unknown pricing (absent from the registry, empty cost, registry
+  unavailable) are reported via `console.warn` and one guarded warning
+  toast per distinct report; a run seeded afterwards records
+  `degradation(paid_model_configured)` / `degradation(unknown_model_pricing)`
+  in its ledger and summary. Nothing is filtered, rejected, or mutated: a
+  paid model still dispatches exactly as before. No config toggle and no
+  schema change.
+
 ### Fixed
 
 - Model fallback for run-graph nodes now actually advances on provider

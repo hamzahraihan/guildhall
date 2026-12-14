@@ -26,6 +26,7 @@ import { composeBrief, DATA_BLOCK_WARNING, type BriefNote } from '../core/brief.
 import { isPlanName, planFilePath } from '../core/commands.ts';
 import type { Caps } from '../core/caps.ts';
 import type { GuildhallConfig } from '../core/config.ts';
+import type { ConfiguredModelReport } from '../core/free-models.ts';
 import { decideDone, DONE_TIMEOUT_MS, scrubEnv } from '../core/done-policy.ts';
 import { fingerprintNode } from '../core/fingerprint.ts';
 import { dispatch, next, reportReceived, verify } from '../core/graph.ts';
@@ -207,6 +208,14 @@ export interface GuildToolDeps {
    * fields above today.
    */
   guildhallConfig?: GuildhallConfig;
+  /**
+   * Latest configured-model pricing report (backlog #9, warn-only). The
+   * plugin refreshes this holder at setup and on every config poll; the
+   * object identity is stable so tools see poll updates. openRun records one
+   * degradation event per non-empty list when it seeds a fresh run. Absent in
+   * hand-built fixtures = nothing recorded.
+   */
+  modelPricingReport?: { current: ConfiguredModelReport };
   /**
    * Lifecycle toast sink (run finished/failed/stopped, timed-out node,
    * review pending). Fire-and-forget: `notifyLifecycle` swallows sync
@@ -2136,6 +2145,12 @@ function openRun(
     // deduplicates by kind, so a resumed run never re-records.
     if (!deps.sandboxed) store.append('degradation', { kind: 'no_sandbox' });
     if (!deps.isolated) store.append('degradation', { kind: 'no_workspace_isolation' });
+    // Configured-model pricing (backlog #9, warn-only): one degradation per
+    // non-empty list, recorded once at seed time like the null-port kinds;
+    // the fold deduplicates by kind. Nothing is filtered from dispatch.
+    const pricing = deps.modelPricingReport?.current;
+    if (pricing && pricing.paid.length > 0) store.append('degradation', { kind: 'paid_model_configured' });
+    if (pricing && pricing.unknown.length > 0) store.append('degradation', { kind: 'unknown_model_pricing' });
     run = state ? cachedRun(deps, state, store) : store.fold();
   } else if (state) {
     sweepOrphaned(deps, store, run, state);

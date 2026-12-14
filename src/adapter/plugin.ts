@@ -8,6 +8,12 @@ import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { Plugin } from '@opencode/plugin';
 import { parseJsonc, type GuildhallConfig } from '../core/config.ts';
+import {
+  analyzeConfiguredModels,
+  classifyModelCost,
+  type ConfiguredModelReport,
+  type ModelCostClass,
+} from '../core/free-models.ts';
 import { agentModelChainFor, buildDispatchChain } from '../core/tiers.ts';
 import { InjectionGate } from '../core/gate.ts';
 import { loadGuildhallConfig } from './config.ts';
@@ -274,6 +280,63 @@ function hostToastSurface(context: unknown): { show(toast: GuildToast): unknown 
 }
 
 /**
+ * Host model pricing for configured-model classification (backlog #9): one
+ * `context.model.list()` call mapped to `provider/model` -> free/paid/
+ * unknown. Any absence (a mock or older host without the model domain) or
+ * failure (rejection, malformed result) yields an empty map: every
+ * configured model then classifies unknown and is kept, never dropped.
+ * Never throws.
+ */
+async function readModelPricing(context: unknown): Promise<Map<string, ModelCostClass>> {
+  const pricing = new Map<string, ModelCostClass>();
+  try {
+    const domain = (context as { model?: { list?: unknown } } | null | undefined)?.model;
+    const list = domain?.list;
+    if (typeof list !== 'function') return pricing;
+    const result = (await (list as () => Promise<unknown>).call(domain)) as { data?: unknown } | undefined;
+    if (!Array.isArray(result?.data)) return pricing;
+    for (const info of result.data) {
+      if (!info || typeof info !== 'object') continue;
+      const record = info as Record<string, unknown>;
+      const providerID = record['providerID'];
+      const id = record['id'];
+      if (typeof providerID !== 'string' || providerID === '') continue;
+      if (typeof id !== 'string' || id === '') continue;
+      pricing.set(`${providerID}/${id}`, classifyModelCost(record['cost']));
+    }
+  } catch {
+    return new Map();
+  }
+  return pricing;
+}
+
+/** Pricing verdict for one configured ref; the `#variant` suffix is not part of the registry key. */
+function classifyConfiguredRef(pricing: ReadonlyMap<string, ModelCostClass>, ref: string): ModelCostClass {
+  const hash = ref.indexOf('#');
+  return pricing.get(hash >= 0 ? ref.slice(0, hash) : ref) ?? 'unknown';
+}
+
+/** Warn-only lines for one report (paid first, then unpriced); empty when nothing is reported. */
+function modelPricingWarnings(report: ConfiguredModelReport): string[] {
+  const warnings: string[] = [];
+  if (report.paid.length > 0) {
+    warnings.push(
+      `paid model configured (warn-only, still dispatched): ${report.paid
+        .map((entry) => `${entry.model} (${entry.path})`)
+        .join(', ')}`,
+    );
+  }
+  if (report.unknown.length > 0) {
+    warnings.push(
+      `model pricing unknown (kept, not assumed free): ${report.unknown
+        .map((entry) => `${entry.model} (${entry.path})`)
+        .join(', ')}`,
+    );
+  }
+  return warnings;
+}
+
+/**
  * Host default permissions (schema agent defaults in the host), repeated
  * verbatim in agents.ts under every built-in's own rules. A custom agent's
  * permissions REPLACE the host ruleset when assigned wholesale, so the same
@@ -495,6 +558,40 @@ export default Plugin.define({
     // surface. Absent surface = silent no-op; the tools' guarded caller
     // also swallows any throw/rejection from `show`.
     const toastSurface = hostToastSurface(context);
+    // Free-model visibility (backlog #9), warn-only by explicit user
+    // decision: every configured model ref is classified against the host
+    // pricing registry; paid and unpriced ones are warned about (console +
+    // one guarded toast per distinct report), and the latest report rides
+    // into the tools for run seeding. Nothing is dropped, rejected or
+    // mutated - a paid model still dispatches.
+    const modelPricingReport: { current: ConfiguredModelReport } = {
+      current: { paid: [], unknown: [] },
+    };
+    let lastPricingSignature = '';
+    const applyPricingReport = async (candidate: GuildhallConfig): Promise<void> => {
+      try {
+        const pricing = await readModelPricing(context);
+        const report = analyzeConfiguredModels(candidate, (ref) => classifyConfiguredRef(pricing, ref));
+        modelPricingReport.current = report;
+        const signature = JSON.stringify(report);
+        if (signature === lastPricingSignature) return;
+        lastPricingSignature = signature;
+        const pricingWarnings = modelPricingWarnings(report);
+        for (const warning of pricingWarnings) console.warn(`[guildhall] ${warning}`);
+        if (pricingWarnings.length > 0 && toastSurface) {
+          try {
+            void Promise.resolve(
+              toastSurface.show({ title: 'Guildhall', message: pricingWarnings.join(' '), variant: 'warning' }),
+            ).catch(() => undefined);
+          } catch {
+            // A failing toast never blocks config loading.
+          }
+        }
+      } catch {
+        // Pricing visibility is best-effort: never break setup or a poll.
+      }
+    };
+    await applyPricingReport(config);
     let toolsStateRef: ReturnType<typeof createToolsState> | undefined;
     const toolDeps: GuildToolDeps = {
       workspaceRoot,
@@ -530,6 +627,7 @@ export default Plugin.define({
         : {}),
       snapshotEvery: config.ledger.snapshotEvery,
       guildhallConfig: configWithCustomAgents(config, currentCustom),
+      modelPricingReport,
       notifications: options.notifications ?? config.notifications,
       ...(toastSurface
         ? {
@@ -846,6 +944,7 @@ export default Plugin.define({
         void (async () => {
           try {
             const fresh = loadGuildhallConfig({ workspaceRoot });
+            await applyPricingReport(fresh.config);
             const freshCustom = customAgentConfigOf(fresh.config, workspaceRoot, options.homeDir);
             const signature = liveConfigSignature(fresh.config, freshCustom);
             if (signature === lastSignature) return;

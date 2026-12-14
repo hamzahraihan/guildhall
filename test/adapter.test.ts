@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { GUILD_AGENTS } from '../src/adapter/agents.ts';
 import plugin, { assertHostVersion } from '../src/adapter/plugin.ts';
 import {
@@ -450,6 +450,167 @@ describe('adapter tools', () => {
       cleanup?.();
     }
   }, 30_000);
+
+  describe('free-model visibility (warn-only)', () => {
+    /**
+     * Mock host for the pricing path: agent drafts are captured, toasts
+     * collected, and `model` included only when the test provides one (a
+     * host without the model domain is a supported shape).
+     */
+    function pricingHost(root: string, options: { model?: unknown; agentPollMs?: number } = {}) {
+      const drafts = new Map<string, Record<string, unknown>>();
+      const toasts: GuildToast[] = [];
+      const context = {
+        app: { version: '2.4.3' },
+        options: { runId: 'pricing', planPath: join(root, 'plan.md'), agentPollMs: options.agentPollMs ?? 0 },
+        location: { directory: root },
+        ...(options.model !== undefined ? { model: options.model } : {}),
+        ui: {
+          toast: {
+            show: (toast: GuildToast) => {
+              toasts.push(toast);
+            },
+          },
+        },
+        agent: {
+          transform: (
+            callback: (editor: { update(id: string, fn: (agent: Record<string, unknown>) => void): void }) => void,
+          ) => {
+            callback({
+              update: (id, fn) => {
+                const agent = drafts.get(id) ?? {};
+                fn(agent);
+                drafts.set(id, agent);
+              },
+            });
+            return { dispose() {} };
+          },
+        },
+        command: { transform: () => ({ dispose() {} }) },
+        session: { hook: () => ({ dispose() {} }) },
+        tool: { transform: () => ({ dispose() {} }), hook: () => ({ dispose() {} }) },
+        shell: { hook: () => ({ dispose() {} }) },
+      };
+      return { context, drafts, toasts };
+    }
+
+    const PAID_MODEL_LIST = {
+      list: async () => ({
+        data: [
+          { providerID: 'acme', id: 'expensive', cost: [{ input: 3, output: 15, cache: { read: 0.3, write: 3.75 } }] },
+          { providerID: 'acme', id: 'cheap', cost: [{ input: 0, output: 0, cache: { read: 0, write: 0 } }] },
+        ],
+      }),
+    };
+
+    it('warns and toasts once about a paid construct head but still registers it (warn-only)', async () => {
+      const { root } = fixture();
+      writeFileSync(
+        join(root, '.opencode', 'guildhall.jsonc'),
+        JSON.stringify({
+          integrations: { sandbox: 'off' },
+          agents: { construct: { model: ['acme/expensive', 'acme/cheap'] } },
+        }),
+        'utf8',
+      );
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const host = pricingHost(root, { model: PAID_MODEL_LIST, agentPollMs: 15 });
+      const cleanup = (await plugin.setup(host.context as never)) as (() => void) | undefined;
+      try {
+        // Warn-only: the paid head is still the registered model pin.
+        expect(host.drafts.get('construct')?.['model']).toEqual({ providerID: 'acme', id: 'expensive' });
+        // Several polls run with an unchanged report: warn/toast stay once.
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        expect(host.toasts.filter((toast) => toast.message.includes('paid model'))).toHaveLength(1);
+        expect(host.toasts.find((toast) => toast.message.includes('paid model'))?.variant).toBe('warning');
+        expect(warn.mock.calls.filter(([line]) => String(line).includes('paid model'))).toHaveLength(1);
+        // The all-zero tail model is not reported.
+        expect(host.toasts.some((toast) => toast.message.includes('acme/cheap'))).toBe(false);
+      } finally {
+        cleanup?.();
+        warn.mockRestore();
+      }
+    }, 30_000);
+
+    it('keeps the config and warns when the host has no model domain', async () => {
+      const { root } = fixture();
+      writeFileSync(
+        join(root, '.opencode', 'guildhall.jsonc'),
+        JSON.stringify({ integrations: { sandbox: 'off' }, agents: { construct: { model: 'acme/mystery' } } }),
+        'utf8',
+      );
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const host = pricingHost(root);
+      const cleanup = (await plugin.setup(host.context as never)) as (() => void) | undefined;
+      try {
+        // Unchanged config: the pin is still registered.
+        expect(host.drafts.get('construct')?.['model']).toEqual({ providerID: 'acme', id: 'mystery' });
+        expect(
+          warn.mock.calls.some(
+            ([line]) => String(line).includes('model pricing unknown') && String(line).includes('acme/mystery'),
+          ),
+        ).toBe(true);
+        expect(host.toasts.filter((toast) => toast.message.includes('model pricing unknown'))).toHaveLength(1);
+      } finally {
+        cleanup?.();
+        warn.mockRestore();
+      }
+    }, 30_000);
+
+    it('keeps the config and warns when the pricing registry rejects', async () => {
+      const { root } = fixture();
+      writeFileSync(
+        join(root, '.opencode', 'guildhall.jsonc'),
+        JSON.stringify({ integrations: { sandbox: 'off' }, agents: { construct: { model: 'acme/mystery' } } }),
+        'utf8',
+      );
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const host = pricingHost(root, {
+        model: {
+          list: async () => {
+            throw new Error('registry down');
+          },
+        },
+      });
+      const cleanup = (await plugin.setup(host.context as never)) as (() => void) | undefined;
+      try {
+        expect(host.drafts.get('construct')?.['model']).toEqual({ providerID: 'acme', id: 'mystery' });
+        expect(warn.mock.calls.some(([line]) => String(line).includes('model pricing unknown'))).toBe(true);
+      } finally {
+        cleanup?.();
+        warn.mockRestore();
+      }
+    }, 30_000);
+
+    it('records paid_model_configured on a run seeded after a paid report', async () => {
+      const { root } = fixture();
+      writeFileSync(
+        join(root, '.opencode', 'guildhall.jsonc'),
+        JSON.stringify({ integrations: { sandbox: 'off' }, agents: { construct: { model: 'acme/expensive' } } }),
+        'utf8',
+      );
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const host = pricingHost(root, { model: PAID_MODEL_LIST });
+      const added: { name: string; execute: (i: Record<string, unknown>, c: Record<string, unknown>) => Promise<{ output: string }> }[] = [];
+      (host.context as Record<string, unknown>)['tool'] = {
+        transform: (callback: (editor: { add(tool: unknown): void }) => void) => {
+          callback({ add: (entry) => added.push(entry as (typeof added)[number]) });
+        },
+        hook: () => ({ dispose() {} }),
+      };
+      const cleanup = (await plugin.setup(host.context as never)) as (() => void) | undefined;
+      try {
+        const graph = added.find((tool) => tool.name === 'guild_graph')!;
+        await graph.execute({ action: 'next' }, {});
+        const status = await graph.execute({ action: 'status' }, {});
+        expect(status.output).toContain('paid_model_configured');
+        expect(status.output).not.toContain('unknown_model_pricing');
+      } finally {
+        cleanup?.();
+        warn.mockRestore();
+      }
+    }, 30_000);
+  });
 
   /**
    * Array agent models resolve to a per-agent chain plus a head pin only

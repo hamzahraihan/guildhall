@@ -408,6 +408,18 @@ already uses the new chains; only async provider-failure marking via the
 event stream waits for reload). Malformed edits keep the last good config
 and warn once per distinct error.
 
+**Paid / unpriced model visibility (warn-only).** At setup and on every config
+poll Guildhall classifies each configured model ref against the host's pricing
+registry (`model.list()`): a model is *free* when its cost entries are all zero,
+*paid* when any entry is nonzero, and *unknown* when the registry has no entry,
+the cost is empty, or the registry is unavailable. Paid and unknown refs are
+reported with `console.warn` and one warning toast per distinct report, and a
+run seeded afterwards records `degradation(paid_model_configured)` /
+`degradation(unknown_model_pricing)` in its ledger (shown by `graph status`
+and in `summary.json`). This is visibility only: nothing is filtered, rejected
+or rewritten, so a paid model still dispatches. There is no config toggle and
+no schema key.
+
 When a chain is configured (`tiers.standard: ["model-a", "model-b"]` or an
 agent chain like `agents.construct.model: ["model-a", "model-b"]`,
 `backoffMs` between steps), a provider failure (429/5xx/timeout/quota/
