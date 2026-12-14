@@ -1055,12 +1055,14 @@ export default Plugin.define({
         }
         switchOutcome = 'ok';
         if (binding) binding.model = next;
-        // Steered onto a fresh model: if the host had decided not to retry,
-        // let it retry once on the new model. A host retry decision (with
-        // its own delay) is left untouched.
-        if (!retry.decision.retry) {
-          retry.decision = { retry: true, delay: 500 };
-        }
+        // Steered onto a fresh model: retry once on it. The host's retryAfter
+        // can be multi-hour for quota errors and is stale after the switch
+        // (the new model has its own limits), so cap it instead of leaving
+        // it untouched; a shorter host delay is kept.
+        retry.decision = {
+          retry: true,
+          delay: retry.decision.retry ? Math.min(retry.decision.delay, 500) : 500,
+        };
         logRetry();
       } catch (error) {
         if (switchOutcome === 'skip:unhandled') {
@@ -1284,7 +1286,7 @@ export default Plugin.define({
           nodeId: parsed.nodeId,
           tier: parsed.tier,
           ...(taskParsed ? { taskId: taskParsed.taskId } : {}),
-          ...(typeof input.agent === 'string' ? { agent: input.agent } : {}),
+          ...(dispatchAgent ? { agent: dispatchAgent } : {}),
           ...(parsed.planName ? { planName: parsed.planName } : {}),
           ...(step.model !== undefined ? { model: step.model } : {}),
           ...(typeof event.sessionID === 'string' && event.sessionID !== ''

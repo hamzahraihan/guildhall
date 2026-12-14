@@ -578,7 +578,7 @@ describe('adapter tools', () => {
       options: { runId: 'arraypin', agentPollMs: 0 },
       location: { directory: root },
       agent: {
-        transform: (callback: (editor: typeof editor) => void) => {
+        transform: (callback: (editor: { update(id: string, fn: (agent: Record<string, unknown>) => void): void }) => void) => {
           callback(editor);
           return { dispose() {} };
         },
@@ -627,7 +627,7 @@ describe('adapter tools', () => {
       options: { runId: 'chainpoll', agentPollMs: 15 },
       location: { directory: root },
       agent: {
-        transform: (callback: (editor: typeof editor) => void) => {
+        transform: (callback: (editor: { update(id: string, fn: (agent: Record<string, unknown>) => void): void }) => void) => {
           transformCallback = callback;
           callback(editor);
           return { dispose() {} };
@@ -1020,6 +1020,56 @@ describe('adapter tools', () => {
         await expect(h.retryHook(event as never)).resolves.toBeUndefined();
         expect(h.switches).toHaveLength(1);
         expect(event.decision).toEqual({ retry: true, delay: 10 });
+      } finally {
+        h.cleanup?.();
+      }
+    });
+
+    it('(i) bound retry after a dispatch with no input.agent: the role-resolved agent chain still steers', async () => {
+      const h = await retryHost(AGENT_CHAIN_CONFIG);
+      try {
+        // execute.before resolves the dispatch agent from the brief role
+        // (construct) even though the host subagent input names no agent.
+        const input = await h.dispatch('ses_child');
+        expect(input.model).toBe('opencode/a-model');
+        const event = retryEvent('ses_child', 'a-model', { retry: true, delay: 123 });
+        await h.retryHook(event as never);
+        expect(h.switches).toEqual([
+          { sessionID: 'ses_child', model: { providerID: 'opencode', id: 'b-model', variant: 'high' } },
+        ]);
+      } finally {
+        h.cleanup?.();
+      }
+    });
+
+    it('(ii) a multi-hour host retryAfter is capped after a successful switch', async () => {
+      const h = await retryHost(AGENT_CHAIN_CONFIG);
+      try {
+        await h.dispatch('ses_child', 'construct');
+        const event = retryEvent('ses_child', 'a-model', { retry: true, delay: 3_600_000 });
+        await h.retryHook(event as never);
+        expect(h.switches).toHaveLength(1);
+        expect(event.decision).toEqual({ retry: true, delay: 500 });
+      } finally {
+        h.cleanup?.();
+      }
+    });
+
+    it('(iii) unbound free-limit error steers the agent chain resolved from the real config', async () => {
+      const h = await retryHost(AGENT_CHAIN_CONFIG);
+      try {
+        const freeLimit = {
+          type: 'provider.free-limit',
+          status: 429,
+          message:
+            'Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models.',
+        };
+        const event = retryEvent('ses_unknown', 'a-model', { retry: true, delay: 3_600_000 }, freeLimit);
+        await h.retryHook(event as never);
+        expect(h.switches).toEqual([
+          { sessionID: 'ses_unknown', model: { providerID: 'opencode', id: 'b-model', variant: 'high' } },
+        ]);
+        expect(event.decision).toEqual({ retry: true, delay: 500 });
       } finally {
         h.cleanup?.();
       }
