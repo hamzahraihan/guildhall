@@ -71,11 +71,24 @@ export interface NodeDispatchedPayload {
   model?: string;
 }
 
+/**
+ * Gate layer taxonomy (backlog #7): which class of check a `done` command
+ * is. `static-analysis` (tsc/eslint), `verification` (test runners),
+ * `script` (package runners and direct script files — coarse: the runner
+ * is classified, not the script body), or `unknown`. Optional on the
+ * payload: newest writers stamp it via `classifyDoneCommand` in
+ * done-policy.ts, older ledgers derive it from the contemporaneous
+ * `spec.done` at read time (src/core/gate-report.ts). Tamper verdicts are
+ * never a gate layer: they land as `node_failed{reason:'tampered'}`.
+ */
+export type GateLayer = 'static-analysis' | 'verification' | 'script' | 'unknown';
+
 export interface GateResultPayload {
   id: string;
   exitCode: number;
   tampered: boolean;
   evidencePath?: string;
+  layer?: GateLayer;
 }
 
 export interface NodeFailedPayload {

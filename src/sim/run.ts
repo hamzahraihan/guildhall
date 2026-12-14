@@ -4,6 +4,7 @@
  * See docs/spec.md section 12 ("Crash injection", DAG invariants).
  */
 import { checkCaps, type Caps } from '../core/caps.ts';
+import { classifyDoneCommand } from '../core/done-policy.ts';
 import { next } from '../core/graph.ts';
 import { fingerprintNode } from '../core/fingerprint.ts';
 import type { LedgerEvent } from '../core/ledger/events.ts';
@@ -130,7 +131,14 @@ export function runSimulation(options: SimOptions): SimResult {
       emit(() => store.append('node_reported', { id }));
       const outcome = outcomes[id] ?? 'pass';
       const fails = outcome === 'fail' || (outcome === 'fail-once' && attempt === 1);
-      emit(() => store.append('gate_result', { id, exitCode: fails ? 1 : 0, tampered: false }));
+      emit(() =>
+        store.append('gate_result', {
+          id,
+          exitCode: fails ? 1 : 0,
+          tampered: false,
+          layer: classifyDoneCommand(record.spec.done ?? ''),
+        }),
+      );
       emit(() => store.append('usage', { id, tokens: 100 }));
       if (fails) {
         emit(() => store.append('node_failed', { id, reason: 'failed' }));

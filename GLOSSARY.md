@@ -68,6 +68,14 @@ _Avoid_: Test (gates are deterministic; review is judgment)
 A gate-proven settlement that succeeded on the first dispatch of its segment (segments restart at a run epoch or a fingerprint-changing amendment), with no failure before it. Reported per trust bucket in `guild_graph status`; v1 is report-only, with no threshold or promotion.
 _Avoid_: First-try pass (attempt numbers carry over epochs and amendments)
 
+**Gate layer**:
+Which class of check a node's `done` command is: `static-analysis` (tsc/eslint), `verification` (test runners), `script` (package runners and script files, classified coarsely by the runner), or `unknown`. Stamped optionally on `gate_result` events and derived from the contemporaneous `spec.done` for older ledgers; aggregated in `guild_graph status`.
+_Avoid_: Gate type (the layer classifies the command, it does not change the verdict)
+
+**Correction candidate**:
+A node whose identical deterministic verdict-format failure note repeats at least twice within one fingerprint segment (worker free-text summaries never count). Surfaced in `guild_graph status` as a suggestion only — promotion to a script node stays a planner/human decision, never automatic.
+_Avoid_: Promoted script (nothing is promoted automatically)
+
 **Trust bucket**:
 The full key a one-shot rate accumulates under: plan/run name, node id, fingerprint, role, tier and risk. Only gate-proven settlements (direct or review-approved, with a passing gate result) enter it; arbiter-disabled, scout and no-`done` settlements never do.
 _Avoid_: Trust score (v1 reports counts, not a score)

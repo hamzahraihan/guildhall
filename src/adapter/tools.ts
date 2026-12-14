@@ -27,7 +27,7 @@ import { isPlanName, planFilePath } from '../core/commands.ts';
 import type { Caps } from '../core/caps.ts';
 import type { GuildhallConfig } from '../core/config.ts';
 import type { ConfiguredModelReport } from '../core/free-models.ts';
-import { decideDone, DONE_TIMEOUT_MS, scrubEnv } from '../core/done-policy.ts';
+import { classifyDoneCommand, decideDone, DONE_TIMEOUT_MS, scrubEnv } from '../core/done-policy.ts';
 import { fingerprintNode } from '../core/fingerprint.ts';
 import { dispatch, next, reportReceived, verify } from '../core/graph.ts';
 import { fold as foldLedger, emptyRunState } from '../core/ledger/fold.ts';
@@ -39,6 +39,8 @@ import { redactText, redactValue } from '../core/redact.ts';
 import { capNote } from '../core/notes.ts';
 import { judgeReport, type DoneEvidence, type ReportVerdict } from '../core/report.ts';
 import { MAX_STALL_NUDGES, nodeActivity, nudgeCounts, STALL_MS, type StallAction } from '../core/stall.ts';
+import { correctionCandidatesByBucket, formatCorrectionLine } from '../core/corrections.ts';
+import { formatGateLine, gateCounts } from '../core/gate-report.ts';
 import {
   deriveTrustPlanName,
   formatTrustLine,
@@ -46,6 +48,7 @@ import {
   planNameFromPath,
   trustBucketKey,
   type OneShotRate,
+  type TrustRun,
 } from '../core/trust.ts';
 import {
   agentModelChainFor,
@@ -1300,6 +1303,7 @@ function reportTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
             exitCode: doneRun.evidence.exitCode,
             tampered: false,
             evidencePath: doneRun.evidence.outputPath,
+            layer: classifyDoneCommand(doneRun.evidence.command),
           });
         }
         if (doneRun.denied) {
@@ -2659,15 +2663,15 @@ async function finishIfSettled(deps: GuildToolDeps, state: ToolsState, store: Le
  * scan never runs on brief/next/poll paths. Missing or unreadable run
  * directories are skipped — status must never throw over history.
  */
-function collectTrustRates(deps: GuildToolDeps): Map<string, OneShotRate> {
+function collectRunStreams(deps: GuildToolDeps): TrustRun[] {
   const runsDir = deps.runsDir ?? dirname(deps.runDir);
   let entries: string[];
   try {
     entries = readdirSync(runsDir);
   } catch {
-    return new Map();
+    return [];
   }
-  const runs: { name: string; events: ReturnType<LedgerStore['readAll']> }[] = [];
+  const runs: TrustRun[] = [];
   for (const entry of [...entries].sort()) {
     const dir = join(runsDir, entry);
     try {
@@ -2683,11 +2687,15 @@ function collectTrustRates(deps: GuildToolDeps): Map<string, OneShotRate> {
       continue;
     }
   }
-  return oneShotRates(runs);
+  return runs;
+}
+
+function collectTrustRates(deps: GuildToolDeps, runs?: readonly TrustRun[]): Map<string, OneShotRate> {
+  return oneShotRates(runs ?? collectRunStreams(deps));
 }
 
 /** One `trust <nodeId>: …` line per eligible current-plan node (done present, not scout). */
-function trustLinesForStatus(deps: GuildToolDeps, run: RunState): string[] {
+function trustLinesForStatus(deps: GuildToolDeps, run: RunState, runs?: readonly TrustRun[]): string[] {
   const eligible = Object.keys(run.nodes)
     .sort()
     .filter((id) => {
@@ -2696,7 +2704,7 @@ function trustLinesForStatus(deps: GuildToolDeps, run: RunState): string[] {
     });
   if (eligible.length === 0) return [];
   const plan = planNameFromPath(deps.planPath) ?? deps.runId ?? basename(deps.runDir);
-  const rates = collectTrustRates(deps);
+  const rates = collectTrustRates(deps, runs);
   return eligible.map((id) => {
     const record = run.nodes[id]!;
     const key = trustBucketKey({
@@ -2709,6 +2717,45 @@ function trustLinesForStatus(deps: GuildToolDeps, run: RunState): string[] {
     });
     return formatTrustLine(id, rates.get(key));
   });
+}
+
+/** One aggregate `gates: …` line over every sibling run, when any gate exists (backlog #7). */
+function gateLineForStatus(runs: readonly TrustRun[]): string | undefined {
+  const counts = gateCounts(runs);
+  return counts.total > 0 ? formatGateLine(counts) : undefined;
+}
+
+/**
+ * One `correction candidate <nodeId>: …` line per detector candidate in a
+ * current-plan node's trust bucket (backlog #7, detector only: no ledger
+ * writes, no promotion).
+ */
+function correctionLinesForStatus(deps: GuildToolDeps, run: RunState, runs: readonly TrustRun[]): string[] {
+  const eligible = Object.keys(run.nodes)
+    .sort()
+    .filter((id) => {
+      const { spec } = run.nodes[id]!;
+      return spec.role !== 'scout' && spec.done !== undefined && spec.done !== '';
+    });
+  if (eligible.length === 0) return [];
+  const plan = planNameFromPath(deps.planPath) ?? deps.runId ?? basename(deps.runDir);
+  const byBucket = correctionCandidatesByBucket(runs);
+  const lines: string[] = [];
+  for (const id of eligible) {
+    const record = run.nodes[id]!;
+    const key = trustBucketKey({
+      plan,
+      nodeId: id,
+      fingerprint: record.state.fingerprint ?? '',
+      role: record.spec.role,
+      tier: record.spec.tier,
+      risk: record.spec.risk,
+    });
+    for (const candidate of byBucket.get(key) ?? []) {
+      lines.push(formatCorrectionLine(candidate));
+    }
+  }
+  return lines;
 }
 
 function formatStatus(deps: GuildToolDeps, run: RunState): string {
@@ -2730,7 +2777,11 @@ function formatStatus(deps: GuildToolDeps, run: RunState): string {
     const reviewing = state.state === 'verifying' ? ' review=pending' : '';
     lines.push(`${id.padEnd(20)} ${state.state.padEnd(10)} attempts=${state.attempts} model=${state.model ?? '-'}${retried}${reviewing}`);
   }
-  lines.push(...trustLinesForStatus(deps, run));
+  const runs = collectRunStreams(deps);
+  lines.push(...trustLinesForStatus(deps, run, runs));
+  const gateLine = gateLineForStatus(runs);
+  if (gateLine !== undefined) lines.push(gateLine);
+  lines.push(...correctionLinesForStatus(deps, run, runs));
   lines.push('', `tokens: ${run.usage.tokens}`, `degradations: ${run.degradations.join(', ') || '-'}`);
   return lines.join('\n');
 }

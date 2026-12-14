@@ -251,8 +251,49 @@ describe('independent review (issue #10)', () => {
     mkdirSync(brokenDir, { recursive: true });
     writeFileSync(join(brokenDir, 'events.jsonl'), 'not json\n', 'utf8');
 
+    // Backlog #7: two identical deterministic verdict notes in the sibling
+    // become a correction candidate, and the sibling's two layer-less
+    // gate_results derive to script (the plan's done is `npm run test`).
+    sibling.append('note_added', { nodeId: 'a', text: 'done command exited 1; output: /tmp/done.log' });
+    sibling.append('note_added', { nodeId: 'a', text: 'done command exited 1; output: /tmp/done.log' });
+
     const status = await graph.execute({ action: 'status' }, { sessionID: 'gm' });
     expect(status.output).toContain('trust a: one-shot 1/2 (n=2)');
+    expect(status.output).toContain('gates: static-analysis=0 verification=0 script=2 unknown=0');
+    expect(status.output).toContain('correction candidate a: same failure 2x - consider a script node');
+  });
+
+  it('stamps the classified gate layer on the report gate_result (backlog #7)', async () => {
+    for (const [done, layer] of [
+      ['tsc --noEmit', 'static-analysis'],
+      ['npm run eval-check', 'script'],
+    ] as const) {
+      const plan = `# Layer plan\n\n\`\`\`guild-graph\nnodes:\n  - id: a\n    role: construct\n    goal: Build.\n    writes: [src/**]\n    done: ${done}\n\`\`\`\n`;
+      const { deps, changed } = fixture(plan, { sandboxed: true });
+      const { outcome } = await flagNode(deps, changed);
+      expect(outcome.output).toContain('node a: done');
+      const store = LedgerStore.open({ dir: deps.runDir, runId: deps.runId, now: () => 0 });
+      const gates = store
+        .readAll()
+        .filter((e) => e.type === 'gate_result')
+        .map((e) => e.payload as { layer?: string });
+      expect(gates).toHaveLength(1);
+      expect(gates[0]).toMatchObject({ layer, exitCode: 0, tampered: false });
+    }
+  });
+
+  it('writes no gate_result for a policy-refused done command (backlog #7)', async () => {
+    const plan = PLAN.replace('done: npm run test', 'done: make deploy');
+    const { deps, changed } = fixture(plan);
+    const { graph, report } = tools(deps);
+    await graph.execute({ action: 'next' }, { sessionID: 'gm' });
+    // The baseline probe withholds the brief here; the report still runs
+    // the gate path, which refuses without evidence — so no gate_result.
+    await graph.execute({ action: 'brief', nodeId: 'a' }, { sessionID: 'gm' });
+    changed.push('src/thing.ts');
+    await report.execute({ nodeId: 'a', status: 'done', summary: 'deployed' }, { sessionID: 'worker-a' });
+    const store = LedgerStore.open({ dir: deps.runDir, runId: deps.runId, now: () => 0 });
+    expect(store.readAll().filter((e) => e.type === 'gate_result')).toHaveLength(0);
   });
 
   it('reviews are only accepted for nodes awaiting review', async () => {

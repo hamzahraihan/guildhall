@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  classifyDoneCommand,
   DONE_TIMEOUT_MS,
   decideDone,
   DEFAULT_DONE_ALLOWLIST,
@@ -17,6 +18,46 @@ describe('tokenize', () => {
     expect(tokenize('npm run $(whoami)')).toBeUndefined();
     expect(tokenize('   ')).toBeUndefined();
     expect(tokenize('npm run test')).toEqual(['npm', 'run', 'test']);
+  });
+});
+
+describe('classifyDoneCommand (backlog #7 gate layers)', () => {
+  it('classifies static-analysis runners', () => {
+    expect(classifyDoneCommand('tsc --noEmit')).toBe('static-analysis');
+    expect(classifyDoneCommand('eslint src')).toBe('static-analysis');
+  });
+
+  it('classifies verification runners', () => {
+    expect(classifyDoneCommand('vitest run test/x.test.ts')).toBe('verification');
+    expect(classifyDoneCommand('jest')).toBe('verification');
+    expect(classifyDoneCommand('pytest -q')).toBe('verification');
+    expect(classifyDoneCommand('py.test -q')).toBe('verification');
+    expect(classifyDoneCommand('go test ./...')).toBe('verification');
+    expect(classifyDoneCommand('cargo test --lib')).toBe('verification');
+  });
+
+  it('classifies package-runner commands coarsely as script', () => {
+    expect(classifyDoneCommand('npm run eval-check')).toBe('script');
+    // Coarse by decision: even a typecheck wrapped in a package script is
+    // still 'script' — classification sees the runner, not the script body.
+    expect(classifyDoneCommand('npm run check')).toBe('script');
+    expect(classifyDoneCommand('pnpm run test')).toBe('script');
+    expect(classifyDoneCommand('yarn run lint')).toBe('script');
+    expect(classifyDoneCommand('bun run build')).toBe('script');
+  });
+
+  it('classifies direct script-file invocations as script', () => {
+    expect(classifyDoneCommand('node eval/x.mjs')).toBe('script');
+    expect(classifyDoneCommand('node scripts/check.js')).toBe('script');
+    expect(classifyDoneCommand('bun eval/x.ts')).toBe('script');
+  });
+
+  it('classifies empty, unparseable and shell-meta commands as unknown', () => {
+    expect(classifyDoneCommand('')).toBe('unknown');
+    expect(classifyDoneCommand('   ')).toBe('unknown');
+    expect(classifyDoneCommand('npm run test && rm -rf /')).toBe('unknown');
+    expect(classifyDoneCommand('make test')).toBe('unknown');
+    expect(classifyDoneCommand('go build ./...')).toBe('unknown');
   });
 });
 

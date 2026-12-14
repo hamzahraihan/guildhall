@@ -157,8 +157,9 @@ Standing constraints, as they stand today:
   evidence (`src/core/report.ts:1-5`).
 - **Static analysis — Partial.** `tsc` and `eslint` are in the default
   allowlist (`src/core/done-policy.ts:18-21`), so a node *can* pick a
-  static check as its `done`; nothing requires one or classifies it as
-  a distinct layer.
+  static check as its `done`, and since backlog #7 such commands are
+  classified `static-analysis` on their `gate_result`; still nothing
+  requires one.
 - **Scripts / generators — Partial.** Any allowlisted script can be a
   `done` (`npm run *`, `eval/flaky-check.mjs`, the simulator;
   `src/core/done-policy.ts:9-28`), but node roles are only
@@ -177,20 +178,33 @@ Standing constraints, as they stand today:
   ambiguity (`src/core/quest.ts:22,30`). Exact gap: the in-loop
   reviewer is the Arbiter subagent, not a human — there is no
   human-approval ledger event.
-- **Layer taxonomy in gate events — Not present.** `gate_result`
-  carries only `{id, exitCode, tampered, evidencePath?}`
-  (`src/core/ledger/events.ts:59-64`), and the fold no-ops it
-  (`src/core/ledger/fold.ts:104-105`) — no layer, command, or class is
-  recorded. Grep of `src/` for `layer|taxonomy`: only the prose phrase
-  "tools layer" (`src/adapter/workspace.ts:13`).
-- **Correction-to-script promotion — Not present.** Searched `src/`
-  for `promot|correction|generat*script`: no matches. Notes never
-  become scripts, tests, or config automatically.
-- **Prose eval re-runs — Not present.** The Gauntlet suite is the
-  retry-flaky fixture (`suites/guildhall/retry-flaky.yaml`; profiles
-  differ only in `caps.maxAttempts`) judged offline in CI via
-  `gauntlet validate -offline` (`README.md:370-397`). There is no
-  prose suite and no re-run trigger keyed on prose changes.
+- **Layer taxonomy in gate events — Shipped-partial (backlog #7 v1).**
+  `gate_result` carries an optional `layer`
+  (`static-analysis|verification|script|unknown`,
+  `src/core/ledger/events.ts`) stamped by `classifyDoneCommand`
+  (`src/core/done-policy.ts`; package runners coarsely `script`) at both
+  producers (adapter report gate, simulator), derived from the
+  contemporaneous `spec.done` for older ledgers by the pure
+  `src/core/gate-report.ts` replay, and aggregated as one `gates: …`
+  status line. The fold still no-ops `gate_result`; exact gap: the
+  layer reports only — nothing branches on it.
+- **Correction-to-script promotion — Partial, detector-only (backlog
+  #7 v1).** `src/core/corrections.ts` replays raw `note_added` events
+  and surfaces a `correction candidate <nodeId>: same failure <n>x -
+  consider a script node` status line when an identical deterministic
+  verdict-format failure repeats ≥2 within one fingerprint segment
+  (path-normalized, exit codes distinct, worker summaries excluded).
+  By explicit decision there is **no** automatic script generation and
+  no promotion ledger event: promotion stays planner/human via
+  `/plan`.
+- **Prose eval re-runs — Partial, structural-only (backlog #7 v1).**
+  `suites/guildhall/prose.yaml` (same prompt/protected block as
+  retry-flaky) is judged by `eval/check-prose.mjs`: deterministic
+  offline invariants on per-node `report.md` files (exists for each
+  `done` node, non-empty, ≤64 KiB, no placeholders, names evidence),
+  with `guildhall-prose1/2` profiles in `gauntlet.yaml` beside the
+  retry pair. No Arbiter rubric and no prose-change re-run trigger;
+  exact gap: prose quality beyond structure is still unmeasured.
 - **The five rules — Not present as text; not assessable.** The rules'
   wording does not exist in this repo (see the source caveat above:
   tree-wide grep for `Software Factory|verification pyramid|five rules`
@@ -201,7 +215,7 @@ Standing constraints, as they stand today:
   worker's claim (Implemented in the judge,
   `src/core/report.ts:1-5`), capture corrections as notes (Partial,
   Part 2), measurable node goals (Partial, Part 2), and layer-labelled
-  verification (Not present, above).
+  verification (Shipped-partial, backlog #7).
 
 ---
 
@@ -295,7 +309,11 @@ v1.1.1, in the order the brief raises them:
    baseline pass or policy refusal withholds the brief (node stays
    ready, `note_added` only, evidence in `probe.log`).
 7. Layer taxonomy on `gate_result` events, correction-to-script
-   promotion, and prose eval re-runs — Not present.
+   promotion, and prose eval re-runs — Shipped-partial (backlog #7 v1):
+   layers stamped/derived and aggregated in status; correction
+   promotion detector-only (no automatic scripts, promotion stays
+   human via `/plan`); prose eval structural-only (deterministic
+   checker + Gauntlet suite, no rubric).
 8. The five rules as written text — absent from the repo; to be
    assessed only once the text is supplied.
 9. Enforcement of free-models-only (today: convention in eval

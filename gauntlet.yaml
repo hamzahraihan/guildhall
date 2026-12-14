@@ -10,7 +10,10 @@ defaults:
 # Guildhall evaluation profiles (issue #14). Both profiles run the same free
 # model through the guildmaster agent; they differ ONLY in the
 # guildhall.jsonc caps.maxAttempts that eval/run-profile.mjs writes into
-# the trial checkout (retry1 = 1 attempt, retry2 = 2 attempts). Both
+# the trial checkout (retry1 = 1 attempt, retry2 = 2 attempts). The prose
+# pair (guildhall-prose1/2) runs the same two variants against
+# suites/guildhall/prose.yaml, judged by eval/check-prose.mjs structural
+# invariants instead of node states. Both
 # configs also pin integrations.sandbox off: the gate must run host-side
 # (npm), which a confined WSL sandbox cannot provide. The suite's
 # done gate fails its first invocation by design (eval/flaky-check.mjs), so
@@ -24,5 +27,11 @@ profiles:
     agent: opencode
     command: 'bun eval/run-profile.mjs retry1 "{{prompt_file}}"'
   - name: guildhall-retry2
+    agent: opencode
+    command: 'bun eval/run-profile.mjs retry2 "{{prompt_file}}"'
+  - name: guildhall-prose1
+    agent: opencode
+    command: 'bun eval/run-profile.mjs retry1 "{{prompt_file}}"'
+  - name: guildhall-prose2
     agent: opencode
     command: 'bun eval/run-profile.mjs retry2 "{{prompt_file}}"'

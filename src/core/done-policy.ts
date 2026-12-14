@@ -5,6 +5,7 @@
  * sandbox is present and this is not quest mode, otherwise refuse.
  * See docs/spec.md section 5 and docs/adr/0003-done-commands-as-privilege-boundary.md.
  */
+import type { GateLayer } from './ledger/events.ts';
 
 export const DEFAULT_DONE_ALLOWLIST: readonly string[] = [
   'npm run *',
@@ -60,6 +61,30 @@ function tokenizedAllowlist(allowlist: readonly string[]): readonly (readonly st
 
 /** Characters that turn a plain invocation into a shell program. */
 const SHELL_META = /[;&|<>$`"'()\n\r%^]/;
+
+/**
+ * Classify a done command into a gate layer (backlog #7). Coarse and
+ * deterministic: package runners (`npm|pnpm|yarn|bun run *`) are always
+ * `script`, even when the script body is a typecheck — classification sees
+ * the runner, not what it wraps. Empty, shell-meta and otherwise
+ * unclassifiable commands are `unknown`.
+ */
+export function classifyDoneCommand(command: string): GateLayer {
+  const tokens = tokenize(command);
+  if (!tokens) return 'unknown';
+  const [head, second] = tokens;
+  if (head === 'tsc' || head === 'eslint') return 'static-analysis';
+  if (head === 'vitest' || head === 'jest' || head === 'pytest' || head === 'py.test') return 'verification';
+  if ((head === 'go' || head === 'cargo') && second === 'test') return 'verification';
+  if ((head === 'npm' || head === 'pnpm' || head === 'yarn' || head === 'bun') && second === 'run') return 'script';
+  if (
+    (head === 'node' || head === 'bun') &&
+    tokens.slice(1).some((token) => /\.(?:mjs|js|cjs|ts)$/i.test(token))
+  ) {
+    return 'script';
+  }
+  return 'unknown';
+}
 
 export function tokenize(command: string): string[] | undefined {
   if (SHELL_META.test(command)) return undefined;

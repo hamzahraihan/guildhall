@@ -8,6 +8,22 @@ All notable changes to Guildhall are documented here, following
 
 ### Added
 
+- Gate layer taxonomy, correction detector, and prose eval (backlog #7),
+  all **v1 per explicit decisions**: `gate_result` gains an optional
+  `layer` (`static-analysis` | `verification` | `script` | `unknown`,
+  `LEDGER_VERSION` unchanged) stamped by classifying the executed done
+  command (package runners coarsely `script`); older ledgers derive it
+  from the contemporaneous `spec.done`, and `guild_graph status` prints
+  one aggregate `gates: …` line over sibling runs. The correction
+  detector is **detector-only**: identical deterministic verdict-format
+  failure notes ≥2 within one fingerprint segment surface a
+  `correction candidate <nodeId>: same failure <n>x - consider a script
+  node` status line (worker summaries never count; exit codes stay
+  distinct per the generated text) — no promotion event and no automatic
+  script generation. Prose eval is **structural-only**:
+  `eval/check-prose.mjs` (exists/non-empty/≤64 KiB/no placeholders/names
+  evidence) backs `suites/guildhall/prose.yaml` and the
+  `guildhall-prose1/2` Gauntlet profiles; no rubric, no model calls.
 - Per-bucket one-shot trust reporting (backlog #3), **report-only by
   explicit decision**: `guild_graph status` prints one
   `trust <nodeId>: one-shot <k>/<n> (n=<n>)` line per eligible
