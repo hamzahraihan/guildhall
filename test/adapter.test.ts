@@ -538,6 +538,24 @@ describe('adapter tools', () => {
       // Review dispatches hit the arbiter chain (variant included), not construct's.
       const reviewInput = await dispatchOnce('c3', { prompt: '# Review a (arbiter, deep tier)\nbody' });
       expect(reviewInput.model).toBe('opencode/r-model#max');
+
+      // An ad-hoc prompt (no brief to parse) to a configured Guildhall agent
+      // still starts on the agent's MAIN model: the dispatcher session may
+      // have inherited a previously failover-switched model.
+      const adHoc = await dispatchOnce('c4', { prompt: 'just help out', agent: 'construct' });
+      expect(adHoc.model).toEqual({ providerID: 'opencode', id: 'a-model', variant: 'high' });
+      // An explicit caller-supplied model is never overridden.
+      const explicit = await dispatchOnce('c5', {
+        prompt: 'just help out',
+        agent: 'construct',
+        model: 'opencode/chosen',
+      });
+      expect(explicit.model).toBe('opencode/chosen');
+      // Unknown agents (and prompts with no agent) stay untouched.
+      const stranger = await dispatchOnce('c6', { prompt: 'just help out', agent: 'not-guildhall' });
+      expect(stranger.model).toBeUndefined();
+      const anonymous = await dispatchOnce('c7', { prompt: 'just help out' });
+      expect(anonymous.model).toBeUndefined();
     } finally {
       cleanup?.();
     }
@@ -1070,6 +1088,82 @@ describe('adapter tools', () => {
           { sessionID: 'ses_unknown', model: { providerID: 'opencode', id: 'b-model', variant: 'high' } },
         ]);
         expect(event.decision).toEqual({ retry: true, delay: 500 });
+      } finally {
+        h.cleanup?.();
+      }
+    });
+
+    const until = async (fn: () => boolean): Promise<void> => {
+      for (let i = 0; i < 200; i += 1) {
+        if (fn()) return;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      throw new Error('condition not met');
+    };
+
+    it('(j) restores the chain head after a successful execution; the next episode advances from the head again', async () => {
+      const h = await retryHost(AGENT_CHAIN_CONFIG, undefined, { withEvents: true });
+      try {
+        await h.dispatch('ses_child', 'construct');
+        await h.retryHook(retryEvent('ses_child', 'a-model', { retry: true, delay: 10 }) as never);
+        expect(h.switches.map((call) => call.model)).toEqual([
+          { providerID: 'opencode', id: 'b-model', variant: 'high' },
+        ]);
+        h.pushEvent({ type: 'session.execution.succeeded', data: { sessionID: 'ses_child' } });
+        await until(() => h.switches.length === 2);
+        expect(h.switches[1]).toEqual({
+          sessionID: 'ses_child',
+          model: { providerID: 'opencode', id: 'a-model' },
+        });
+        // Fresh episode: the same next entry, never chain[2].
+        await h.retryHook(retryEvent('ses_child', 'a-model', { retry: true, delay: 10 }) as never);
+        expect(h.switches[2]).toEqual({
+          sessionID: 'ses_child',
+          model: { providerID: 'opencode', id: 'b-model', variant: 'high' },
+        });
+      } finally {
+        h.cleanup?.();
+      }
+    });
+
+    it('(k) a failed switch does not burn the entry: the next retry tries the same model', async () => {
+      const h = await retryHost(AGENT_CHAIN_CONFIG, async () => {
+        throw new Error('switch down');
+      });
+      try {
+        await h.dispatch('ses_child', 'construct');
+        const first = retryEvent('ses_child', 'a-model', { retry: true, delay: 10 });
+        await h.retryHook(first as never);
+        expect(first.decision).toEqual({ retry: true, delay: 10 });
+        await h.retryHook(retryEvent('ses_child', 'a-model', { retry: true, delay: 10 }) as never);
+        expect(h.switches.map((call) => call.model)).toEqual([
+          { providerID: 'opencode', id: 'b-model', variant: 'high' },
+          { providerID: 'opencode', id: 'b-model', variant: 'high' },
+        ]);
+      } finally {
+        h.cleanup?.();
+      }
+    });
+
+    it('(l) a mid-chain dispatch start never switches backwards', async () => {
+      const h = await retryHost(AGENT_CHAIN_CONFIG);
+      try {
+        // One prior provider failure for the node: the dispatch itself starts
+        // on chain[1], so the retry must go to chain[2], never back to chain[0].
+        const runDir = join(h.root, '.guild', 'runs', 'retry-fallback');
+        mkdirSync(runDir, { recursive: true });
+        LedgerStore.open({ dir: runDir, runId: 'retry-fallback', now: () => 0 }).append('node_failed', {
+          id: 'a',
+          reason: 'provider',
+        });
+        const input = await h.dispatch('ses_child', 'construct');
+        expect(input.model).toBe('opencode/b-model#high');
+        await h.retryHook(
+          retryEvent('ses_child', 'b-model', { retry: true, delay: 10 }, providerError, 'high') as never,
+        );
+        expect(h.switches.map((call) => call.model)).toEqual([
+          { providerID: 'opencode', id: 'c-model' },
+        ]);
       } finally {
         h.cleanup?.();
       }
@@ -1968,7 +2062,11 @@ describe('guild_task background tasks', () => {
     expect(h.spawns.map((s) => s.model)).toEqual(['m1']);
 
     expect(
-      await failBackgroundTask(h.deps, h.state, { sessionID: 'ses_task_1', message: '429 rate limited' }),
+      await failBackgroundTask(h.deps, h.state, {
+        sessionID: 'ses_task_1',
+        message: '429 rate limited',
+        provider: true,
+      }),
     ).toBe(true);
     // Retry: next chain model, fresh child session, old binding released.
     expect(h.spawns.map((s) => s.model)).toEqual(['m1', 'm2']);
@@ -1980,7 +2078,11 @@ describe('guild_task background tasks', () => {
     expect(h.bound.map((b) => b.sessionID)).toEqual(['ses_task_1', 'ses_task_2']);
 
     expect(
-      await failBackgroundTask(h.deps, h.state, { sessionID: 'ses_task_2', message: '503 unavailable' }),
+      await failBackgroundTask(h.deps, h.state, {
+        sessionID: 'ses_task_2',
+        message: '503 unavailable',
+        provider: true,
+      }),
     ).toBe(true);
     expect(h.spawns).toHaveLength(2);
     const failed = await h.task.execute({ action: 'status', taskId: 'asyncfb' }, {});
@@ -2012,16 +2114,45 @@ describe('guild_task background tasks', () => {
     expect(h.spawns.map((s) => s.model)).toEqual(['a1', 'a2']);
 
     // Async failures walk a2 -> tier m1 -> m2, then the combined chain ends.
-    await failBackgroundTask(h.deps, h.state, { sessionID: 'ses_task_1', message: '429' });
+    await failBackgroundTask(h.deps, h.state, { sessionID: 'ses_task_1', message: '429', provider: true });
     expect(h.spawns.map((s) => s.model)).toEqual(['a1', 'a2', 'm1']);
-    await failBackgroundTask(h.deps, h.state, { sessionID: 'ses_task_2', message: '429' });
+    await failBackgroundTask(h.deps, h.state, { sessionID: 'ses_task_2', message: '429', provider: true });
     expect(h.spawns.map((s) => s.model)).toEqual(['a1', 'a2', 'm1', 'm2']);
-    await failBackgroundTask(h.deps, h.state, { sessionID: 'ses_task_3', message: '429' });
+    await failBackgroundTask(h.deps, h.state, { sessionID: 'ses_task_3', message: '429', provider: true });
     expect(h.spawns).toHaveLength(4);
     const failed = await h.task.execute({ action: 'status', taskId: 'combined' }, {});
     expect(failed.output).toContain('task combined: failed');
     expect(failed.output).toContain('providerFailures=4');
     expect(failed.output).toContain('model chain exhausted after 4 provider failure(s)');
+  });
+
+  it('retries the SAME chain entry after a non-provider task failure', async () => {
+    const h = harness({
+      tiers: '{ "tiers": { "standard": { "models": ["m1", "m2"], "backoffMs": [1] } } }',
+    });
+    await h.task.execute({ action: 'dispatch', taskId: 'workerfb', role: 'construct', prompt: 'Build it.' }, {});
+    expect(h.spawns.map((s) => s.model)).toEqual(['m1']);
+    // A worker/user error is not a provider failure: same entry, count unchanged.
+    expect(
+      await failBackgroundTask(h.deps, h.state, {
+        sessionID: 'ses_task_1',
+        message: 'output too long',
+        provider: false,
+      }),
+    ).toBe(true);
+    expect(h.spawns.map((s) => s.model)).toEqual(['m1', 'm1']);
+    const retried = await h.task.execute({ action: 'status', taskId: 'workerfb' }, {});
+    expect(retried.output).toContain('providerFailures=0');
+    expect(retried.output).toContain('session=ses_task_2');
+    // A provider failure still advances.
+    expect(
+      await failBackgroundTask(h.deps, h.state, {
+        sessionID: 'ses_task_2',
+        message: '429 rate limited',
+        provider: true,
+      }),
+    ).toBe(true);
+    expect(h.spawns.map((s) => s.model)).toEqual(['m1', 'm1', 'm2']);
   });
 
   it('evicts settled tasks once surfaced (and sweeps at dispatch), keeping live ones', async () => {
@@ -2158,9 +2289,21 @@ describe('guild_task background tasks', () => {
       expect(retried.output).toContain('session=ses_host_2');
       expect(retried.output).toContain('attempts=2');
 
+      // Worker error inside the child session: the SAME entry is retried.
+      pushEvent({
+        type: 'session.execution.failed',
+        data: { sessionID: 'ses_host_2', error: { type: 'MessageOutputLengthError', message: 'output too long' } },
+      });
+      await until(() => creates.length === 3);
+      expect((creates[2]!.model as { id: string }).id).toBe('m2');
+      expect(prompts[2]!.sessionID).toBe('ses_host_3');
+      const stillRetried = await task.execute({ action: 'status', taskId: 'host1' }, {});
+      expect(stillRetried.output).toContain('providerFailures=1');
+      expect(stillRetried.output).toContain('attempts=3');
+
       pushEvent({
         type: 'session.execution.succeeded',
-        data: { sessionID: 'ses_host_2', result: 'built on the second try' },
+        data: { sessionID: 'ses_host_3', result: 'built on the third try' },
       });
       let doneText = '';
       for (let i = 0; i < 200 && !doneText.includes('task host1: done'); i += 1) {
@@ -2168,7 +2311,7 @@ describe('guild_task background tasks', () => {
         if (!doneText.includes('task host1: done')) await new Promise((resolve) => setTimeout(resolve, 5));
       }
       expect(doneText).toContain('task host1: done');
-      expect(doneText).toContain('built on the second try');
+      expect(doneText).toContain('built on the third try');
     } finally {
       cleanup?.();
       pushEvent(null);

@@ -1550,6 +1550,9 @@ async function spawnTaskTry(
       });
       return true;
     } catch (error) {
+      // A spawn rejection is provider-ish (the host refused to start or
+      // failed the child session for this model), so it always consumes an
+      // entry and advances the chain, unlike a classified worker error.
       record.providerFailures += 1;
       record.model = model;
       record.error = taskErrorText(deps, error);
@@ -1593,21 +1596,22 @@ export async function completeBackgroundTask(
 }
 
 /**
- * Record a provider failure for a running background task (plugin session
- * event or a synchronous spawn/tool error): release the dead session and
- * retry on the next tier-chain model in a fresh child session, unless the
- * chain is exhausted, in which case the task fails terminally. Returns
- * true when a running task was handled.
+ * Record a failed background task execution (plugin session event or a
+ * synchronous spawn/tool error): release the dead session and retry in a
+ * fresh child session. Only a provider failure advances the chain (`provider`);
+ * a worker/user error retries on the SAME entry with the count unchanged.
+ * The task fails terminally when the chain is exhausted. Returns true when a
+ * running task was handled.
  */
 export async function failBackgroundTask(
   deps: GuildToolDeps,
   state: ToolsState,
-  ref: { sessionID?: string; taskId?: string; message: string },
+  ref: { sessionID?: string; taskId?: string; message: string; provider: boolean },
 ): Promise<boolean> {
   return state.serialize(async () => {
     const record = findTask(state, ref);
     if (!record || record.state !== 'running') return false;
-    record.providerFailures += 1;
+    if (ref.provider) record.providerFailures += 1;
     record.error = taskErrorText(deps, ref.message);
     record.updatedAt = deps.now?.() ?? Date.now();
     if (record.sessionID) deps.releaseTaskSession?.(record.sessionID);

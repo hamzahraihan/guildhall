@@ -102,6 +102,20 @@ describe('brief parsing and session extraction', () => {
     expect(parseBriefPrompt(brief)).toEqual({ nodeId: 'a', role: 'construct', tier: 'standard', planName: 'demo' });
     expect(parseBriefPrompt('# Task s (scout, fast tier)')).toEqual({ nodeId: 's', role: 'scout', tier: 'fast' });
     expect(parseBriefPrompt('# Review a (arbiter, deep tier)')).toEqual({ nodeId: 'a', role: 'arbiter', tier: 'deep' });
+    // The review brief capitalizes the line ("Pass plan:"); the run name must
+    // still be read or the arbiter resolves the default run's ledger.
+    expect(parseBriefPrompt('# Review a (arbiter, deep tier)\nPass plan: "demo" to guild_graph as well.')).toEqual({
+      nodeId: 'a',
+      role: 'arbiter',
+      tier: 'deep',
+      planName: 'demo',
+    });
+    expect(parseBriefPrompt('# Task a (construct, standard tier)\npass plan: "demo" to guild_report.')).toEqual({
+      nodeId: 'a',
+      role: 'construct',
+      tier: 'standard',
+      planName: 'demo',
+    });
     expect(parseBriefPrompt('just a prompt')).toBeUndefined();
   });
 
@@ -249,8 +263,8 @@ describe('combined agent ++ tier dispatch chains', () => {
   function seedProviderFailures(deps: GuildToolDeps, nodeId: string, count: number): void {
     mkdirSync(deps.runDir, { recursive: true });
     const store = openLedger(deps);
-    for (let i = 0; i < count; i += 1) {
-      store.append('node_failed', { id: nodeId, reason: 'provider', sessionID: `ses_seed_${i}`, message: '429' });
+    for (let remaining = count; remaining > 0; remaining -= 1) {
+      store.append('node_failed', { id: nodeId, reason: 'provider' });
     }
   }
 

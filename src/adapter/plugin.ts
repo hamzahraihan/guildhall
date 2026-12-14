@@ -899,15 +899,58 @@ export default Plugin.define({
     // untouched, and only provider-side errors advance: request/content
     // errors retry (or not) exactly as the host decided. The per-session
     // tried set bounds the steering to at most chain-length switches per
-    // session; the graph nudge path stays the fallback for terminal
-    // failures. Assumption, unverified live: `switchModel` takes effect for
-    // the host's imminent retry in the same session (the SDK types promise
-    // the call, not the timing); a rejection or a ~2s timeout is swallowed,
-    // never thrown into the host's retry loop. Bounded diagnostics
-    // (fallbackDebug.ts) log one JSON line per hook invocation so a live run
-    // can tell a hook that never fired from one that skipped or failed.
+    // session and is seeded from the model the session is already on, so a
+    // retry only ever moves forward. After the execution succeeds the
+    // session is switched back to its chain head and the tried set is
+    // dropped, so the NEXT prompt starts on the main model again; a failed
+    // restore keeps both (monotonic continuity) and is logged. The graph
+    // nudge path stays the fallback for terminal failures. Assumption,
+    // unverified live: `switchModel` takes effect for the host's imminent
+    // retry in the same session (the SDK types promise the call, not the
+    // timing); a rejection or a ~2s timeout is swallowed, never thrown into
+    // the host's retry loop. Bounded diagnostics (fallbackDebug.ts) log one
+    // JSON line per hook invocation so a live run can tell a hook that never
+    // fired from one that skipped or failed.
     const MAX_RETRY_TRIED_SESSIONS = 128;
+    const RETRY_SWITCH_TIMEOUT_MS = 2000;
     const retryTriedModels = new Map<string, Set<string>>();
+    // Session -> chain head to restore once its execution succeeds. Recorded
+    // only after a successful switch; `agent` feeds the debug line.
+    const retryRestoreModels = new Map<string, { head: string; agent: string | null }>();
+    interface SwitchModelDomain {
+      switchModel?: (input: {
+        sessionID: string;
+        model: { providerID: string; id: string; variant?: string };
+      }) => Promise<unknown>;
+    }
+    /**
+     * Bounded `switchModel`: never hangs or throws into the host loops.
+     * Returns 'ok' or a debug outcome string; callers decide what an outcome
+     * means for their bookkeeping.
+     */
+    const switchModelBounded = async (
+      sessionDomain: SwitchModelDomain,
+      sessionID: string,
+      model: string,
+    ): Promise<string> => {
+      const ref = parseModelRef(model);
+      if (!ref || !ref.providerID || !ref.id) return 'skip:invalid-model-ref';
+      if (typeof sessionDomain.switchModel !== 'function') return 'skip:no-switch-model';
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          sessionDomain.switchModel({ sessionID, model: ref }),
+          new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(() => reject(new Error('switchModel timed out')), RETRY_SWITCH_TIMEOUT_MS);
+          }),
+        ]);
+        return 'ok';
+      } catch (switchError) {
+        return `error:${switchError instanceof Error ? switchError.message : String(switchError)}`;
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    };
     await context.session.hook('retry', async (retry) => {
       const initialDecision: unknown = (() => {
         try {
@@ -1008,9 +1051,21 @@ export default Plugin.define({
           const oldest = retryTriedModels.keys().next().value;
           if (oldest === undefined) break;
           retryTriedModels.delete(oldest);
+          retryRestoreModels.delete(oldest);
         }
-        if (binding?.model) tried.add(binding.model);
-        tried.add(canonicalModelRef(retry.model));
+        // Seed every chain entry up to the model this session is already on
+        // (the binding's or the event's, whichever is furthest along): a
+        // retry that started mid-chain only ever advances, never switches
+        // BACKWARDS to an earlier entry.
+        const currentModel = canonicalModelRef(retry.model);
+        let furthest = -1;
+        for (const candidate of [binding?.model, currentModel]) {
+          if (!candidate) continue;
+          const index = chain.models.indexOf(candidate);
+          if (index > furthest) furthest = index;
+        }
+        for (let index = 0; index <= furthest; index += 1) tried.add(chain.models[index]!);
+        tried.add(currentModel);
         const next = nextUntriedModel(chain.models, tried);
         if (!next) {
           switchOutcome = 'skip:exhausted-chain';
@@ -1018,42 +1073,25 @@ export default Plugin.define({
           return;
         }
         nextModelForLog = next;
-        tried.add(next);
-        const ref = parseModelRef(next);
-        if (!ref || !ref.providerID || !ref.id) {
-          switchOutcome = 'skip:invalid-model-ref';
-          logRetry();
-          return;
-        }
-        const sessionDomain = context.session as unknown as {
-          switchModel?: (input: {
-            sessionID: string;
-            model: { providerID: string; id: string; variant?: string };
-          }) => Promise<unknown>;
-        };
-        if (typeof sessionDomain.switchModel !== 'function') {
-          switchOutcome = 'skip:no-switch-model';
-          logRetry();
-          return;
-        }
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        try {
-          await Promise.race([
-            sessionDomain.switchModel({ sessionID: retry.sessionID, model: ref }),
-            new Promise<never>((_resolve, reject) => {
-              timer = setTimeout(() => reject(new Error('switchModel timed out')), 2000);
-            }),
-          ]);
-        } catch (switchError) {
+        const sessionDomain = context.session as unknown as SwitchModelDomain;
+        const switched = await switchModelBounded(sessionDomain, retry.sessionID, next);
+        if (switched !== 'ok') {
           // A failed/slow switch must never hang or throw into the retry
-          // hook; the host's own decision (kept untouched) still applies.
-          switchOutcome = `error:${switchError instanceof Error ? switchError.message : String(switchError)}`;
+          // hook, and it does NOT burn the entry: the host's own decision
+          // (kept untouched) still applies and the same entry is tried again
+          // on the next retry event.
+          switchOutcome = switched;
           logRetry();
           return;
-        } finally {
-          if (timer !== undefined) clearTimeout(timer);
         }
         switchOutcome = 'ok';
+        tried.add(next);
+        // Remember the chain head: the next successful execution restores it,
+        // so a fallback model never leaks into the following prompt episode.
+        retryRestoreModels.set(retry.sessionID, {
+          head: chain.models[0]!,
+          agent: binding?.agent ?? (retry.agent ? String(retry.agent) : null),
+        });
         if (binding) binding.model = next;
         // Steered onto a fresh model: retry once on it. The host's retryAfter
         // can be multi-hour for quota errors and is stale after the switch
@@ -1075,6 +1113,47 @@ export default Plugin.define({
         }
       }
     });
+    /**
+     * Undo a retry-hook fallback once its execution succeeded: switch the
+     * session back to the chain head and drop its tried set, so the next
+     * prompt episode starts from the main model again. A failed restore keeps
+     * both for monotonic continuity and is logged; the bounded switch never
+     * throws into the event loop.
+     */
+    const restoreRetryModel = async (sessionID: string): Promise<void> => {
+      const record = retryRestoreModels.get(sessionID);
+      if (!record) return;
+      const switched = await switchModelBounded(
+        context.session as unknown as SwitchModelDomain,
+        sessionID,
+        record.head,
+      );
+      if (switched === 'ok') {
+        // The session is back on the head: mirror that on the binding so the
+        // next retry seeds from the head, not the abandoned fallback entry.
+        const binding = tracker.resolve(sessionID);
+        if (binding) binding.model = record.head;
+        retryRestoreModels.delete(sessionID);
+        retryTriedModels.delete(sessionID);
+        return;
+      }
+      appendFallbackDebug(fallbackDebugPath, {
+        ts: new Date().toISOString(),
+        where: 'retry-hook',
+        sessionID,
+        agent: record.agent,
+        model: record.head,
+        errorType: null,
+        errorMessage: '',
+        decision: null,
+        bound: null,
+        chainLen: 0,
+        tried: [...(retryTriedModels.get(sessionID) ?? [])],
+        nextModel: record.head,
+        switch: `restore:${switched}`,
+        decisionAfter: null,
+      });
+    };
     await context.session.hook('prompt', (input) => {
       if (!compactedSessions.delete(input.sessionID)) return;
       const pointer = compactionPointer(toolDeps, tracker, input.sessionID);
@@ -1102,6 +1181,7 @@ export default Plugin.define({
             compactedSessions.delete(sessionID);
             questSessions.release(sessionID);
             retryTriedModels.delete(sessionID);
+            retryRestoreModels.delete(sessionID);
           }
         } catch {
           // Stream ended or the host is shutting down; the caps bound both
@@ -1192,11 +1272,15 @@ export default Plugin.define({
         logExecutionFailureDebug(sessionID, error, binding, binding ? 'skip:exec-failed' : 'skip:unbound');
       }
       if (!binding) return;
+      const kind = classifyFailure(error);
       if (binding.taskId) {
-        await failBackgroundTask(toolDeps, toolsState, { sessionID, message: errorMessage(error) });
+        await failBackgroundTask(toolDeps, toolsState, {
+          sessionID,
+          message: errorMessage(error),
+          provider: kind === 'provider',
+        });
         return;
       }
-      const kind = classifyFailure(error);
       const deps = resolveRunDeps(toolDeps, binding.planName ? { plan: binding.planName } : {});
       const marked = await markProviderFailure(deps, serialize, {
         nodeId: binding.nodeId,
@@ -1261,7 +1345,27 @@ export default Plugin.define({
         // and otherwise the prompt is a run-graph node brief.
         const taskParsed = parseBackgroundTaskPrompt(input.prompt);
         const parsed = taskParsed ?? parseBriefPrompt(input.prompt);
-        if (!parsed) return;
+        if (!parsed) {
+          // An ad-hoc prompt carries no brief to resolve a chain from, but a
+          // configured Guildhall agent must still start on its MAIN model:
+          // the dispatcher session may have inherited a model from an earlier
+          // failover switch. Stamp the agent chain head only when the caller
+          // supplied no model; explicit models and unknown agents stay
+          // untouched.
+          const adHocAgent =
+            typeof input.agent === 'string' && input.agent !== '' ? input.agent : undefined;
+          const liveConfig = toolDeps.guildhallConfig;
+          if (
+            adHocAgent &&
+            (input.model === undefined || input.model === null) &&
+            isConfiguredGuildhallAgent(liveConfig, adHocAgent)
+          ) {
+            const head = agentModelChainFor(liveConfig, adHocAgent)?.[0];
+            const ref = parseModelRef(head);
+            if (ref) input.model = ref;
+          }
+          return;
+        }
         // The dispatching host agent picks the agent chain half of the
         // combined chain: the tool input's agent when the host named one
         // (review dispatches target the arbiter), else the brief role's
@@ -1346,6 +1450,7 @@ export default Plugin.define({
           await failBackgroundTask(toolDeps, toolsState, {
             taskId: binding.taskId,
             message: errorMessage(event.error),
+            provider: classifyFailure(event.error) === 'provider',
           });
           return;
         }
@@ -1386,6 +1491,10 @@ export default Plugin.define({
             const sessionID = event.data?.sessionID ?? event.sessionID;
             if (!sessionID) continue;
             if (event.type === 'session.execution.succeeded') {
+              // A retry-hook fallback ends with this execution: restore the
+              // session's chain head first so the next prompt starts on the
+              // main model. Runs for bound and unbound sessions alike.
+              await restoreRetryModel(sessionID);
               const binding = tracker.resolve(sessionID);
               if (!binding) continue;
               // Only background tasks settle here; node completion stays the

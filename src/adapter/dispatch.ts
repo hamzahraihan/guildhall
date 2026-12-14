@@ -43,7 +43,9 @@ export interface ParsedBrief {
 }
 
 const BRIEF_HEAD = /^# (?:Task|Review) (\S+) \((\w+), (fast|standard|deep) tier\)/m;
-const PLAN_LINE = /pass plan: "([^"]+)"/;
+// Case-insensitive: worker briefs say `pass plan:` while review briefs
+// capitalize it (`Pass plan:`), and both must target the same run.
+const PLAN_LINE = /pass plan: "([^"]+)"/i;
 
 /** Extract node id, tier and plan name from a brief handed to a subagent. */
 export function parseBriefPrompt(prompt: string): ParsedBrief | undefined {
