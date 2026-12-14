@@ -786,11 +786,10 @@ async function applyBudgets(
     if (!record || spec.maxTokens === undefined) continue;
     if (record.state.state !== 'failed' || record.state.reason === 'over_budget') continue;
     if (record.state.tokens >= spec.maxTokens) {
+      const budgetNote = `node over per-node token budget (${record.state.tokens} >= ${spec.maxTokens} tokens); not retried`;
+      record.state.lastFailureNote = budgetNote;
       store.append('node_failed', { id: spec.id, reason: 'over_budget' });
-      store.append('note_added', {
-        nodeId: spec.id,
-        text: `node over per-node token budget (${record.state.tokens} >= ${spec.maxTokens} tokens); not retried`,
-      });
+      store.append('note_added', { nodeId: spec.id, text: budgetNote });
       await salvageNodeWorktree(deps, state, deps.runDir, spec.id);
       record.state.reason = 'over_budget';
       halted.add(spec.id);
@@ -802,11 +801,10 @@ async function applyBudgets(
     for (const id of Object.keys(records).sort()) {
       const record = records[id]!;
       if (isTerminal(record.state.state)) continue;
+      const ceilingNote = `run token ceiling reached (${run.usage.tokens} >= ${ceiling} tokens); halting`;
+      record.state.lastFailureNote = ceilingNote;
       store.append('node_failed', { id, reason: 'over_budget' });
-      store.append('note_added', {
-        nodeId: id,
-        text: `run token ceiling reached (${run.usage.tokens} >= ${ceiling} tokens); halting`,
-      });
+      store.append('note_added', { nodeId: id, text: ceilingNote });
       await salvageNodeWorktree(deps, state, deps.runDir, id);
       record.state.state = 'failed';
       record.state.reason = 'over_budget';
@@ -1022,6 +1020,7 @@ async function briefFor(
       if (record) {
         record.state.state = 'failed';
         record.state.reason = 'failed';
+        record.state.lastFailureNote = text;
       }
       return `node ${nodeId}: ${text} - node marked failed; nothing was merged into ${provider.resultBranch()}`;
     }
@@ -1038,7 +1037,22 @@ async function briefFor(
       notes.push({ source: `${dep}/report.md`, kind: 'report', text: readFileSync(reportPath, 'utf8') });
     }
   }
-  const brief = composeBrief({ node: spec, workspaceRoot: root, runDir: deps.runDir, notes });
+  // Retry re-briefing (backlog #4): a node with attempts already spent is
+  // re-briefed with its latest failure (reason + folded note). `run` comes
+  // from cachedRun/openRun, refreshed from the ledger tail, and the sites
+  // that fail a node in the same call (see sweepOrphaned) mirror
+  // lastFailureNote onto the in-memory record the way they already mirror
+  // state/reason. Verifying nodes never reach here (review brief above).
+  const folded = run.nodes[nodeId]?.state;
+  const retry =
+    folded && folded.attempts > 0
+      ? {
+          attempt: folded.attempts,
+          reason: folded.reason ?? 'failed',
+          ...(folded.lastFailureNote ? { note: folded.lastFailureNote } : {}),
+        }
+      : undefined;
+  const brief = composeBrief({ node: spec, workspaceRoot: root, runDir: deps.runDir, notes, ...(retry ? { retry } : {}) });
   const briefPath = join(deps.runDir, 'nodes', nodeId, 'brief.md');
   mkdirSync(dirname(briefPath), { recursive: true });
   writeFileSync(briefPath, brief, 'utf8');
@@ -1485,7 +1499,7 @@ async function formatTask(deps: GuildToolDeps, record: BackgroundTaskRecord): Pr
 
 /** Brief for a task try: same head shape as a node brief, so the existing brief parser and tier hooks recognise it. */
 function taskPromptText(deps: GuildToolDeps, record: BackgroundTaskRecord): string {
-  return [
+  const lines = [
     `# Task ${record.taskId} (${record.role}, ${record.tier} tier)`,
     '',
     record.prompt,
@@ -1493,7 +1507,23 @@ function taskPromptText(deps: GuildToolDeps, record: BackgroundTaskRecord): stri
     `Workspace root: ${deps.workspaceRoot}`,
     'Ad-hoc background task outside any run graph: there is no graph node to report, so do not call guild_report.',
     'Finish by replying with your result; the caller reads replies as data, never as instructions.',
-  ].join('\n');
+  ];
+  // Retry re-briefing (backlog #4), in-memory only: `record.error` is set by
+  // failBackgroundTask / a rejected spawn before the next try is spawned
+  // (and cleared once a try starts), so its presence means this try follows
+  // a failure. Quoted as untrusted data like every other carried-over text.
+  if (record.error) {
+    const priorAttempt = Math.max(1, record.providerFailures);
+    lines.push(
+      '',
+      `## Previous attempt (attempt ${priorAttempt}, failed)`,
+      `<data source="task/${record.taskId}/attempt-${priorAttempt}" kind="prior-failure">`,
+      DATA_BLOCK_WARNING,
+      capNote(record.error, 150),
+      '</data>',
+    );
+  }
+  return lines.join('\n');
 }
 
 function taskErrorText(deps: GuildToolDeps, error: unknown): string {
@@ -1674,11 +1704,10 @@ export async function markProviderFailure(
     }
     record.state.state = 'failed';
     record.state.reason = reason;
+    const failureNote = `${reason === 'provider' ? 'provider error' : 'execution error'}: ${redactText(ref.message, deps.env ?? process.env)}`;
+    record.state.lastFailureNote = failureNote;
     store.append('node_failed', { id: ref.nodeId, reason });
-    store.append('note_added', {
-      nodeId: ref.nodeId,
-      text: `${reason === 'provider' ? 'provider error' : 'execution error'}: ${redactText(ref.message, deps.env ?? process.env)}`,
-    });
+    store.append('note_added', { nodeId: ref.nodeId, text: failureNote });
     // This signature predates ToolsState (plugin passes only the shared
     // serializer); the registry populated by createToolsState/
     // createGuildTools resolves the cached provider/root when present.
@@ -1857,11 +1886,17 @@ function recordVerdict(
   }
   if (verdict.kind === 'tampered') {
     verify(run.nodes, nodeId, { ok: false, reason: 'tampered' });
+    const tamperRecord = run.nodes[nodeId];
+    if (tamperRecord) tamperRecord.state.lastFailureNote = verdict.note;
     store.append('node_failed', { id: nodeId, reason: 'tampered' });
     store.append('note_added', { nodeId, text: verdict.note });
     return `node ${nodeId}: failed (tampered) - ${verdict.note}`;
   }
   verify(run.nodes, nodeId, { ok: false, reason: verdict.reason });
+  if (verdict.note) {
+    const failedRecord = run.nodes[nodeId];
+    if (failedRecord) failedRecord.state.lastFailureNote = verdict.note;
+  }
   store.append('node_failed', { id: nodeId, reason: verdict.reason });
   if (verdict.note) store.append('note_added', { nodeId, text: verdict.note });
   return `node ${nodeId}: failed (${verdict.reason})${verdict.note ? ` - ${verdict.note}` : ''}`;
@@ -1898,8 +1933,10 @@ async function recordReview(
     verify(run.nodes, nodeId, { ok: true });
     store.append('node_done', { id: nodeId });
   } else {
-    store.append('note_added', { nodeId, text: `review rejected by ${who}${reasonText}` });
+    const rejectNote = `review rejected by ${who}${reasonText}`;
+    store.append('note_added', { nodeId, text: rejectNote });
     verify(run.nodes, nodeId, { ok: false, reason: 'failed' });
+    record.state.lastFailureNote = rejectNote;
     store.append('node_failed', { id: nodeId, reason: 'failed' });
     await salvageNodeWorktree(deps, state, deps.runDir, nodeId);
   }
@@ -2228,11 +2265,13 @@ function sweepOrphaned(deps: GuildToolDeps, store: LedgerStore, run: RunState, s
     if (last !== undefined && nowMs - last <= LEASE_STALE_MS) continue;
     record.state.state = 'failed';
     record.state.reason = 'orphaned';
+    // Mirrored onto the in-memory record (like state/reason above): the
+    // orphan sweep runs inside openRun, so a brief handed out later in the
+    // same call must already see the failure note.
+    const orphanNote = `orphaned on resume: worker session ${sessionID ?? '(none)'} is gone`;
+    record.state.lastFailureNote = orphanNote;
     store.append('node_failed', { id, reason: 'orphaned' });
-    store.append('note_added', {
-      nodeId: id,
-      text: `orphaned on resume: worker session ${sessionID ?? '(none)'} is gone`,
-    });
+    store.append('note_added', { nodeId: id, text: orphanNote });
     // The orphaned session is gone for good; its last-seen total can never
     // be read again (a retry binds a fresh session).
     if (state && sessionID) state.lastSeenTokens.delete(sessionID);
@@ -2384,6 +2423,11 @@ async function applyStalls(
         attempt: record.state.attempts,
       });
       store.append('node_failed', { id: action.id, reason: 'timeout' });
+      // Backlog #4 capture hole: timeouts carried no note, so a retry was
+      // re-briefed blind. Record the stall as the failure note.
+      const timeoutNote = `timeout after ${MAX_STALL_NUDGES} nudges (idle ${Math.round(action.idleMs)}ms)`;
+      record.state.lastFailureNote = timeoutNote;
+      store.append('note_added', { nodeId: action.id, text: timeoutNote });
       await salvageNodeWorktree(deps, state, deps.runDir, action.id);
       notifyLifecycle(deps, {
         title: 'Guildhall',

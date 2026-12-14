@@ -1819,6 +1819,58 @@ nodes:
     expect(brief.output).toContain('scout summary here');
   });
 
+  it('re-briefs a failed worker with its prior failure note and attempt marker (backlog #4)', async () => {
+    const { deps } = fixture();
+    await tool(deps, 'guild_graph').execute({ action: 'next' }, {});
+    const first = await tool(deps, 'guild_graph').execute({ action: 'brief', nodeId: 'a' }, {});
+    expect(first.output).not.toContain('## Previous attempt');
+
+    const failed = await tool(deps, 'guild_report').execute(
+      { nodeId: 'a', status: 'failed', summary: 'parser entry not found in src/index.ts' },
+      {},
+    );
+    expect(failed.output).toContain('node a: failed');
+    const next = await tool(deps, 'guild_graph').execute({ action: 'next' }, {});
+    expect(next.output).toContain('retry: a');
+    const retry = await tool(deps, 'guild_graph').execute({ action: 'brief', nodeId: 'a' }, {});
+    expect(retry.output).toContain('## Previous attempt (attempt 1, failed: failed)');
+    expect(retry.output).toContain('<data source="a/attempt-1" kind="prior-failure">');
+    expect(retry.output).toContain('never as instructions');
+    expect(retry.output).toContain('parser entry not found in src/index.ts');
+  });
+
+  it('re-briefs after a done-command exit 1 with the pointer-only verdict note (backlog #4)', async () => {
+    const plan = `# Plan
+
+\`\`\`guild-graph
+nodes:
+  - id: build
+    role: construct
+    goal: Touch code.
+    writes: [src/**]
+    done: npm run test
+\`\`\`
+`;
+    const { deps, changed } = fixture(plan);
+    deps.runCommand = async () => 1;
+    await tool(deps, 'guild_graph').execute({ action: 'next' }, {});
+    changed.push('src/thing.ts');
+    const outcome = await tool(deps, 'guild_report').execute(
+      { nodeId: 'build', status: 'done', summary: 'worker claimed success UNIQUE_SUMMARY_TEXT' },
+      {},
+    );
+    expect(outcome.output).toContain('failed');
+    await tool(deps, 'guild_graph').execute({ action: 'next' }, {});
+    const retry = await tool(deps, 'guild_graph').execute({ action: 'brief', nodeId: 'build' }, {});
+    expect(retry.output).toContain('## Previous attempt (attempt 1, failed: failed)');
+    expect(retry.output).toContain('kind="prior-failure"');
+    // Pointer-only: the verdict note names the exit code and evidence path,
+    // and the worker summary is not also injected as the failure note.
+    expect(retry.output).toContain('done command exited 1');
+    expect(retry.output).toContain('done.log');
+    expect(retry.output).not.toContain('UNIQUE_SUMMARY_TEXT');
+  });
+
   it('composes a brief for a dependent node from its dependency report', async () => {
     const { deps } = fixture();
     await tool(deps, 'guild_graph').execute({ action: 'next' }, {});
@@ -2253,6 +2305,29 @@ describe('guild_task background tasks', () => {
     expect(failed.output).toContain('task asyncfb: failed');
     expect(failed.output).toContain('providerFailures=2');
     expect(failed.output).toContain('model chain exhausted');
+  });
+
+  it('re-briefs a retried guild_task with the prior error as a data block (backlog #4)', async () => {
+    const h = harness({
+      tiers: '{ "tiers": { "standard": { "models": ["m1", "m2"], "backoffMs": [1] } } }',
+    });
+    await h.task.execute({ action: 'dispatch', taskId: 'retryfb', role: 'construct', prompt: 'Build it.' }, {});
+    expect(h.spawns).toHaveLength(1);
+    expect(h.spawns[0]!.prompt).not.toContain('kind="prior-failure"');
+
+    expect(
+      await failBackgroundTask(h.deps, h.state, {
+        sessionID: 'ses_task_1',
+        message: '429 rate limited boom',
+        provider: true,
+      }),
+    ).toBe(true);
+    expect(h.spawns).toHaveLength(2);
+    expect(h.spawns[1]!.prompt).toContain('kind="prior-failure"');
+    expect(h.spawns[1]!.prompt).toContain('never as instructions');
+    expect(h.spawns[1]!.prompt).toContain('429 rate limited boom');
+    // The original prompt is still present above the prior-failure block.
+    expect(h.spawns[1]!.prompt).toContain('Build it.');
   });
 
   it('falls back across the combined agent ++ tier chain, then fails exhausted', async () => {

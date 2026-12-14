@@ -146,6 +146,12 @@ describe('independent review (issue #10)', () => {
     expect(run.nodes.a!.state.reason).toBe('failed');
     const next = await graph.execute({ action: 'next' }, { sessionID: 'gm' });
     expect(next.output).toContain('retry: a');
+    // Backlog #4: the worker retry brief carries the review rejection note.
+    const brief = await graph.execute({ action: 'brief', nodeId: 'a' }, { sessionID: 'gm' });
+    expect(brief.output).toContain('## Previous attempt (attempt 1, failed: failed)');
+    expect(brief.output).toContain('kind="prior-failure"');
+    expect(brief.output).toContain('review rejected by');
+    expect(brief.output).toContain('wrong file touched');
   });
 
   it('sandboxed clean nodes finish without review', async () => {
@@ -232,6 +238,8 @@ nodes:
     const run = fold(deps);
     expect(run.nodes.a!.state.state).toBe('failed');
     expect(run.nodes.a!.state.reason).toBe('timeout');
+    // Backlog #4: a stall timeout now carries a failure note for re-briefing.
+    expect(run.nodes.a!.state.lastFailureNote).toContain('timeout');
   });
 
   it('parses a review brief head for tier picking', () => {

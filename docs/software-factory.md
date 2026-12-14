@@ -114,22 +114,20 @@ Standing constraints, as they stand today:
   flagged (`src/core/report.ts:93-96`; `README.md:337-347`). Exact
   gaps: (a) no criterion ever *graduates* a loop or task type to
   trusted/unattended status — every run pays the same gate; (b) the
-  retry is **not** re-briefed with the node's own prior-failure note
-  (see correction capture below), so "retry with failure note" is
-  spec intent, not current code behaviour.
+  retry re-briefing gap is closed (backlog #4, shipped): a retry is
+  re-briefed with the node's own latest failure note (see correction
+  capture below).
 - **Correction capture — Partial.** Captured as ledger `note_added`
   events (`src/core/ledger/events.ts:71-74`): worker summaries,
   verdict notes, review/shell-refusal/sandbox-denial notes (e.g.
   `src/adapter/tools.ts:986`, `README.md:289-291`). Dependency reports
   are injected into dependent briefs as capped data blocks
-  (`briefFor`, `src/adapter/tools.ts:1002-1009`). Exact gaps: the fold
-  ignores `note_added` (`src/core/ledger/fold.ts:120-121`), so notes
-  do not survive a resume as state; and `briefFor` includes only
-  *dependencies'*
-  `report.md`, **not the node's own prior-attempt failure note** — a
-  retry starts from the original brief plus a fresh tamper baseline
-  (`src/adapter/tools.ts:998-1009`). There is no structured
-  "correction" event or field (grep of `src/` for `correction`: none).
+  (`briefFor`, `src/adapter/tools.ts:1002-1009`). Since backlog #4 the
+  fold keeps the latest failure note as `lastFailureNote` state and
+  `briefFor` re-injects the node's own prior-attempt failure note into
+  its retry brief (a fresh tamper baseline still applies). There is no
+  structured "correction" event or field (grep of `src/` for
+  `correction`: none).
 - **Measurable-goal nodes — Partial.** Every node must carry a
   non-empty `goal` string (`src/core/plan.ts:132-133`;
   `src/core/types.ts:46`), and `done` is required unless the node is a
@@ -278,8 +276,11 @@ v1.1.1, in the order the brief raises them:
 3. Trust gate: a one-shot-rate threshold that promotes loops to
    unattended execution — Not present (attempts recorded, unused).
 4. Retry re-briefing with the node's own prior-failure note, and
-   notes surviving resume in the fold — Partial (capture yes,
-   re-injection no).
+   notes surviving resume in the fold — Shipped: the fold carries
+   `lastFailureNote` (latest `note_added` sibling of `node_failed`, both
+   orderings, cleared on amendment) and retry briefs quote it in a
+   capped `prior-failure` data block; `guild_task` retries carry the
+   prior error in memory only (no ledger there).
 5. Measurable-goal fields (metric/target/threshold) on `NodeSpec`
    with a parser check — Partial (`goal` string + `done` only).
 6. Verifiability probe: dry-run `done` on the baseline before

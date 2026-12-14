@@ -19,6 +19,20 @@ All notable changes to Guildhall are documented here, following
   in its ledger and summary. Nothing is filtered, rejected, or mutated: a
   paid model still dispatches exactly as before. No config toggle and no
   schema change.
+- Retry re-briefing (backlog #4): a retried node is now re-briefed with
+  its own latest failure. The ledger fold carries the latest failure note
+  (`lastFailureNote`) from the `note_added` sibling of `node_failed`
+  (both orderings: note-before-failure for integrate/review verdicts and
+  note-after-failure for provider/verdict notes; a successful outcome
+  never promotes a note, and an amendment clears it). The retry brief
+  quotes that note — capped at 150 tokens — in a
+  `<data kind="prior-failure">` block under a "Previous attempt" heading
+  between Constraints and dependency inputs, the highest-priority section
+  under the brief budget; a done-command failure quotes only the verdict
+  note (exit code + evidence path), never the log or the worker summary
+  alongside it. Stall timeouts now record a failure note too (they did
+  not before). `guild_task` retries carry the prior error the same way,
+  in memory only (task records are not ledgered).
 
 ### Fixed
 

@@ -93,6 +93,11 @@ function apply(state: RunState, event: LedgerEvent): void {
         record.state.sessionID = sessionID;
         if (model !== undefined) record.state.model = model;
         delete record.state.reason;
+        // A dispatch starts a new attempt: notes from before it can no
+        // longer promote into lastFailureNote. The previous failure note
+        // itself survives dispatch (the retry brief is handed out around
+        // dispatch) until the next failure replaces it.
+        delete record.state.pendingFailureNote;
       }
       break;
     }
@@ -105,7 +110,12 @@ function apply(state: RunState, event: LedgerEvent): void {
       break;
     case 'node_done': {
       const record = state.nodes[(payload as { id: string }).id];
-      if (record) record.state.state = 'done';
+      if (record) {
+        record.state.state = 'done';
+        // Success discards the pending note: a worker summary (or review
+        // approval) note never becomes the last failure note.
+        delete record.state.pendingFailureNote;
+      }
       break;
     }
     case 'node_failed': {
@@ -114,11 +124,32 @@ function apply(state: RunState, event: LedgerEvent): void {
       if (record) {
         record.state.state = 'failed';
         if (reason !== undefined) record.state.reason = reason;
+        // Promote the pending note recorded after the last dispatch (the
+        // integrate-conflict / review-reject ordering, where the note lands
+        // before node_failed). With no pending note this failure has no
+        // note yet: drop any earlier failure's note so only the latest
+        // failure is ever quoted; a note appended after node_failed (the
+        // provider/verdict ordering) sets it below.
+        if (record.state.pendingFailureNote !== undefined) {
+          record.state.lastFailureNote = record.state.pendingFailureNote;
+        } else {
+          delete record.state.lastFailureNote;
+        }
+        delete record.state.pendingFailureNote;
       }
       break;
     }
-    case 'note_added':
+    case 'note_added': {
+      const { nodeId, text } = payload as { nodeId?: string; text?: string };
+      if (nodeId !== undefined && typeof text === 'string') {
+        const record = state.nodes[nodeId];
+        if (record) {
+          record.state.pendingFailureNote = text;
+          if (record.state.state === 'failed') record.state.lastFailureNote = text;
+        }
+      }
       break;
+    }
     case 'nudge_sent':
       break;
     case 'degradation': {
@@ -142,6 +173,7 @@ function apply(state: RunState, event: LedgerEvent): void {
         const name = record.state.state;
         if (name !== 'done' && name !== 'failed' && name !== 'skipped' && name !== 'cancelled') {
           record.state.state = 'cancelled';
+          delete record.state.pendingFailureNote;
         }
       }
       break;

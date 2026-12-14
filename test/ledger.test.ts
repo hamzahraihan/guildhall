@@ -149,6 +149,136 @@ describe('fold', () => {
     expect(fold([ev('run_started', { quest: false })]).quest).toBeUndefined();
   });
 
+  it('lastFailureNote: note before node_failed promotes on failure (integrate/review ordering)', () => {
+    seq = 0;
+    const events: LedgerEvent[] = [
+      ev('run_started', {}),
+      ev('node_added', { spec: spec('a'), fingerprint: 'f-a' }),
+      ev('node_ready', { id: 'a' }),
+      ev('node_dispatched', { id: 'a', sessionID: 's1', attempt: 1 }),
+      ev('note_added', { nodeId: 'a', text: 'review rejected by arbiter: wrong file' }),
+      ev('node_failed', { id: 'a', reason: 'failed' }),
+    ];
+    expect(fold(events).nodes.a!.state.lastFailureNote).toBe('review rejected by arbiter: wrong file');
+  });
+
+  it('lastFailureNote: note after node_failed sets it directly (provider/verdict ordering), latest only', () => {
+    seq = 0;
+    const events: LedgerEvent[] = [
+      ev('run_started', {}),
+      ev('node_added', { spec: spec('a'), fingerprint: 'f-a' }),
+      ev('node_ready', { id: 'a' }),
+      ev('node_dispatched', { id: 'a', sessionID: 's1', attempt: 1 }),
+      ev('node_reported', { id: 'a' }),
+      ev('note_added', { nodeId: 'a', text: 'worker summary' }),
+      ev('node_failed', { id: 'a', reason: 'failed' }),
+      ev('note_added', { nodeId: 'a', text: 'done command exited 1; output: done.log' }),
+    ];
+    // The verdict note after node_failed overwrites the promoted summary.
+    expect(fold(events).nodes.a!.state.lastFailureNote).toBe('done command exited 1; output: done.log');
+  });
+
+  it('lastFailureNote survives prefix-resume at every split point', () => {
+    seq = 0;
+    const events: LedgerEvent[] = [
+      ev('run_started', {}),
+      ev('node_added', { spec: spec('a'), fingerprint: 'f-a' }),
+      ev('node_ready', { id: 'a' }),
+      ev('node_dispatched', { id: 'a', sessionID: 's1', attempt: 1 }),
+      ev('note_added', { nodeId: 'a', text: 'integrate conflict merging x: src/a.ts' }),
+      ev('node_failed', { id: 'a', reason: 'failed' }),
+      ev('node_ready', { id: 'a' }),
+      ev('node_dispatched', { id: 'a', sessionID: 's2', attempt: 2 }),
+      ev('note_added', { nodeId: 'a', text: 'worker summary two' }),
+      ev('node_failed', { id: 'a', reason: 'provider' }),
+      ev('note_added', { nodeId: 'a', text: 'provider error: 429 rate limited' }),
+    ];
+    const all = fold(events);
+    expect(all.nodes.a!.state.lastFailureNote).toBe('provider error: 429 rate limited');
+    for (let k = 0; k <= events.length; k += 1) {
+      const resumed = fold(events.slice(k), fold(events.slice(0, k)));
+      expect(resumed).toEqual(all);
+    }
+  });
+
+  it('lastFailureNote survives a store snapshot taken between the note and the failure', () => {
+    const dir = join(tempDir(), 'run-lastfailure');
+    const store = LedgerStore.open({ dir, runId: 'run-lastfailure', snapshotEvery: 100 });
+    store.append('run_started', {});
+    store.append('node_added', { spec: spec('a'), fingerprint: 'f-a' });
+    store.append('node_ready', { id: 'a' });
+    store.append('node_dispatched', { id: 'a', sessionID: 's1', attempt: 1 });
+    store.append('note_added', { nodeId: 'a', text: 'review rejected by arbiter: nope' });
+    store.snapshot();
+    const reopened = LedgerStore.open({ dir, runId: 'run-lastfailure' });
+    reopened.append('node_failed', { id: 'a', reason: 'failed' });
+    expect(LedgerStore.open({ dir, runId: 'run-lastfailure' }).fold().nodes.a!.state.lastFailureNote).toBe(
+      'review rejected by arbiter: nope',
+    );
+    // An old snapshot without the field folds from the tail as before.
+    const legacy = fold([
+      ev('node_added', { spec: spec('b'), fingerprint: 'f-b' }),
+      ev('node_ready', { id: 'b' }),
+      ev('node_failed', { id: 'b', reason: 'failed' }),
+    ]);
+    expect(legacy.nodes.b!.state.lastFailureNote).toBeUndefined();
+  });
+
+  it('lastFailureNote is cleared when an unfinished node is amended', () => {
+    seq = 0;
+    const events: LedgerEvent[] = [
+      ev('run_started', {}),
+      ev('node_added', { spec: spec('a'), fingerprint: 'f1' }),
+      ev('node_ready', { id: 'a' }),
+      ev('node_dispatched', { id: 'a', sessionID: 's1', attempt: 1 }),
+      ev('node_failed', { id: 'a', reason: 'provider' }),
+      ev('note_added', { nodeId: 'a', text: 'provider error: boom' }),
+      ev('node_amended', { spec: spec('a', { goal: 'changed' }), fingerprint: 'f2' }),
+    ];
+    const state = fold(events).nodes.a!.state;
+    expect(state.state).toBe('pending');
+    expect(state.lastFailureNote).toBeUndefined();
+  });
+
+  it('a worker summary note followed by node_done does not become lastFailureNote', () => {
+    seq = 0;
+    const events: LedgerEvent[] = [
+      ev('run_started', {}),
+      ev('node_added', { spec: spec('a'), fingerprint: 'f-a' }),
+      ev('node_ready', { id: 'a' }),
+      ev('node_dispatched', { id: 'a', sessionID: 's1', attempt: 1 }),
+      ev('node_reported', { id: 'a' }),
+      ev('note_added', { nodeId: 'a', text: 'worker summary of success' }),
+      ev('node_done', { id: 'a' }),
+    ];
+    expect(fold(events).nodes.a!.state.lastFailureNote).toBeUndefined();
+  });
+
+  it('node_dispatched does not clear lastFailureNote (the brief is handed out around dispatch)', () => {
+    seq = 0;
+    const events: LedgerEvent[] = [
+      ev('run_started', {}),
+      ev('node_added', { spec: spec('a'), fingerprint: 'f-a' }),
+      ev('node_ready', { id: 'a' }),
+      ev('node_dispatched', { id: 'a', sessionID: 's1', attempt: 1 }),
+      ev('node_failed', { id: 'a', reason: 'provider' }),
+      ev('note_added', { nodeId: 'a', text: 'provider error: boom' }),
+      ev('node_ready', { id: 'a' }),
+      ev('node_dispatched', { id: 'a', sessionID: 's2', attempt: 2 }),
+    ];
+    const state = fold(events).nodes.a!.state;
+    expect(state.attempts).toBe(2);
+    expect(state.lastFailureNote).toBe('provider error: boom');
+    // A summary note on the retry that then succeeds must not overwrite it.
+    const succeeded = fold([
+      ...events,
+      ev('node_reported', { id: 'a' }),
+      ev('note_added', { nodeId: 'a', text: 'retry summary' }),
+      ev('node_done', { id: 'a' }),
+    ]);
+    expect(succeeded.nodes.a!.state.lastFailureNote).toBe('provider error: boom');
+  });
+
   it('run_epoch reopens a finished run as a new execution without touching node state', () => {
     seq = 0;
     const finished: LedgerEvent[] = [

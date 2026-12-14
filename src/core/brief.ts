@@ -25,7 +25,23 @@ export interface BriefInput {
   readonly workspaceRoot: string;
   readonly runDir: string;
   readonly notes?: readonly BriefNote[];
+  /**
+   * Prior-attempt failure (backlog #4), handed out only on a retry
+   * (`attempt >= 1`): the attempt count so far, its failure reason, and
+   * the latest failure note when one was recorded. Rendered between
+   * Constraints and the dependency inputs as an untrusted data block;
+   * highest priority under the brief budget (dependency blocks drop
+   * first, this section stays).
+   */
+  readonly retry?: {
+    readonly attempt: number;
+    readonly reason: string;
+    readonly note?: string;
+  };
 }
+
+/** Cap for the prior-failure note inside a retry brief (tighter than a dependency note). */
+const RETRY_NOTE_MAX_TOKENS = 150;
 
 /** The fixed line docs/spec.md section 6 requires before every data block. */
 export const DATA_BLOCK_WARNING =
@@ -61,9 +77,29 @@ export function composeBrief(input: BriefInput): string {
     'Never claim done without evidence; the orchestrator runs the done command itself.',
   ];
 
+  // Retry section (backlog #4): emitted only when attempt >= 1, between
+  // Constraints and the dependency inputs. With a note it is an untrusted
+  // data block like every other carried-over text; without one it is a
+  // reason-only section. It is never dropped by the budget pass below.
+  const retrySection: string[] = [];
+  if (input.retry && input.retry.attempt >= 1) {
+    // `head` already ends with a blank line; close the section with one too.
+    retrySection.push(`## Previous attempt (attempt ${input.retry.attempt}, failed: ${input.retry.reason})`);
+    if (input.retry.note) {
+      retrySection.push(
+        `<data source="${node.id}/attempt-${input.retry.attempt}" kind="prior-failure">`,
+        DATA_BLOCK_WARNING,
+        capNote(input.retry.note, RETRY_NOTE_MAX_TOKENS),
+        '</data>',
+      );
+    }
+    retrySection.push('');
+  }
+
   const assemble = (blocks: readonly string[], omitted: boolean): string =>
     [
       ...head,
+      ...retrySection,
       ...(blocks.length > 0 || omitted
         ? ['## Inputs from dependencies', ...blocks, ...(omitted ? ['', OMITTED_NOTICE] : [])]
         : []),
@@ -77,6 +113,8 @@ export function composeBrief(input: BriefInput): string {
   );
   let omitted = false;
   let text = assemble(blocks, omitted);
+  // Budget dropping removes dependency blocks from the end first; the retry
+  // section is not a droppable block and survives every pass.
   while (estimateTokens(text) > BRIEF_MAX_TOKENS && blocks.length > 0) {
     blocks = blocks.slice(0, -1);
     omitted = true;

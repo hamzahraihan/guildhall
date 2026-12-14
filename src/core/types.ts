@@ -73,6 +73,23 @@ export interface NodeState {
   tokens: number;
   /** Fingerprint of the spec the state was accepted for. */
   fingerprint?: string;
+  /**
+   * The latest failure note for this node (backlog #4): the last `note_added`
+   * that explains a `node_failed`, folded so a retry brief can quote it.
+   * Optional for snapshot compatibility: an old snapshot without it folds
+   * from the tail as before (the note is simply unavailable until the next
+   * failure records one).
+   */
+  lastFailureNote?: string;
+  /**
+   * Fold-internal pending note: the latest `note_added` for this node since
+   * its last dispatch, not yet promoted. It becomes `lastFailureNote` only
+   * on `node_failed`; a successful outcome discards it. Carried in the state
+   * (and snapshots) so a prefix-resume split between the note and the
+   * failure folds identically to a whole-ledger fold. Cleared when the
+   * promotion or discard happens, so settled states stay clean.
+   */
+  pendingFailureNote?: string;
 }
 
 /** One node's spec plus its current state. */

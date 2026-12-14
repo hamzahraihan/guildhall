@@ -1062,6 +1062,43 @@ describe('fallback advance on provider failures (diagnose-fallback)', () => {
     }
   });
 
+  it('re-briefs a provider-failed node with the provider error note (backlog #4)', { timeout: 30_000 }, async () => {
+    const h = await hostHarness(AGENT_CHAIN_CONFIG);
+    try {
+      expect((await h.graph.execute({ action: 'next' }, { sessionID: 'gm' })).output).toContain('ready: a');
+      const brief = await h.graph.execute({ action: 'brief', nodeId: 'a' }, { sessionID: 'gm' });
+      expect(brief.output).not.toContain('## Previous attempt');
+      const input: Record<string, unknown> = { prompt: brief.output };
+      await h.before({ tool: 'subagent', id: 'call1', sessionID: 'gm', agent: 'guildmaster', messageID: 'm1', input } as never);
+      await h.after({
+        tool: 'subagent',
+        id: 'call1',
+        sessionID: 'gm',
+        agent: 'guildmaster',
+        messageID: 'm1',
+        input,
+        status: 'error',
+        error: { type: 'ProviderError', status: 429, message: 'Free usage limit reached' },
+      } as never);
+      await until(() => h.fold().nodes.a!.state.state === 'failed');
+      expect(h.fold().nodes.a!.state.lastFailureNote).toContain('provider error:');
+
+      expect((await h.graph.execute({ action: 'next' }, { sessionID: 'gm' })).output).toContain('retry: a');
+      const brief2 = await h.graph.execute({ action: 'brief', nodeId: 'a' }, { sessionID: 'gm' });
+      expect(brief2.output).toContain('## Previous attempt (attempt 1, failed: provider)');
+      expect(brief2.output).toContain('<data source="a/attempt-1" kind="prior-failure">');
+      expect(brief2.output).toContain('provider error:');
+      expect(brief2.output).toContain('Free usage limit reached');
+      // The retry brief still parses for dispatch: node id, tier, plan.
+      const parsed = parseBriefPrompt(brief2.output);
+      expect(parsed?.nodeId).toBe('a');
+      expect(parsed?.role).toBe('construct');
+      expect(parsed?.tier).toBe('standard');
+    } finally {
+      h.stop();
+    }
+  });
+
   it('starts a fresh epoch when a finished run is re-executed', { timeout: 30_000 }, async () => {
     const h = await hostHarness(AGENT_CHAIN_CONFIG);
     try {
