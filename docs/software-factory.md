@@ -128,15 +128,17 @@ Standing constraints, as they stand today:
   its retry brief (a fresh tamper baseline still applies). There is no
   structured "correction" event or field (grep of `src/` for
   `correction`: none).
-- **Measurable-goal nodes — Partial.** Every node must carry a
-  non-empty `goal` string (`src/core/plan.ts:132-133`;
-  `src/core/types.ts:46`), and `done` is required unless the node is a
-  scout or `risk: high` (`src/core/types.ts:50-51`) — an exit-0 proxy
-  for "measurable". Skill guidance pushes one verifiable unit per node
-  with the narrowest check (`skills/to-graph/SKILL.md`). Exact gap:
-  `NodeSpec` (`src/core/types.ts:40-59`) has no metric/target/threshold
-  field and the parser performs no measurability check (grep of
-  `src/` and `skills/` for `measurable`: no matches).
+- **Measurable-goal nodes — Shipped (backlog #5).** Every node must
+  carry a non-empty `goal` string, and `done` is required unless the
+  node is a scout or `risk: high` — an exit-0 proxy for "measurable".
+  `NodeSpec` now carries optional advisory `metric`/`target`/
+  `threshold` strings (`target`/`threshold` require `metric`;
+  `threshold` must be operator-prefixed), parsed and trimmed by
+  `src/core/plan.ts` with no coercion. They are shown to the worker
+  and the Arbiter (the `Measure:` brief/review line) and included in
+  the fingerprint only when present, but never judged: `done` exit 0
+  remains the only gate. Skill guidance (`skills/to-graph/SKILL.md`)
+  tells planners when to set them.
 - **Verifiability probe — Not present.** Nothing pre-flights that a
   node's `done` command exists or passes on the baseline before
   dispatch; the parser checks presence, structure, and cycles only
@@ -282,7 +284,11 @@ v1.1.1, in the order the brief raises them:
    capped `prior-failure` data block; `guild_task` retries carry the
    prior error in memory only (no ledger there).
 5. Measurable-goal fields (metric/target/threshold) on `NodeSpec`
-   with a parser check — Partial (`goal` string + `done` only).
+   with a parser check — Shipped (backlog #5): optional advisory
+   strings, validated in the parser (`target`/`threshold` require
+   `metric`; `threshold` operator-prefixed), surfaced in worker and
+   review briefs and fingerprinted when present; `done` exit 0
+   remains the only gate.
 6. Verifiability probe: dry-run `done` on the baseline before
    dispatch — Shipped (backlog #6): attempt-1 only, default on; a
    baseline pass or policy refusal withholds the brief (node stays

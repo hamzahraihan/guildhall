@@ -24,6 +24,21 @@ nodes:
 \`\`\`
 `;
 
+const MEASURABLE_PLAN = `# Review plan
+
+\`\`\`guild-graph
+nodes:
+  - id: a
+    role: construct
+    goal: Build the thing with coverage.
+    writes: [src/**]
+    done: npm run test
+    metric: test coverage
+    target: 90%
+    threshold: ">= 90%"
+\`\`\`
+`;
+
 const HIGH_RISK_PLAN = `# Review plan
 
 \`\`\`guild-graph
@@ -114,6 +129,19 @@ describe('independent review (issue #10)', () => {
     expect(brief.output).toContain('action "review"');
     expect(brief.output).toContain('verdict "approve" or "reject"');
     expect(existsSync(join(deps.runDir, 'nodes', 'a', 'review.md'))).toBe(true);
+  });
+
+  it('surfaces the Measure line in the review brief after the done line', async () => {
+    const { deps, changed } = fixture(MEASURABLE_PLAN);
+    const { graph } = await flagNode(deps, changed);
+    const brief = await graph.execute({ action: 'brief', nodeId: 'a' }, { sessionID: 'arbiter-session' });
+    expect(brief.output).toContain('- Measure: test coverage; target: 90%; threshold: >= 90%');
+    // The review brief appends it after its own Done command line (the
+    // original brief block, which also carries it, appears earlier).
+    const doneLineIdx = brief.output.indexOf('Done command:');
+    const reviewMeasureIdx = brief.output.indexOf('- Measure:', doneLineIdx);
+    expect(doneLineIdx).toBeGreaterThanOrEqual(0);
+    expect(reviewMeasureIdx).toBeGreaterThan(doneLineIdx);
   });
 
   it('approve completes the node and finishes the run', async () => {

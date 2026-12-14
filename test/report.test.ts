@@ -91,6 +91,23 @@ describe('judgeReport', () => {
     expect(verdict).toMatchObject({ kind: 'failed', reason: 'failed', note: 'compiler error' });
   });
 
+  it('measurable-goal fields are advisory: a passing done still passes with a threshold set', () => {
+    const verdict = judgeReport(
+      input({ spec: spec({ metric: 'test coverage', target: '90%', threshold: '>= 90%' }) }),
+    );
+    expect(verdict).toEqual({ kind: 'done', needsReview: false });
+  });
+
+  it('measurable-goal fields are advisory: a failing done still fails despite a threshold set', () => {
+    const verdict = judgeReport(
+      input({
+        spec: spec({ metric: 'test coverage', target: '90%', threshold: '>= 90%' }),
+        done: { command: 'npm test', exitCode: 1, outputPath: 'done.log' },
+      }),
+    );
+    expect(verdict).toMatchObject({ kind: 'failed', reason: 'failed' });
+  });
+
   it('requires independent review for high risk and for nodes without done', () => {
     expect(judgeReport(input({ spec: spec({ risk: 'high' }) }))).toMatchObject({ kind: 'done', needsReview: true });
     expect(judgeReport({ ...withoutDone(input()), spec: specWithoutDone() })).toMatchObject({

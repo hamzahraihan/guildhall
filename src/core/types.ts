@@ -44,6 +44,14 @@ export interface NodeSpec {
   readonly dependsOn: readonly string[];
   readonly runWhen: RunWhen;
   readonly goal: string;
+  /**
+   * Measurable-goal criteria (backlog #5), advisory only: shown to the
+   * worker and the Arbiter, never judged. The `done` exit code remains the
+   * only gate. `target`/`threshold` require `metric`.
+   */
+  readonly metric?: string;
+  readonly target?: string;
+  readonly threshold?: string;
   /** Path to the full brief, expanded at dispatch. */
   readonly brief?: string;
   readonly inputs: readonly string[];

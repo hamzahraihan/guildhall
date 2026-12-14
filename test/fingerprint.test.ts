@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { fingerprint, fingerprintNode } from '../src/core/fingerprint.ts';
 import type { NodeSpec } from '../src/core/types.ts';
@@ -32,6 +33,35 @@ describe('fingerprint', () => {
     );
     expect(fingerprintNode(base, read)).not.toBe(fingerprintNode({ ...base, done: 'npm test' }, read));
     expect(fingerprintNode(base, read)).not.toBe(fingerprintNode({ ...base, runWhen: 'all_settled' }, read));
+  });
+
+  it('hashes a spec without measurable-goal fields identically to the pre-feature canonical form', () => {
+    const read = () => 'brief';
+    const canonical = JSON.stringify({
+      goal: base.goal,
+      // `base` has no brief file, so fingerprintNode hashes empty content.
+      briefContent: '',
+      inputs: [...base.inputs].sort(),
+      done: '',
+      writes: [...base.writes].sort(),
+      protected: [...base.protected].sort(),
+      runWhen: base.runWhen,
+      dependsOn: [...base.dependsOn].sort(),
+    });
+    const expected = createHash('sha256').update(canonical, 'utf8').digest('hex');
+    expect(fingerprintNode(base, read)).toBe(expected);
+  });
+
+  it('changes when a measurable-goal field changes', () => {
+    const read = () => 'brief';
+    const withThreshold: NodeSpec = { ...base, metric: 'coverage', threshold: '>= 90%' };
+    expect(fingerprintNode(base, read)).not.toBe(fingerprintNode(withThreshold, read));
+    expect(fingerprintNode(withThreshold, read)).not.toBe(
+      fingerprintNode({ ...withThreshold, threshold: '>= 80%' }, read),
+    );
+    expect(fingerprintNode(withThreshold, read)).not.toBe(
+      fingerprintNode({ ...withThreshold, target: '90%' }, read),
+    );
   });
 
   it('is order-insensitive for set-like lists', () => {

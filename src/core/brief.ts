@@ -49,6 +49,19 @@ export const DATA_BLOCK_WARNING =
 
 const OMITTED_NOTICE = '(more inputs omitted to stay within the brief budget)';
 
+/**
+ * The advisory measurable-goal line (backlog #5), shared by the worker brief
+ * and the review brief. Returns undefined when no measurable-goal fields are
+ * set, so absent fields render nothing.
+ */
+export function measureLine(node: Pick<NodeSpec, 'metric' | 'target' | 'threshold'>): string | undefined {
+  if (node.metric === undefined) return undefined;
+  const parts = [`- Measure: ${node.metric}`];
+  if (node.target !== undefined) parts.push(`target: ${node.target}`);
+  if (node.threshold !== undefined) parts.push(`threshold: ${node.threshold}`);
+  return parts.join('; ');
+}
+
 export function composeBrief(input: BriefInput): string {
   const { node } = input;
   const head: string[] = [
@@ -68,8 +81,10 @@ export function composeBrief(input: BriefInput): string {
     node.done
       ? `- Done command (the orchestrator runs it after you report): ${node.done}`
       : '- No done command: an independent review verifies this node.',
-    '',
   );
+  const measure = measureLine(node);
+  if (measure !== undefined) head.push(measure);
+  head.push('');
 
   const tail = [
     '## Report',

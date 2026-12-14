@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BRIEF_MAX_TOKENS, composeBrief, DATA_BLOCK_WARNING, NOTE_MAX_TOKENS } from '../src/core/brief.ts';
+import { BRIEF_MAX_TOKENS, composeBrief, DATA_BLOCK_WARNING, measureLine, NOTE_MAX_TOKENS } from '../src/core/brief.ts';
 import { estimateTokens } from '../src/core/notes.ts';
 import type { NodeSpec } from '../src/core/types.ts';
 
@@ -57,6 +57,35 @@ describe('composeBrief', () => {
     expect(brief).toContain(DATA_BLOCK_WARNING);
     expect(brief).toContain('The parser lives in src/core/plan.ts');
     expect(brief).toContain('</data>');
+  });
+
+  it('renders the Measure line with only the present parts', () => {
+    const brief = composeBrief({
+      node: node({ metric: 'test coverage', target: '90%', threshold: '>= 90%' }),
+      ...base,
+    });
+    expect(brief).toContain('- Measure: test coverage; target: 90%; threshold: >= 90%');
+    // After the done bullet, inside Constraints.
+    const doneIdx = brief.indexOf('- Done command');
+    const measureIdx = brief.indexOf('- Measure:');
+    const reportIdx = brief.indexOf('## Report');
+    expect(measureIdx).toBeGreaterThan(doneIdx);
+    expect(measureIdx).toBeLessThan(reportIdx);
+
+    const metricOnly = composeBrief({ node: node({ metric: 'latency' }), ...base });
+    expect(metricOnly).toContain('- Measure: latency\n');
+    expect(metricOnly).not.toContain('target:');
+    expect(metricOnly).not.toContain('threshold:');
+  });
+
+  it('omits the Measure line entirely when no measurable-goal fields are set', () => {
+    const brief = composeBrief({ node: node(), ...base });
+    expect(brief).not.toContain('- Measure:');
+    expect(measureLine({})).toBeUndefined();
+    expect(measureLine({ metric: 'coverage' })).toBe('- Measure: coverage');
+    expect(measureLine(node({ metric: 'coverage', threshold: '>= 80%' }))).toBe(
+      '- Measure: coverage; threshold: >= 80%',
+    );
   });
 
   it('caps each note and the whole brief', () => {

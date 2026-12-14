@@ -117,6 +117,83 @@ nodes:
     );
   });
 
+  it('parses measurable-goal fields through, trimmed', () => {
+    const plan = parsePlanYaml(`
+- id: n1
+  role: construct
+  goal: raise coverage
+  done: npm test
+  metric: "  test coverage  "
+  target: "90%"
+  threshold: ">= 90%"
+`);
+    const node = plan.nodes[0]!;
+    expect(node.metric).toBe('test coverage');
+    expect(node.target).toBe('90%');
+    expect(node.threshold).toBe('>= 90%');
+  });
+
+  it('leaves measurable-goal fields absent for old plans', () => {
+    const plan = parsePlanYaml(`- id: n1\n  role: construct\n  goal: x\n  done: npm test\n`);
+    const node = plan.nodes[0]!;
+    expect('metric' in node).toBe(false);
+    expect('target' in node).toBe(false);
+    expect('threshold' in node).toBe(false);
+    expect(node).toEqual({
+      id: 'n1',
+      role: 'construct',
+      tier: 'standard',
+      dependsOn: [],
+      runWhen: 'all_ok',
+      goal: 'x',
+      inputs: [],
+      writes: ['**'],
+      protected: [],
+      risk: 'low',
+      maxAttempts: 2,
+      done: 'npm test',
+    });
+  });
+
+  it('rejects non-string measurable-goal fields without coercion', () => {
+    expect(() =>
+      parsePlanYaml(`- id: n1\n  role: construct\n  goal: x\n  done: npm test\n  metric: 42\n`),
+    ).toThrow(/node n1: metric must be a non-empty string/);
+    expect(() =>
+      parsePlanYaml(
+        `- id: n1\n  role: construct\n  goal: x\n  done: npm test\n  metric: coverage\n  threshold: [x]\n`,
+      ),
+    ).toThrow(/node n1: threshold must be a non-empty string/);
+  });
+
+  it('rejects empty or whitespace-only measurable-goal fields', () => {
+    expect(() =>
+      parsePlanYaml(`- id: n1\n  role: construct\n  goal: x\n  done: npm test\n  metric: "   "\n`),
+    ).toThrow(/node n1: metric must be a non-empty string/);
+    expect(() =>
+      parsePlanYaml(
+        `- id: n1\n  role: construct\n  goal: x\n  done: npm test\n  metric: coverage\n  target: ""\n`,
+      ),
+    ).toThrow(/node n1: target must be a non-empty string/);
+  });
+
+  it('rejects target or threshold without metric', () => {
+    expect(() =>
+      parsePlanYaml(`- id: n1\n  role: construct\n  goal: x\n  done: npm test\n  target: 90%\n`),
+    ).toThrow(/node n1: target requires metric/);
+    expect(() =>
+      parsePlanYaml(`- id: n1\n  role: construct\n  goal: x\n  done: npm test\n  threshold: ">= 90%"\n`),
+    ).toThrow(/node n1: threshold requires metric/);
+  });
+
+  it('rejects a threshold without an operator prefix', () => {
+    expect(() =>
+      parsePlanYaml(
+        `- id: n1\n  role: construct\n  goal: x\n  done: npm test\n  metric: coverage\n  threshold: "90%"\n`,
+      ),
+    ).toThrow(/node n1: threshold must/);
+  });
+
   it('reports invalid YAML as a plan error', () => {
     expect(() => extractGraphBlock('```guild-graph\nnodes: [\n```')).not.toThrow();
     expect(() => parsePlanYaml('nodes: [')).toThrow(PlanError);

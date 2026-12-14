@@ -8,6 +8,14 @@ All notable changes to Guildhall are documented here, following
 
 ### Added
 
+- Advisory measurable-goal fields (backlog #5): nodes may carry
+  optional `metric`, `target` and operator-prefixed `threshold`
+  strings (`target`/`threshold` require `metric`; non-string or
+  empty values are rejected by the plan parser). They are shown to
+  the worker and the Arbiter as a `Measure:` line and included in
+  the node fingerprint only when present (existing hashes for plans
+  without them are unchanged), but they are never judged: the `done`
+  command's exit 0 remains the only gate.
 - Baseline verifiability probe (backlog #6), default on with no config
   flag: before a node's first brief the server dry-runs its `done`
   command on the untouched tree (attempt 1 only, same policy, scrubbed

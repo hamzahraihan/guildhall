@@ -22,7 +22,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { composeBrief, DATA_BLOCK_WARNING, type BriefNote } from '../core/brief.ts';
+import { composeBrief, DATA_BLOCK_WARNING, measureLine, type BriefNote } from '../core/brief.ts';
 import { isPlanName, planFilePath } from '../core/commands.ts';
 import type { Caps } from '../core/caps.ts';
 import type { GuildhallConfig } from '../core/config.ts';
@@ -1175,6 +1175,7 @@ async function reviewBriefFor(
     ? `Done command: \`${spec.done}\` - evidence in ${join(nodeDir, 'done.log')}`
     : 'Done command: none (this node had no done command)';
   const planLine = planName ? `\nPass plan: "${planName}" to guild_graph as well.` : '';
+  const measure = measureLine(spec);
   const text = [
     `# Review ${spec.id} (arbiter, deep tier)`,
     '',
@@ -1192,6 +1193,7 @@ async function reviewBriefFor(
     changed.length > 0 ? changed.map((path) => `- ${path}`).join('\n') : '(none recorded)',
     '',
     doneLine,
+    ...(measure !== undefined ? [measure] : []),
     '',
     'Inspect the changed files and the evidence yourself. Then record your verdict by calling guild_graph with action "review", this nodeId, verdict "approve" or "reject", and a summary of your reasons.',
   ].join('\n');

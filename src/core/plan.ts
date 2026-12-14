@@ -164,6 +164,31 @@ function normalizeNode(entry: unknown, index: number, issues: string[], limits: 
     issues.push(`${at}: maxTokens must be an integer >= 1 when set`);
   }
 
+  // Measurable-goal fields (backlog #5): advisory only, never judged. Each,
+  // when present, must be a non-empty-after-trim string (no coercion);
+  // target/threshold require metric; threshold is operator-prefixed.
+  const measurable = (field: 'metric' | 'target' | 'threshold'): string | undefined => {
+    const value = entry[field];
+    if (value === undefined) return undefined;
+    if (typeof value !== 'string' || value.trim() === '') {
+      issues.push(`${at}: ${field} must be a non-empty string`);
+      return undefined;
+    }
+    return value.trim();
+  };
+  const metric = measurable('metric');
+  const target = measurable('target');
+  const threshold = measurable('threshold');
+  if (entry.metric === undefined && entry.target !== undefined) {
+    issues.push(`${at}: target requires metric`);
+  }
+  if (entry.metric === undefined && entry.threshold !== undefined) {
+    issues.push(`${at}: threshold requires metric`);
+  }
+  if (threshold !== undefined && !/^(>=|<=|==|>|<)\s*\S+$/.test(threshold)) {
+    issues.push(`${at}: threshold must start with >=, <=, ==, > or < followed by a value`);
+  }
+
   if (issues.some((issue) => issue.startsWith(`${at}:`))) return undefined;
 
   const spec: NodeSpec = {
@@ -181,6 +206,9 @@ function normalizeNode(entry: unknown, index: number, issues: string[], limits: 
     ...(brief !== undefined ? { brief: brief as string } : {}),
     ...(done !== undefined ? { done: done as string } : {}),
     ...(maxTokens !== undefined ? { maxTokens: maxTokens as number } : {}),
+    ...(metric !== undefined ? { metric } : {}),
+    ...(target !== undefined ? { target } : {}),
+    ...(threshold !== undefined ? { threshold } : {}),
   };
   return spec;
 }

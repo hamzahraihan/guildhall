@@ -12,6 +12,9 @@ Status: draft. Items marked **default** are proposals to confirm. Items marked *
 | `dependsOn` | id[] | No cycles; unknown ids rejected. |
 | `runWhen` | `all_ok` (default), `all_settled`, `any_failed` | Cleanup and report nodes use `all_settled`. |
 | `goal` | string | One line. |
+| `metric` | string | Optional, advisory: what is measured (e.g. `test coverage`). Shown to the worker and the Arbiter; never judged - `done` exit 0 remains the only gate. |
+| `target` | string | Optional, advisory: the desired value of `metric` (e.g. `90%`). Requires `metric`. |
+| `threshold` | string | Optional, advisory: an operator-prefixed pass mark for `metric` (e.g. `>= 90%`). Requires `metric`. |
 | `brief` | path | File holding the full brief; expanded at dispatch. |
 | `inputs` | path[] | Artifacts from dependencies, by reference. |
 | `done` | command | Must exit 0. Required unless `risk: high` with review. |

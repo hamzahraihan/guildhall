@@ -40,6 +40,10 @@ _Avoid_: Cancelled (different state: stopped by the user)
 The full instruction document a node executes; the plan references it by path.
 _Avoid_: Prompt (a prompt is one message; the brief is the document)
 
+**Measurable goal**:
+A node's optional advisory `metric` (with optional `target` and operator-prefixed `threshold`) naming how its outcome could be measured. Shown to the worker and the reviewer, never judged: the `done` command's exit code remains the only gate.
+_Avoid_: Gate, verdict (the fields advise; they do not decide)
+
 **Report**:
 A node's structured result, submitted through the report tool. Treated as untrusted data.
 _Avoid_: Output, result
