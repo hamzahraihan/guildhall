@@ -8,15 +8,19 @@ import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { Plugin } from '@opencode/plugin';
 import { parseJsonc, type GuildhallConfig } from '../core/config.ts';
+import { agentModelChainFor, buildDispatchChain } from '../core/tiers.ts';
 import { InjectionGate } from '../core/gate.ts';
 import { loadGuildhallConfig } from './config.ts';
 import { installGuildCommands, type GuildCommandsOptions } from './commands.ts';
 import {
+  canonicalModelRef,
   classifyFailure,
   errorMessage,
   extractSessionID,
   hasAgentModelChains,
   hasTierChains,
+  isProviderRetryError,
+  nextUntriedModel,
   parseBackgroundTaskPrompt,
   parseBriefPrompt,
   resolveChainPick,
@@ -63,6 +67,13 @@ import {
   registerBundledSkills,
   type RegisterBundledSkillsResult,
 } from './skills.ts';
+import {
+  appendFallbackDebug,
+  fallbackBoundLabel,
+  fallbackDebugLogPath,
+  fallbackErrorDetail,
+  isConfiguredGuildhallAgent,
+} from './fallbackDebug.ts';
 
 /** Minimum host version verified in docs/m0-contract.md. */
 export const MINIMUM_HOST_VERSION = '2.4.3';
@@ -235,6 +246,12 @@ export interface GuildhallOptions {
    * stays silent and never blocks ledger writes.
    */
   notifications?: boolean;
+  /**
+   * Diagnostics log for the automatic model fallback investigation
+   * (see fallbackDebug.ts). Defaults to `<workspaceRoot>/.guild/fallback-debug.log`;
+   * tests inject a path under their temp workspace so they never touch the real one.
+   */
+  fallbackDebugPath?: string;
 }
 
 /**
@@ -399,6 +416,7 @@ export default Plugin.define({
     assertHostVersion(context.app.version);
     const options = context.options as GuildhallOptions;
     const workspaceRoot = context.location.directory;
+    const fallbackDebugPath = options.fallbackDebugPath ?? fallbackDebugLogPath(workspaceRoot);
     // guildhall.jsonc (project > global > defaults); plugin options below
     // override the same-named values. The integration toggles resolve the
     // optional providers: the git-worktree workspace (issue #12) and the
@@ -870,6 +888,191 @@ export default Plugin.define({
     await context.session.hook('model.request', (event) => {
       if (event.kind === 'compaction') markCompactedSession(compactedSessions, event.sessionID);
     });
+    // Automatic in-session fallback via the host retry hook: while the host
+    // retries a provider failure on the SAME model, steer it onto the next
+    // entry of the bound node's combined agent ++ tier chain with
+    // `session.switchModel`, so the chain fails over in-session instead of
+    // waiting for the terminal-failure nudge below. Bound node/task sessions
+    // use agent ++ tier; an UNBOUND session whose `retry.agent` names a
+    // configured Guildhall agent is a foreground retry and uses the agent
+    // chain only (no tier is known). Non-Guildhall/unknown agents return
+    // untouched, and only provider-side errors advance: request/content
+    // errors retry (or not) exactly as the host decided. The per-session
+    // tried set bounds the steering to at most chain-length switches per
+    // session; the graph nudge path stays the fallback for terminal
+    // failures. Assumption, unverified live: `switchModel` takes effect for
+    // the host's imminent retry in the same session (the SDK types promise
+    // the call, not the timing); a rejection or a ~2s timeout is swallowed,
+    // never thrown into the host's retry loop. Bounded diagnostics
+    // (fallbackDebug.ts) log one JSON line per hook invocation so a live run
+    // can tell a hook that never fired from one that skipped or failed.
+    const MAX_RETRY_TRIED_SESSIONS = 128;
+    const retryTriedModels = new Map<string, Set<string>>();
+    await context.session.hook('retry', async (retry) => {
+      const initialDecision: unknown = (() => {
+        try {
+          return JSON.parse(JSON.stringify(retry.decision ?? null)) as unknown;
+        } catch {
+          return retry.decision ?? null;
+        }
+      })();
+      let boundLabel: string | null = null;
+      let agentForLog: string | null = null;
+      let modelForLog: string | null = null;
+      let chainLenForLog = 0;
+      let nextModelForLog: string | null = null;
+      let triedForLog: Set<string> | undefined;
+      let switchOutcome = 'skip:unhandled';
+      let logged = false;
+      const logRetry = (): void => {
+        if (logged) return;
+        logged = true;
+        const detail = fallbackErrorDetail(retry.error);
+        const triedSet = triedForLog ?? retryTriedModels.get(retry.sessionID);
+        appendFallbackDebug(fallbackDebugPath, {
+          ts: new Date().toISOString(),
+          where: 'retry-hook',
+          sessionID: retry.sessionID,
+          agent: agentForLog,
+          model: modelForLog,
+          errorType: detail.errorType,
+          errorMessage: detail.errorMessage,
+          decision: initialDecision,
+          bound: boundLabel,
+          chainLen: chainLenForLog,
+          tried: triedSet ? [...triedSet] : [],
+          nextModel: nextModelForLog,
+          switch: switchOutcome,
+          decisionAfter: (() => {
+            try {
+              return JSON.parse(JSON.stringify(retry.decision ?? null)) as unknown;
+            } catch {
+              return retry.decision ?? null;
+            }
+          })(),
+        });
+      };
+      try {
+        const binding = tracker.resolve(retry.sessionID);
+        boundLabel = fallbackBoundLabel(binding);
+        agentForLog = binding?.agent ?? (retry.agent ? String(retry.agent) : null);
+        try {
+          modelForLog = retry.model ? canonicalModelRef(retry.model) : null;
+        } catch {
+          modelForLog = null;
+        }
+        if (!isProviderRetryError(retry.error)) {
+          switchOutcome = 'skip:non-provider-error';
+          logRetry();
+          return;
+        }
+        // Live config, the same holder execute.before resolves chains from
+        // (toolDeps.guildhallConfig is refreshed by the config poll), never
+        // the setup-time snapshot.
+        const liveConfig = toolDeps.guildhallConfig;
+        if (!liveConfig) {
+          switchOutcome = 'skip:no-config';
+          logRetry();
+          return;
+        }
+        let chain: ReturnType<typeof buildDispatchChain>;
+        if (binding) {
+          const agentChain = binding.agent ? agentModelChainFor(liveConfig, binding.agent) : undefined;
+          chain = buildDispatchChain(agentChain, liveConfig.tiers?.[binding.tier]);
+        } else {
+          const retryAgent = retry.agent ? String(retry.agent) : undefined;
+          if (!isConfiguredGuildhallAgent(liveConfig, retryAgent)) {
+            switchOutcome = 'skip:unbound-unknown-agent';
+            logRetry();
+            return;
+          }
+          const agentChain = retryAgent ? agentModelChainFor(liveConfig, retryAgent) : undefined;
+          chain = buildDispatchChain(agentChain, undefined);
+        }
+        chainLenForLog = chain.models.length;
+        if (chain.models.length === 0) {
+          switchOutcome = 'skip:empty-chain';
+          logRetry();
+          return;
+        }
+        let tried = retryTriedModels.get(retry.sessionID);
+        if (tried) {
+          // Refresh the eviction position: least-recently-steered evicts first.
+          retryTriedModels.delete(retry.sessionID);
+        } else {
+          tried = new Set<string>();
+        }
+        retryTriedModels.set(retry.sessionID, tried);
+        triedForLog = tried;
+        while (retryTriedModels.size > MAX_RETRY_TRIED_SESSIONS) {
+          const oldest = retryTriedModels.keys().next().value;
+          if (oldest === undefined) break;
+          retryTriedModels.delete(oldest);
+        }
+        if (binding?.model) tried.add(binding.model);
+        tried.add(canonicalModelRef(retry.model));
+        const next = nextUntriedModel(chain.models, tried);
+        if (!next) {
+          switchOutcome = 'skip:exhausted-chain';
+          logRetry();
+          return;
+        }
+        nextModelForLog = next;
+        tried.add(next);
+        const ref = parseModelRef(next);
+        if (!ref || !ref.providerID || !ref.id) {
+          switchOutcome = 'skip:invalid-model-ref';
+          logRetry();
+          return;
+        }
+        const sessionDomain = context.session as unknown as {
+          switchModel?: (input: {
+            sessionID: string;
+            model: { providerID: string; id: string; variant?: string };
+          }) => Promise<unknown>;
+        };
+        if (typeof sessionDomain.switchModel !== 'function') {
+          switchOutcome = 'skip:no-switch-model';
+          logRetry();
+          return;
+        }
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([
+            sessionDomain.switchModel({ sessionID: retry.sessionID, model: ref }),
+            new Promise<never>((_resolve, reject) => {
+              timer = setTimeout(() => reject(new Error('switchModel timed out')), 2000);
+            }),
+          ]);
+        } catch (switchError) {
+          // A failed/slow switch must never hang or throw into the retry
+          // hook; the host's own decision (kept untouched) still applies.
+          switchOutcome = `error:${switchError instanceof Error ? switchError.message : String(switchError)}`;
+          logRetry();
+          return;
+        } finally {
+          if (timer !== undefined) clearTimeout(timer);
+        }
+        switchOutcome = 'ok';
+        if (binding) binding.model = next;
+        // Steered onto a fresh model: if the host had decided not to retry,
+        // let it retry once on the new model. A host retry decision (with
+        // its own delay) is left untouched.
+        if (!retry.decision.retry) {
+          retry.decision = { retry: true, delay: 500 };
+        }
+        logRetry();
+      } catch (error) {
+        if (switchOutcome === 'skip:unhandled') {
+          switchOutcome = `error:${error instanceof Error ? error.message : String(error)}`;
+        }
+        try {
+          logRetry();
+        } catch {
+          // Never throw into the host retry loop.
+        }
+      }
+    });
     await context.session.hook('prompt', (input) => {
       if (!compactedSessions.delete(input.sessionID)) return;
       const pointer = compactionPointer(toolDeps, tracker, input.sessionID);
@@ -896,6 +1099,7 @@ export default Plugin.define({
             if (typeof sessionID !== 'string' || sessionID === '') continue;
             compactedSessions.delete(sessionID);
             questSessions.release(sessionID);
+            retryTriedModels.delete(sessionID);
           }
         } catch {
           // Stream ended or the host is shutting down; the caps bound both
@@ -932,8 +1136,59 @@ export default Plugin.define({
         // Best effort: the ledger failure mark is the durable record.
       }
     };
-    const handleExecutionFailure = async (sessionID: string, error: unknown): Promise<void> => {
+    // Bounded diagnostics for a terminal execution failure (fallbackDebug.ts):
+    // one `exec-failed` line per `session.execution.failed` event. The orphan
+    // branch in the event loop logs with `skip:orphan-buffered` and the replay
+    // on bind passes `skipDebug`, so each event still yields exactly one line.
+    const logExecutionFailureDebug = (
+      sessionID: string,
+      error: unknown,
+      binding: DispatchBinding | undefined,
+      switchOutcome: string,
+    ): void => {
+      try {
+        const detail = fallbackErrorDetail(error);
+        let chainLen = 0;
+        if (binding) {
+          try {
+            const liveConfig = toolDeps.guildhallConfig;
+            if (liveConfig) {
+              const agentChain = binding.agent ? agentModelChainFor(liveConfig, binding.agent) : undefined;
+              chainLen = buildDispatchChain(agentChain, liveConfig.tiers?.[binding.tier]).models.length;
+            }
+          } catch {
+            chainLen = 0;
+          }
+        }
+        appendFallbackDebug(fallbackDebugPath, {
+          ts: new Date().toISOString(),
+          where: 'exec-failed',
+          sessionID,
+          agent: binding?.agent ?? null,
+          model: binding?.model ?? null,
+          errorType: detail.errorType,
+          errorMessage: detail.errorMessage,
+          decision: null,
+          bound: fallbackBoundLabel(binding),
+          chainLen,
+          tried: [...(retryTriedModels.get(sessionID) ?? [])],
+          nextModel: null,
+          switch: switchOutcome,
+          decisionAfter: null,
+        });
+      } catch {
+        // appendFallbackDebug never throws; this guards the chain computation.
+      }
+    };
+    const handleExecutionFailure = async (
+      sessionID: string,
+      error: unknown,
+      opts?: { skipDebug?: boolean },
+    ): Promise<void> => {
       const binding = tracker.resolve(sessionID);
+      if (!opts?.skipDebug) {
+        logExecutionFailureDebug(sessionID, error, binding, binding ? 'skip:exec-failed' : 'skip:unbound');
+      }
       if (!binding) return;
       if (binding.taskId) {
         await failBackgroundTask(toolDeps, toolsState, { sessionID, message: errorMessage(error) });
@@ -973,7 +1228,8 @@ export default Plugin.define({
       if (!orphanFailures.has(sessionID)) return;
       const error = orphanFailures.get(sessionID);
       orphanFailures.delete(sessionID);
-      await handleExecutionFailure(sessionID, error);
+      // Already logged as `skip:orphan-buffered` when the event arrived.
+      await handleExecutionFailure(sessionID, error, { skipDebug: true });
     };
     // Tier-chain fallback (issue #7) and done-command shell enforcement
     // (issue #8). The tracker hooks install unconditionally: binding a
@@ -1151,6 +1407,7 @@ export default Plugin.define({
             if (event.type !== 'session.execution.failed') continue;
             const error = event.data?.error ?? event.error;
             if (!tracker.resolve(sessionID)) {
+              logExecutionFailureDebug(sessionID, error, undefined, 'skip:orphan-buffered');
               bufferOrphanFailure(sessionID, error);
               continue;
             }

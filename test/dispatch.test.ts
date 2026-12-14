@@ -11,9 +11,12 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   TierDispatchTracker,
+  canonicalModelRef,
   classifyFailure,
   extractSessionID,
   hasAgentModelChains,
+  isProviderRetryError,
+  nextUntriedModel,
   parseBriefPrompt,
   resolveChainPick,
 } from '../src/adapter/dispatch.ts';
@@ -147,6 +150,43 @@ describe('brief parsing and session extraction', () => {
     // Releasing again is a no-op; live bindings stay resolvable.
     expect(tracker.releaseNode('a')).toEqual([]);
     expect(tracker.resolve('ses_b')?.nodeId).toBe('b');
+  });
+});
+
+describe('retry-hook model helpers', () => {
+  it('canonicalizes a host model ref to provider/model[#variant]', () => {
+    expect(canonicalModelRef({ providerID: 'opencode', id: 'big-pickle' })).toBe('opencode/big-pickle');
+    expect(canonicalModelRef({ providerID: 'anthropic', id: 'claude-x', variant: 'high' })).toBe(
+      'anthropic/claude-x#high',
+    );
+    // No provider id: the bare model id (bare chain entries in some configs).
+    expect(canonicalModelRef({ providerID: '', id: 'big-pickle' })).toBe('big-pickle');
+    expect(canonicalModelRef({ providerID: 'opencode', id: 'big-pickle', variant: '' })).toBe(
+      'opencode/big-pickle',
+    );
+  });
+
+  it('picks the first untried chain model, skipping tried entries', () => {
+    const models = ['opencode/a-model', 'opencode/b-model#low', 'opencode/c-model'];
+    expect(nextUntriedModel(models, new Set())).toBe('opencode/a-model');
+    expect(nextUntriedModel(models, new Set(['opencode/a-model']))).toBe('opencode/b-model#low');
+    expect(nextUntriedModel(models, new Set(['opencode/a-model', 'opencode/b-model#low']))).toBe(
+      'opencode/c-model',
+    );
+  });
+
+  it('returns undefined when the chain is exhausted for the session', () => {
+    expect(nextUntriedModel(['opencode/a-model'], new Set(['opencode/a-model']))).toBeUndefined();
+    expect(nextUntriedModel([], new Set())).toBeUndefined();
+  });
+
+  it('treats provider-namespaced and classified provider errors as provider-side only', () => {
+    expect(isProviderRetryError({ type: 'provider.rate_limit', message: 'slow down' })).toBe(true);
+    expect(isProviderRetryError({ type: 'ProviderError', status: 429, message: 'rate limited' })).toBe(true);
+    expect(isProviderRetryError({ type: 'request.invalid', message: 'invalid request' })).toBe(false);
+    expect(isProviderRetryError({ status: 400, message: 'invalid request' })).toBe(false);
+    expect(isProviderRetryError({ type: 'content.filtered', message: 'output blocked' })).toBe(false);
+    expect(isProviderRetryError(undefined)).toBe(false);
   });
 });
 

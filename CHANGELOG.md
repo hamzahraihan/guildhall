@@ -23,6 +23,16 @@ All notable changes to Guildhall are documented here, following
   an exhausted chain still refuses further dispatches. README and
   `docs/spec.md` section 7 now describe this orchestrator-mediated behavior
   instead of claiming an automatic retry.
+- Automatic in-session fallback via retry-hook model switching: a `retry`
+  session hook now steers provider failures on bound node sessions onto the
+  next entry of the combined agent ++ tier chain (`session.switchModel`,
+  bounded by an in-memory per-session tried set, a ~2s switch timeout, and
+  never throwing into the host retry loop), so per-agent fallback chains fail
+  over while the host retries instead of after a terminal failure. A host
+  `{retry:false}` decision flips to `{retry:true, delay:500}` only when a
+  switch onto an untried model succeeded; non-provider errors and unrelated
+  sessions are untouched. The existing graph-level nudge remains the fallback
+  for terminal failures.
 
 ## [1.2.0] - 2026-12-13
 

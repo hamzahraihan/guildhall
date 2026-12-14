@@ -27,6 +27,12 @@ import { installGuildCommands } from '../src/adapter/commands.ts';
 import { resolveGuildhallConfig } from '../src/core/config.ts';
 import { agentModelChainFor } from '../src/core/tiers.ts';
 import { QuestSessions, installQuestHook } from '../src/adapter/quest.ts';
+import {
+  appendFallbackDebug,
+  FALLBACK_DEBUG_MAX_BYTES,
+  fallbackDebugLogPath,
+  type FallbackDebugEntry,
+} from '../src/adapter/fallbackDebug.ts';
 import { LedgerStore } from '../src/core/ledger/store.ts';
 
 const PLAN = `# Demo plan
@@ -698,6 +704,327 @@ describe('adapter tools', () => {
       cleanup?.();
     }
   }, 30_000);
+
+  describe('retry-hook automatic fallback', () => {
+    type RetryDecision = { retry: false } | { retry: true; delay: number };
+    interface RetryEvent {
+      sessionID: string;
+      agent: string;
+      model: { providerID: string; id: string; variant?: string };
+      error: unknown;
+      attempt: number;
+      decision: RetryDecision;
+    }
+    interface SwitchCall {
+      sessionID: string;
+      model: unknown;
+    }
+
+    const AGENT_CHAIN_CONFIG = JSON.stringify({
+      integrations: { sandbox: 'off' },
+      agents: { construct: { model: ['opencode/a-model', 'opencode/b-model#high', 'opencode/c-model'] } },
+    });
+    const SINGLE_MODEL_CONFIG = JSON.stringify({
+      integrations: { sandbox: 'off' },
+      agents: { construct: { model: ['opencode/a-model'] } },
+    });
+    const TIER_ONLY_CONFIG = JSON.stringify({
+      integrations: { sandbox: 'off' },
+      tiers: { standard: { models: ['opencode/t1-model', 'opencode/t2-model'] } },
+    });
+    const providerError = { type: 'provider.rate_limit', message: '429 rate limited' };
+
+    function retryEvent(
+      sessionID: string,
+      modelID: string,
+      decision: RetryDecision,
+      error: unknown = providerError,
+      variant?: string,
+      agent = 'construct',
+    ): RetryEvent {
+      return {
+        sessionID,
+        agent,
+        model: { providerID: 'opencode', id: modelID, ...(variant ? { variant } : {}) },
+        error,
+        attempt: 0,
+        decision,
+      };
+    }
+
+    const CUSTOM_CHAIN_CONFIG = JSON.stringify({
+      integrations: { sandbox: 'off' },
+      agents: {
+        'helper-x': {
+          description: 'Helper X: assists.',
+          system: 'You are Helper X. Assist.',
+          model: ['opencode/cx-a', 'opencode/cx-b'],
+        },
+      },
+    });
+
+    /** Fallback diagnostics lines written under a mock host's temp workspace. */
+    function readFallbackDebug(root: string): Array<Record<string, unknown>> {
+      const path = fallbackDebugLogPath(root);
+      if (!existsSync(path)) return [];
+      return readFileSync(path, 'utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+    }
+
+    /**
+     * Mock host capturing the session `retry` hook and a `switchModel` spy,
+     * with a real execute.before/after dispatch binding a child session.
+     */
+    async function retryHost(
+      configText: string,
+      switchImpl?: (input: SwitchCall) => Promise<unknown>,
+      opts?: { withEvents?: boolean },
+    ) {
+      const { root } = fixture();
+      writeFileSync(join(root, '.opencode', 'guildhall.jsonc'), configText, 'utf8');
+      const toolHooks = new Map<string, (event: never) => unknown>();
+      const sessionHooks = new Map<string, (event: never) => unknown>();
+      const switches: SwitchCall[] = [];
+      // Broadcast event stream (one queue per subscriber): the plugin opens
+      // separate subscriptions for session.deleted and session.execution.*.
+      const eventSubscribers = new Set<{ queue: unknown[]; wake?: () => void }>();
+      const pushEvent = (event: unknown) => {
+        for (const sub of eventSubscribers) {
+          sub.queue.push(event);
+          sub.wake?.();
+        }
+      };
+      const subscribe = () => {
+        const sub: { queue: unknown[]; wake?: () => void } = { queue: [] };
+        eventSubscribers.add(sub);
+        return (async function* () {
+          try {
+            for (;;) {
+              if (sub.queue.length === 0) {
+                await new Promise<void>((resolve) => {
+                  sub.wake = resolve;
+                });
+              }
+              const nextEvent = sub.queue.shift();
+              if (nextEvent === null) return;
+              yield nextEvent;
+            }
+          } finally {
+            eventSubscribers.delete(sub);
+          }
+        })();
+      };
+      const context = {
+        app: { version: '2.4.3' },
+        options: { runId: 'retry-fallback', agentPollMs: 0 },
+        location: { directory: root },
+        agent: { transform: () => ({ dispose() {} }) },
+        command: { transform: () => ({ dispose() {} }) },
+        session: {
+          hook: (name: string, callback: (event: never) => unknown) => {
+            sessionHooks.set(name, callback);
+            return { dispose() {} };
+          },
+          prompt: async () => undefined,
+          switchModel: async (input: SwitchCall) => {
+            switches.push(input);
+            if (switchImpl) await switchImpl(input);
+          },
+        },
+        tool: {
+          transform: () => ({ dispose() {} }),
+          hook: (name: string, callback: (event: never) => unknown) => {
+            toolHooks.set(name, callback);
+            return { dispose() {} };
+          },
+        },
+        shell: { hook: () => ({ dispose() {} }) },
+        ...(opts?.withEvents ? { event: { subscribe } } : {}),
+      };
+      const cleanup = (await plugin.setup(context as never)) as (() => void) | undefined;
+      const before = toolHooks.get('execute.before')!;
+      const after = toolHooks.get('execute.after')!;
+      let seq = 0;
+      const dispatch = async (childSessionID: string, agent?: string): Promise<Record<string, unknown>> => {
+        seq += 1;
+        const id = `retry-call-${seq}`;
+        const input: Record<string, unknown> = {
+          prompt: '# Task a (construct, standard tier)\nbody',
+          ...(agent ? { agent } : {}),
+        };
+        await before({
+          tool: 'subagent',
+          id,
+          sessionID: 'gm',
+          agent: 'guildmaster',
+          messageID: 'm1',
+          input,
+        } as never);
+        await after({
+          tool: 'subagent',
+          id,
+          sessionID: 'gm',
+          agent: 'guildmaster',
+          messageID: 'm1',
+          input,
+          status: 'completed',
+          result: { sessionID: childSessionID },
+        } as never);
+        return input;
+      };
+      return { dispatch, switches, cleanup, retryHook: sessionHooks.get('retry')!, root, pushEvent };
+    }
+
+    it('(a) provider error on a bound node switches to the next chain entry and keeps a host retry decision', async () => {
+      const h = await retryHost(AGENT_CHAIN_CONFIG);
+      try {
+        expect(h.retryHook).toBeDefined();
+        const input = await h.dispatch('ses_child', 'construct');
+        expect(input.model).toBe('opencode/a-model');
+        const event = retryEvent('ses_child', 'a-model', { retry: true, delay: 123 });
+        await h.retryHook(event as never);
+        expect(h.switches).toEqual([
+          { sessionID: 'ses_child', model: { providerID: 'opencode', id: 'b-model', variant: 'high' } },
+        ]);
+        expect(event.decision).toEqual({ retry: true, delay: 123 });
+      } finally {
+        h.cleanup?.();
+      }
+    });
+
+    it('(b) a second provider retry advances again (tried set)', async () => {
+      const h = await retryHost(AGENT_CHAIN_CONFIG);
+      try {
+        await h.dispatch('ses_child', 'construct');
+        await h.retryHook(retryEvent('ses_child', 'a-model', { retry: true, delay: 10 }) as never);
+        await h.retryHook(
+          retryEvent('ses_child', 'b-model', { retry: true, delay: 10 }, providerError, 'high') as never,
+        );
+        expect(h.switches.map((call) => call.model)).toEqual([
+          { providerID: 'opencode', id: 'b-model', variant: 'high' },
+          { providerID: 'opencode', id: 'c-model' },
+        ]);
+      } finally {
+        h.cleanup?.();
+      }
+    });
+
+    it('(c) provider error with host {retry:false} flips the decision to {retry:true, delay:500} when a next entry exists', async () => {
+      const h = await retryHost(AGENT_CHAIN_CONFIG);
+      try {
+        await h.dispatch('ses_child', 'construct');
+        const event = retryEvent('ses_child', 'a-model', { retry: false });
+        await h.retryHook(event as never);
+        expect(h.switches).toHaveLength(1);
+        expect(event.decision).toEqual({ retry: true, delay: 500 });
+      } finally {
+        h.cleanup?.();
+      }
+    });
+
+    it('(d) non-provider error: no switchModel, decision untouched', async () => {
+      const h = await retryHost(AGENT_CHAIN_CONFIG);
+      try {
+        await h.dispatch('ses_child', 'construct');
+        const event = retryEvent('ses_child', 'a-model', { retry: false }, {
+          type: 'request.invalid',
+          message: 'invalid request',
+        });
+        await h.retryHook(event as never);
+        expect(h.switches).toEqual([]);
+        expect(event.decision).toEqual({ retry: false });
+      } finally {
+        h.cleanup?.();
+      }
+    });
+
+    it('(e) unbound session with a configured agent: foreground retry switches to the next agent-chain entry and flips the decision', async () => {
+      const h = await retryHost(AGENT_CHAIN_CONFIG);
+      try {
+        await h.dispatch('ses_child', 'construct');
+        const event = retryEvent('ses_unknown', 'a-model', { retry: false });
+        await h.retryHook(event as never);
+        expect(h.switches).toEqual([
+          { sessionID: 'ses_unknown', model: { providerID: 'opencode', id: 'b-model', variant: 'high' } },
+        ]);
+        expect(event.decision).toEqual({ retry: true, delay: 500 });
+      } finally {
+        h.cleanup?.();
+      }
+    });
+
+    it('(e2) unbound session with an unknown agent: no switchModel, decision untouched', async () => {
+      const h = await retryHost(AGENT_CHAIN_CONFIG);
+      try {
+        const event = retryEvent('ses_unknown', 'a-model', { retry: false }, providerError, undefined, 'not-guildhall');
+        await h.retryHook(event as never);
+        expect(h.switches).toEqual([]);
+        expect(event.decision).toEqual({ retry: false });
+      } finally {
+        h.cleanup?.();
+      }
+    });
+
+    it('(f) exhausted chain: no switchModel, decision untouched', async () => {
+      const h = await retryHost(SINGLE_MODEL_CONFIG);
+      try {
+        const input = await h.dispatch('ses_child', 'construct');
+        expect(input.model).toBe('opencode/a-model');
+        const event = retryEvent('ses_child', 'a-model', { retry: false });
+        await h.retryHook(event as never);
+        expect(h.switches).toEqual([]);
+        expect(event.decision).toEqual({ retry: false });
+      } finally {
+        h.cleanup?.();
+      }
+    });
+
+    it('(g) no agent chain, tier chain only: uses the tier models', async () => {
+      const h = await retryHost(TIER_ONLY_CONFIG);
+      try {
+        const input = await h.dispatch('ses_child', 'construct');
+        expect(input.model).toBe('opencode/t1-model');
+        const event = retryEvent('ses_child', 't1-model', { retry: true, delay: 10 });
+        await h.retryHook(event as never);
+        expect(h.switches).toEqual([
+          { sessionID: 'ses_child', model: { providerID: 'opencode', id: 't2-model' } },
+        ]);
+        expect(event.decision).toEqual({ retry: true, delay: 10 });
+      } finally {
+        h.cleanup?.();
+      }
+    });
+
+    it('(h) switchModel rejection is swallowed (hook does not throw, decision untouched)', async () => {
+      const h = await retryHost(AGENT_CHAIN_CONFIG, async () => {
+        throw new Error('switch down');
+      });
+      try {
+        await h.dispatch('ses_child', 'construct');
+        const event = retryEvent('ses_child', 'a-model', { retry: false });
+        await expect(h.retryHook(event as never)).resolves.toBeUndefined();
+        expect(h.switches).toHaveLength(1);
+        expect(event.decision).toEqual({ retry: false });
+      } finally {
+        h.cleanup?.();
+      }
+    });
+
+    it('(h) switchModel timeout is swallowed (hook does not throw or hang)', { timeout: 30_000 }, async () => {
+      const h = await retryHost(AGENT_CHAIN_CONFIG, () => new Promise<unknown>(() => undefined));
+      try {
+        await h.dispatch('ses_child', 'construct');
+        const event = retryEvent('ses_child', 'a-model', { retry: true, delay: 10 });
+        await expect(h.retryHook(event as never)).resolves.toBeUndefined();
+        expect(h.switches).toHaveLength(1);
+        expect(event.decision).toEqual({ retry: true, delay: 10 });
+      } finally {
+        h.cleanup?.();
+      }
+    });
+  });
 
   describe('custom agents and prompt overrides', () => {
     /** Mock host capturing agent drafts, skill registrations and reloads. */

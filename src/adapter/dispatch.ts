@@ -281,6 +281,45 @@ export function classifyFailure(error: unknown): FailureKind {
   return 'other';
 }
 
+/** Host model reference (`Model.Ref`) as carried on a retry event. */
+export interface ModelRefLike {
+  readonly providerID: string;
+  readonly id: string;
+  readonly variant?: string | undefined;
+}
+
+/**
+ * Canonical `provider/model[#variant]` string for a host model ref — the
+ * form chain entries are stored in, so a ref and its chain entry compare
+ * equal in a tried set. A ref with no provider id canonicalizes to the
+ * bare model id (chain entries in some configs are bare ids).
+ */
+export function canonicalModelRef(model: ModelRefLike): string {
+  const bare = model.providerID ? `${model.providerID}/${model.id}` : model.id;
+  return model.variant ? `${bare}#${model.variant}` : bare;
+}
+
+/** First chain model not in `tried`, or undefined when none remains untried. */
+export function nextUntriedModel(models: readonly string[], tried: ReadonlySet<string>): string | undefined {
+  return models.find((model) => !tried.has(model));
+}
+
+/**
+ * True when a retry-event error is provider-side: classifyFailure's verdict,
+ * or a v2 error `type` under the `provider.` namespace (`SessionError.Error`
+ * carries `type`/`message`, and a namespaced provider type may carry no
+ * other provider signal). Request/content errors are never provider-side
+ * here unless classifyFailure already says so.
+ */
+export function isProviderRetryError(error: unknown): boolean {
+  if (classifyFailure(error) === 'provider') return true;
+  if (typeof error === 'object' && error !== null) {
+    const type = (error as { type?: unknown }).type;
+    if (typeof type === 'string' && type.startsWith('provider.')) return true;
+  }
+  return false;
+}
+
 export type Sleep = (ms: number) => Promise<void>;
 
 export const defaultSleep: Sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
