@@ -5,7 +5,7 @@ The vocabulary of planned work: the agents that run it, the nodes that make it u
 ## Language
 
 **Agent**:
-A registered OpenCode agent (Guildmaster, Scout, Construct, Cartographer, Arbiter) with its own session and model.
+A registered OpenCode agent (Guildmaster, Scout, Construct, Artificer, Chronicler, Arbiter; Cartographer opt-in) with its own session and model.
 _Avoid_: Subagent, assistant
 
 **Node**:
@@ -65,7 +65,7 @@ An independent check of a high-risk node's result by a separate read-only sessio
 _Avoid_: Test (gates are deterministic; review is judgment)
 
 **One-shot success**:
-A gate-proven settlement that succeeded on the first dispatch of its segment (segments restart at a run epoch or a fingerprint-changing amendment), with no failure before it. Reported per trust bucket in `guild_graph status`; v1 is report-only, with no threshold or promotion.
+A gate-proven settlement that succeeded on the first dispatch of its segment (segments restart at a run epoch or a fingerprint-changing amendment), with no failure before it. Reported per trust bucket in `guild_graph status`; the opt-in trust gate (`evaluateTrustGate`, `src/core/trust.ts:77-86`) withholds a brief when the configured `trust.minOneShotRate` is breached, reporting continues when the gate is unset, and there is still no graduation/promotion to unattended execution.
 _Avoid_: First-try pass (attempt numbers carry over epochs and amendments)
 
 **Gate layer**:
@@ -78,7 +78,7 @@ _Avoid_: Promoted script (nothing is promoted automatically)
 
 **Trust bucket**:
 The full key a one-shot rate accumulates under: plan/run name, node id, fingerprint, role, tier and risk. Only gate-proven settlements (direct or review-approved, with a passing gate result) enter it; arbiter-disabled, scout and no-`done` settlements never do.
-_Avoid_: Trust score (v1 reports counts, not a score)
+_Avoid_: Trust score (counts and rates accumulate here; the opt-in gate consumes the rate, it is not a graduation score)
 
 **Run**:
 One execution of a plan, identified by `runId`.
