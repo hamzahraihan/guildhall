@@ -41,6 +41,7 @@ describe('guildhall config defaults', () => {
       cartographer: false,
     });
     expect(config.integrations).toEqual({ sandbox: 'auto', workspace: 'auto' });
+    expect(config.triggers).toEqual({ enabled: false, tokenEnv: 'GUILDHALL_TRIGGER_TOKEN', pollMs: 2000 });
     expect(config.customAgents).toEqual({});
     expect(config.agentPrompts).toEqual({});
     expect(config.agentModels).toEqual({});
@@ -49,6 +50,43 @@ describe('guildhall config defaults', () => {
     expect(config.tiers.fast.models).toEqual([]);
     expect(config.tiers.standard.models).toEqual([]);
     expect(config.tiers.deep.models).toEqual([]);
+  });
+});
+
+describe('triggers config section', () => {
+  const resolve = (text: string) => resolveGuildhallConfig([{ source: 'c.jsonc', text }]);
+
+  it('resolves a configured triggers section', () => {
+    const { config } = resolve('{ "triggers": { "enabled": true, "tokenEnv": "MY_TOKEN", "pollMs": 500 } }');
+    expect(config.triggers).toEqual({ enabled: true, tokenEnv: 'MY_TOKEN', pollMs: 500 });
+  });
+
+  it('a preset can carry the triggers section', () => {
+    const { config } = resolve(
+      '{ "preset": "p", "presets": { "p": { "triggers": { "enabled": true } } } }',
+    );
+    expect(config.triggers).toEqual({ enabled: true, tokenEnv: 'GUILDHALL_TRIGGER_TOKEN', pollMs: 2000 });
+  });
+
+  it('bad enabled/tokenEnv/pollMs are ConfigErrors naming triggers.*', () => {
+    const cases: Array<[string, string]> = [
+      ['{ "triggers": { "enabled": "yes" } }', 'triggers.enabled'],
+      ['{ "triggers": { "tokenEnv": "lower-case" } }', 'triggers.tokenEnv'],
+      ['{ "triggers": { "tokenEnv": "1BAD" } }', 'triggers.tokenEnv'],
+      ['{ "triggers": { "pollMs": 100 } }', 'triggers.pollMs'],
+      ['{ "triggers": { "pollMs": 2.5 } }', 'triggers.pollMs'],
+      ['{ "triggers": "on" }', 'triggers'],
+    ];
+    for (const [text, key] of cases) {
+      let caught: unknown;
+      try {
+        resolve(text);
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(ConfigError);
+      expect((caught as ConfigError).issues.join(' ')).toContain(key);
+    }
   });
 });
 
@@ -1523,6 +1561,7 @@ describe('guildhall.schema.json parity with the core validator', () => {
     expect(sorted(Object.keys(defProperties('skills')))).toEqual(sorted(SKILL_GRANT_AGENTS));
     expect(sorted(Object.keys(defProperties('paths')))).toEqual(sorted(keySetContaining('plansDir')));
     expect(sorted(Object.keys(defProperties('ledger')))).toEqual(sorted(keySetContaining('snapshotEvery')));
+    expect(sorted(Object.keys(defProperties('trust')))).toEqual(sorted(keySetContaining('minOneShotRate')));
     expect(sorted(Object.keys(defProperties('integrations')))).toEqual(sorted(keySetContaining('workspace')));
   });
 
@@ -1534,6 +1573,7 @@ describe('guildhall.schema.json parity with the core validator', () => {
       'skills',
       'paths',
       'ledger',
+      'trust',
       'integrations',
       'presetEntry',
       'customAgent',
@@ -1621,6 +1661,14 @@ describe('guildhall.schema.json parity with the core validator', () => {
       description: expect.any(String),
       ...modelEntryObject,
     });
+  });
+
+  it('mirrors the trust gate ranges in $defs.trust (validator: 0<=rate<=1, positive-int samples)', () => {
+    const trust = defProperties('trust');
+    expect(trust['minOneShotRate']).toMatchObject({ type: 'number', minimum: 0, maximum: 1 });
+    expect(trust['minSamples']).toMatchObject({ type: 'integer', minimum: 1 });
+    expect(schema.properties['trust']).toEqual({ $ref: '#/$defs/trust' });
+    expect(defProperties('presetEntry')['trust']).toEqual({ $ref: '#/$defs/trust' });
   });
 
   it('accepts a $schema key in guildhall.jsonc without failing resolution', () => {

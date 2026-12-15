@@ -85,6 +85,12 @@ export interface CustomAgentDefinition {
   readonly enabled: boolean;
 }
 
+/** Opt-in trust gate (config `trust`): see `GuildhallConfig.trust`. */
+export interface TrustConfig {
+  readonly minOneShotRate?: number;
+  readonly minSamples?: number;
+}
+
 /** Prompt overrides for a built-in agent: `prompt` replaces its system prompt, `promptAppend` is appended after it. */
 export interface BuiltInAgentPromptOverride {
   readonly prompt?: string;
@@ -135,8 +141,25 @@ export interface GuildhallConfig {
   /** Plan and run directories, relative to the workspace root unless absolute. */
   readonly paths: { readonly plansDir: string; readonly runsDir: string };
   readonly ledger: { readonly snapshotEvery: number };
+  /**
+   * Opt-in trust gate (config `trust`, backlog #3): withhold briefs whose
+   * bucket one-shot rate is strictly below `minOneShotRate` once at least
+   * `minSamples` (default 5) settlements exist. Absent, or a rate of 0,
+   * preserves exact report-only behavior. Optional on the interface so
+   * hand-built fixtures keep compiling; absent stays observably absent.
+   */
+  readonly trust?: TrustConfig;
   /** `auto`, `off`, or a provider name. Providers land in issues #12/#13. */
   readonly integrations: { readonly sandbox: string; readonly workspace: string };
+  /**
+   * External-trigger intake (config `triggers`): signed file-delivered
+   * envelopes under `<workspace>/.guild/triggers/inbox/` may start a quest
+   * run from outside a session (core/trigger.ts). Setup-bound like the
+   * integration providers — enabling it live never starts the poller.
+   * Optional on the interface so hand-built fixtures keep compiling;
+   * resolution always populates it (disabled unless configured).
+   */
+  readonly triggers?: { readonly enabled: boolean; readonly tokenEnv: string; readonly pollMs: number };
   /** Active preset name (top-level `preset` or a programmatic override); absent when none is selected. */
   readonly preset?: string;
   /** Defined preset names (the `presets` map keys), sorted; empty when no preset is defined. */
@@ -221,7 +244,9 @@ const TOP_LEVEL_KEYS = new Set([
   'skills',
   'paths',
   'ledger',
+  'trust',
   'integrations',
+  'triggers',
   'preset',
   'presets',
 ]);
@@ -239,7 +264,9 @@ const PRESET_ENTRY_KEYS = new Set([
   'skills',
   'paths',
   'ledger',
+  'trust',
   'integrations',
+  'triggers',
   'extends',
 ]);
 
@@ -752,6 +779,31 @@ function validateConfigBody(
   const notifications = expectBoolean(value, 'notifications', p('notifications'), issues);
   if (notifications !== undefined) raw['notifications'] = notifications;
 
+  const triggers = expectSection(value, 'triggers', p('triggers'), issues);
+  if (triggers) {
+    warnUnknownKeys(triggers, new Set(['enabled', 'tokenEnv', 'pollMs']), p('triggers'), source, warnings);
+    const cleanTriggers: Raw = {};
+    const triggersEnabled = expectBoolean(triggers, 'enabled', `${p('triggers')}.enabled`, issues);
+    if (triggersEnabled !== undefined) cleanTriggers['enabled'] = triggersEnabled;
+    const tokenEnv = expectString(triggers, 'tokenEnv', `${p('triggers')}.tokenEnv`, issues);
+    if (tokenEnv !== undefined) {
+      if (!/^[A-Z_][A-Z0-9_]*$/.test(tokenEnv)) {
+        issues.push(`${p('triggers')}.tokenEnv: expected an env var name matching /^[A-Z_][A-Z0-9_]*$/, got ${JSON.stringify(tokenEnv)}`);
+      } else {
+        cleanTriggers['tokenEnv'] = tokenEnv;
+      }
+    }
+    const pollMs = positiveInt(triggers, 'pollMs', `${p('triggers')}.pollMs`, issues);
+    if (pollMs !== undefined) {
+      if (pollMs < 250) {
+        issues.push(`${p('triggers')}.pollMs: expected an integer >= 250, got ${pollMs}`);
+      } else {
+        cleanTriggers['pollMs'] = pollMs;
+      }
+    }
+    raw['triggers'] = cleanTriggers;
+  }
+
   const caps = expectSection(value, 'caps', p('caps'), issues);
   if (caps) {
     warnUnknownKeys(caps, new Set(['maxNodes', 'maxAttempts', 'maxTokens']), p('caps'), source, warnings);
@@ -949,6 +1001,25 @@ function validateConfigBody(
     warnUnknownKeys(ledger, new Set(['snapshotEvery']), p('ledger'), source, warnings);
     const parsed = positiveInt(ledger, 'snapshotEvery', `${p('ledger')}.snapshotEvery`, issues);
     if (parsed !== undefined) raw['ledger'] = { snapshotEvery: parsed };
+  }
+
+  const trust = expectSection(value, 'trust', p('trust'), issues);
+  if (trust) {
+    warnUnknownKeys(trust, new Set(['minOneShotRate', 'minSamples']), p('trust'), source, warnings);
+    const cleanTrust: Raw = {};
+    if (trust['minOneShotRate'] !== undefined) {
+      const rate = trust['minOneShotRate'];
+      if (typeof rate === 'number' && Number.isFinite(rate) && rate >= 0 && rate <= 1) {
+        cleanTrust['minOneShotRate'] = rate;
+      } else {
+        issues.push(
+          `${p('trust')}.minOneShotRate: expected a number between 0 and 1, got ${JSON.stringify(rate)}`,
+        );
+      }
+    }
+    const minSamples = positiveInt(trust, 'minSamples', `${p('trust')}.minSamples`, issues);
+    if (minSamples !== undefined) cleanTrust['minSamples'] = minSamples;
+    raw['trust'] = cleanTrust;
   }
 
   const integrations = expectSection(value, 'integrations', p('integrations'), issues);
@@ -1266,7 +1337,9 @@ function resolve(
   };
   const pathsRaw = isRecord(merged['paths']) ? merged['paths'] : {};
   const ledgerRaw = isRecord(merged['ledger']) ? merged['ledger'] : {};
+  const trustRaw = isRecord(merged['trust']) ? merged['trust'] : undefined;
   const integrationsRaw = isRecord(merged['integrations']) ? merged['integrations'] : {};
+  const triggersRaw = isRecord(merged['triggers']) ? merged['triggers'] : {};
 
   const config: {
     tiers: TierChains;
@@ -1284,7 +1357,9 @@ function resolve(
     skills: SkillGrants;
     paths: GuildhallConfig['paths'];
     ledger: GuildhallConfig['ledger'];
+    trust?: TrustConfig;
     integrations: GuildhallConfig['integrations'];
+    triggers: NonNullable<GuildhallConfig['triggers']>;
     preset?: string;
     presets: readonly string[];
   } = {
@@ -1319,8 +1394,19 @@ function resolve(
       sandbox: (integrationsRaw['sandbox'] as string | undefined) ?? 'auto',
       workspace: (integrationsRaw['workspace'] as string | undefined) ?? 'auto',
     },
+    triggers: {
+      enabled: (triggersRaw['enabled'] as boolean | undefined) ?? false,
+      tokenEnv: (triggersRaw['tokenEnv'] as string | undefined) ?? 'GUILDHALL_TRIGGER_TOKEN',
+      pollMs: (triggersRaw['pollMs'] as number | undefined) ?? 2000,
+    },
     presets: [...presetMeta.presetNames],
   };
+  if (trustRaw !== undefined) {
+    const trust: { minOneShotRate?: number; minSamples?: number } = {};
+    if (typeof trustRaw['minOneShotRate'] === 'number') trust.minOneShotRate = trustRaw['minOneShotRate'];
+    if (typeof trustRaw['minSamples'] === 'number') trust.minSamples = trustRaw['minSamples'];
+    config.trust = trust;
+  }
   if (typeof merged['shell'] === 'string') config.shell = merged['shell'];
   if (presetMeta.preset !== undefined) config.preset = presetMeta.preset;
   return config;

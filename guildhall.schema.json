@@ -38,7 +38,9 @@
     "skills": { "$ref": "#/$defs/skills" },
     "paths": { "$ref": "#/$defs/paths" },
     "ledger": { "$ref": "#/$defs/ledger" },
+    "trust": { "$ref": "#/$defs/trust" },
     "integrations": { "$ref": "#/$defs/integrations" },
+    "triggers": { "$ref": "#/$defs/triggers" },
     "preset": {
       "type": "string",
       "minLength": 1,
@@ -256,6 +258,24 @@
         "snapshotEvery": { "type": "integer", "minimum": 1 }
       }
     },
+    "trust": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Opt-in trust gate (backlog #3): withhold a node's brief when its bucket's gate-proven one-shot rate is strictly below minOneShotRate at >= minSamples settlements. Absent (or minOneShotRate 0) = gate off, report-only behavior unchanged.",
+      "properties": {
+        "minOneShotRate": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Minimum one-shot rate in [0, 1]; 0 disables the gate explicitly."
+        },
+        "minSamples": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Settlements required before the gate decides. Defaults to 5."
+        }
+      }
+    },
     "integrations": {
       "type": "object",
       "additionalProperties": false,
@@ -269,6 +289,24 @@
           "type": "string",
           "minLength": 1,
           "description": "\"auto\", \"off\", or a workspace provider name."
+        }
+      }
+    },
+    "triggers": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "External-trigger intake: signed envelope files dropped into .guild/triggers/inbox/ may start a quest run. Disabled by default; the HMAC secret is read from the env var named by tokenEnv (never from this file). Setup-bound: enabling takes a plugin reload.",
+      "properties": {
+        "enabled": { "type": "boolean", "description": "Start the trigger poller at plugin setup. Defaults to false." },
+        "tokenEnv": {
+          "type": "string",
+          "pattern": "^[A-Z_][A-Z0-9_]*$",
+          "description": "Env var holding the shared trigger HMAC secret. Defaults to GUILDHALL_TRIGGER_TOKEN."
+        },
+        "pollMs": {
+          "type": "integer",
+          "minimum": 250,
+          "description": "Inbox poll interval in milliseconds. Defaults to 2000."
         }
       }
     },
@@ -295,7 +333,9 @@
         "skills": { "$ref": "#/$defs/skills" },
         "paths": { "$ref": "#/$defs/paths" },
         "ledger": { "$ref": "#/$defs/ledger" },
+        "trust": { "$ref": "#/$defs/trust" },
         "integrations": { "$ref": "#/$defs/integrations" },
+        "triggers": { "$ref": "#/$defs/triggers" },
         "extends": { "type": "string", "minLength": 1 }
       }
     }
