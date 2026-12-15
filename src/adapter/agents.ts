@@ -72,7 +72,7 @@ export const GUILD_AGENTS: Readonly<Record<string, GuildAgentConfig>> = {
       'reviewed node is not done until the review approves it.',
       'If guild_graph reports the run read-only, another writer owns it: inspect with status',
       'but do not try to advance, brief, or report. If the run is stopped, say so and stop.',
-      'The user may halt the run at any time with /stop.',
+      'The user may halt the run at any time with /stop, or every run with /stop-all.',
       'When the user names a plan, pass that same name as "plan" on every guild_graph and',
       'guild_report call. If next reports nudged or failed (timeout) nodes, the worker stalled:',
       'stop and ask the user instead of redispatching blindly. A node failed (over_budget) is',

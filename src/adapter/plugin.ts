@@ -57,6 +57,7 @@ import {
   registeredCustomAgentIds,
   resolveRunDeps,
   stopRun,
+  stopAllRuns,
   trustGateRefusalForParsedBrief,
   type AgentPromptOverrideLike,
   type CustomAgentLike,
@@ -1240,6 +1241,7 @@ export default Plugin.define({
       plansDir,
       maxNodes: config.caps.maxNodes,
       stopRun: async (planName) => stopRun(toolDeps, toolsState, planName ? { plan: planName } : {}),
+      stopAllRuns: async () => stopAllRuns(toolDeps, toolsState),
       inject: injector,
       workspaceRoot,
       // /preset registers only when presets were defined at load; its
