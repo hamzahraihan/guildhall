@@ -58,7 +58,7 @@ nodes:
     tier: deep
     risk: high
     maxAttempts: 3
-    goal: "Add named preset profiles to guildhall.jsonc: a top-level presets map whose entries may extend another preset and override per-agent model pins, tier chains, agent toggles, done allowlist, and caps. Resolution merges the active preset over the base config into the same effective shape used today. Validation rejects unknown preset references, extends cycles, and bad values naming the offending key. Unit tests cover extends chains, precedence, cycle rejection, and that no-preset resolution is exactly as before. Standing constraints: free models only for live runs; Windows-primary pwsh/WSL; cold-start at most 3000 tokens (now 1604); core/ host-import-free; demos load from local checkout."
+    goal: "Add named preset profiles to guildhall.jsonc: a top-level presets map whose entries may extend another preset and override per-agent model pins, tier chains, agent toggles, done allowlist, and caps. Resolution merges the active preset over the base config into the same effective shape used today. Validation rejects unknown preset references, extends cycles, and bad values naming the offending key. Unit tests cover extends chains, precedence, cycle rejection, and that no-preset resolution is exactly as before. Recovery rerun 2026-12-11 after sandbox pin; resume from the existing worktree state. Standing constraints: free models only for live runs; Windows-primary pwsh/WSL; cold-start at most 3000 tokens (now 1604); core/ host-import-free; demos load from local checkout."
     writes: [src/core/config.ts, test/config.test.ts, docs/spec.md]
     done: npm run test
   - id: preset-switch
@@ -74,7 +74,7 @@ nodes:
     tier: deep
     risk: high
     maxAttempts: 3
-    goal: "Register the bundled skills (interview, to-graph, handoff) with the host skill domain so agents can load them. User skill directories (~/.config/opencode/skills and project .opencode/skills) shadow bundled skills by name. Add a guildhall.jsonc skills section for per-agent grants with defaults matching today's agent skill table. The cold-start counter must charge skill descriptions honestly and stay at or under 3000 tokens. Tests cover registration, shadowing, grants, and the budget gate. Standing constraints: free models only for live runs; Windows-primary pwsh/WSL; cold-start at most 3000 tokens (now 1604); core/ host-import-free; demos load from local checkout."
+    goal: "Register the bundled skills (interview, to-graph, handoff) with the host skill domain so agents can load them. User skill directories (~/.config/opencode/skills and project .opencode/skills) shadow bundled skills by name. Add a guildhall.jsonc skills section for per-agent grants with defaults matching today's agent skill table. The cold-start counter must charge skill descriptions honestly and stay at or under 3000 tokens. Tests cover registration, shadowing, grants, and the budget gate. Recovery rerun 2026-12-11 after sandbox pin; resume from the existing worktree state. Standing constraints: free models only for live runs; Windows-primary pwsh/WSL; cold-start at most 3000 tokens (now 1604); core/ host-import-free; demos load from local checkout."
     writes: [src/adapter/plugin.ts, src/adapter/skills.ts, src/core/config.ts, test/skills.test.ts]
     done: npm run test
   - id: skill-library
@@ -89,8 +89,8 @@ nodes:
     role: construct
     tier: standard
     maxAttempts: 2
-    goal: "Register two specialist agents in GUILD_AGENTS: designer (UI/UX lane, edit-scoped, subagent denied) and observer (vision lane, read-only, subagent denied, model chosen via existing per-agent model pins). Both appear in the sidebar AGENTS list with State toggles and default on like scout and construct. Tests cover registration and default-toggle behavior. Standing constraints: free models only for live runs; Windows-primary pwsh/WSL; cold-start at most 3000 tokens (now 1604); core/ host-import-free; demos load from local checkout."
-    writes: [src/adapter/agents.ts, test/adapter.test.ts, test/sidebar.test.ts, README.md]
+    goal: "Register two specialist agents in GUILD_AGENTS: designer (UI/UX lane, edit-scoped, subagent denied) and observer (vision lane, read-only, subagent denied, model chosen via existing per-agent model pins). Both appear in the sidebar AGENTS list with State toggles and default on like scout and construct. Tests cover registration and default-toggle behavior. Recovery rerun 2026-12-11 after sandbox pin; write set widened to include test/coldstart.test.ts, src/core/sidebar.ts, src/core/config.ts, src/adapter/tui.tsx; resume from the existing worktree state. Standing constraints: free models only for live runs; Windows-primary pwsh/WSL; cold-start at most 3000 tokens (now 1604); core/ host-import-free; demos load from local checkout."
+    writes: [src/adapter/agents.ts, test/adapter.test.ts, test/sidebar.test.ts, README.md, test/coldstart.test.ts, src/core/sidebar.ts, src/core/config.ts, src/adapter/tui.tsx]
     done: npm run test
   - id: background-tasks
     role: construct
@@ -112,8 +112,8 @@ nodes:
     role: construct
     tier: standard
     maxAttempts: 2
-    goal: "Surface lifecycle events with guarded host toasts: run finished, run failed, node failed with timeout, run stopped, and review pending. Add a notifications config toggle defaulting on; when off, nothing is shown. Toasts never throw and never block ledger writes. Mock-host tests cover each event firing and the disabled case staying silent. Standing constraints: free models only for live runs; Windows-primary pwsh/WSL; cold-start at most 3000 tokens (now 1604); core/ host-import-free; demos load from local checkout."
-    writes: [src/adapter/plugin.ts, src/adapter/tools.ts, test/adapter.test.ts]
+    goal: "Surface lifecycle events with guarded host toasts: run finished, run failed, node failed with timeout, run stopped, and review pending. Add a notifications config toggle defaulting on; when off, nothing is shown. Toasts never throw and never block ledger writes. Mock-host tests cover each event firing and the disabled case staying silent. Recovery rerun 2026-12-11 after sandbox pin; resume from the existing worktree state. The notifications toggle lives in guildhall.jsonc config (src/core/config.ts in scope). Standing constraints: free models only for live runs; Windows-primary pwsh/WSL; cold-start at most 3000 tokens (now 1604); core/ host-import-free; demos load from local checkout."
+    writes: [src/adapter/plugin.ts, src/adapter/tools.ts, src/core/config.ts, test/adapter.test.ts]
     done: npm run test
   - id: integrate-all
     role: integrate
