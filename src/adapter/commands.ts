@@ -35,6 +35,12 @@ export interface GuildCommandsOptions {
    */
   stopRun?: (planName?: string) => Promise<string>;
   /**
+   * Halts every Guildhall run immediately (`/stop-all`): interrupts their
+   * bound child sessions and records `run_stopped` per newly stopped run.
+   * Wired by the plugin like `stopRun`.
+   */
+  stopAllRuns?: () => Promise<string>;
+  /**
    * The gated injection path (launch hook 2, issue #11). When present,
    * command templates are prompted through it in 'wait' mode; otherwise
    * the host session prompt is called directly.
@@ -125,7 +131,7 @@ export async function writePreset(workspaceRoot: string, name: string): Promise<
   return config;
 }
 
-/** Register the `plan`, `execute`, `stop` and (when presets are defined) `preset` commands with the host. */
+/** Register the `plan`, `execute`, `stop`, `stop-all` and (when presets are defined) `preset` commands with the host. */
 export function installGuildCommands(
   context: Pick<Plugin.Context, 'command' | 'session'>,
   options: GuildCommandsOptions,
@@ -171,6 +177,20 @@ export function installGuildCommands(
         await prompt(
           invocation.sessionID,
           `${result} Tell the user the run is halted and will not advance further.`,
+          invocation.delivery,
+        );
+      },
+    });
+    editor.add({
+      name: 'stop-all',
+      description: 'Halts every Guildhall run immediately, interrupting child sessions and cancelling remaining nodes.',
+      execute: async (invocation) => {
+        const result = options.stopAllRuns
+          ? await options.stopAllRuns()
+          : 'Guildhall /stop-all is not wired in this host.';
+        await prompt(
+          invocation.sessionID,
+          `${result} Tell the user every run is halted and will not advance further.`,
           invocation.delivery,
         );
       },

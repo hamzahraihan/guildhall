@@ -1931,45 +1931,139 @@ export async function stopRun(
   options: { plan?: string } = {},
 ): Promise<string> {
   const deps = resolveRunDeps(baseDeps, options.plan ? { plan: options.plan } : {});
-  return state.serialize(async () => {
-    if (!existsSync(deps.runDir)) return `run ${deps.runId}: nothing to stop (no run has started)`;
-    const store = openStore(deps);
-    let run = cachedRun(deps, state, store);
-    if (Object.keys(run.nodes).length === 0) {
-      return `run ${deps.runId}: nothing to stop (no run has started)`;
-    }
-    if (run.stopped) return `run ${deps.runId} already stopped`;
-    const cancelled = Object.keys(run.nodes)
-      .sort()
-      .filter((id) => !isTerminal(run.nodes[id]!.state.state));
-    const sessions = new Set<string>();
-    for (const id of Object.keys(run.nodes)) {
-      const sid = run.nodes[id]!.state.sessionID;
-      if (sid && sid !== 'local' && sid !== 'tool-error') sessions.add(sid);
-    }
-    for (const sid of deps.childSessions?.() ?? []) sessions.add(sid);
-    let interrupted = 0;
-    if (deps.interruptSession) {
-      for (const sid of sessions) {
-        try {
-          await deps.interruptSession(sid);
-          interrupted += 1;
-        } catch {
-          // Best-effort: the ledger halt below is the durable part.
-        }
+  return state.serialize(async () => (await stopOneRunLocked(deps, state, new Set<string>())).line);
+}
+
+type StopOutcome = 'stopped' | 'already-stopped' | 'nothing-to-stop';
+
+interface StopOneResult {
+  line: string;
+  outcome: StopOutcome;
+  interrupted: number;
+}
+
+/**
+ * One run's stop, with the serializer already held (the single-run body of
+ * `stopRun` above, unchanged in behavior). `alreadyInterrupted` carries
+ * sessions an earlier run in the same `/stop-all` sweep already interrupted:
+ * a session shared across runs (a ledger session bound to two runs, or any
+ * process-bound session, which every run sees) is interrupted and counted
+ * only once. Only successful interrupts are recorded, matching the
+ * per-session count below.
+ */
+async function stopOneRunLocked(
+  deps: GuildToolDeps,
+  state: ToolsState,
+  alreadyInterrupted: Set<string>,
+): Promise<StopOneResult> {
+  if (!existsSync(deps.runDir)) {
+    return { line: `run ${deps.runId}: nothing to stop (no run has started)`, outcome: 'nothing-to-stop', interrupted: 0 };
+  }
+  const store = openStore(deps);
+  let run = cachedRun(deps, state, store);
+  if (Object.keys(run.nodes).length === 0) {
+    return { line: `run ${deps.runId}: nothing to stop (no run has started)`, outcome: 'nothing-to-stop', interrupted: 0 };
+  }
+  if (run.stopped) return { line: `run ${deps.runId} already stopped`, outcome: 'already-stopped', interrupted: 0 };
+  const cancelled = Object.keys(run.nodes)
+    .sort()
+    .filter((id) => !isTerminal(run.nodes[id]!.state.state));
+  const sessions = new Set<string>();
+  for (const id of Object.keys(run.nodes)) {
+    const sid = run.nodes[id]!.state.sessionID;
+    if (sid && sid !== 'local' && sid !== 'tool-error') sessions.add(sid);
+  }
+  for (const sid of deps.childSessions?.() ?? []) sessions.add(sid);
+  let interrupted = 0;
+  if (deps.interruptSession) {
+    for (const sid of sessions) {
+      if (alreadyInterrupted.has(sid)) continue;
+      try {
+        await deps.interruptSession(sid);
+        interrupted += 1;
+        alreadyInterrupted.add(sid);
+      } catch {
+        // Best-effort: the ledger halt below is the durable part.
       }
     }
-    leaseFor(state, deps).acquire();
-    store.append('run_stopped', {});
-    run = cachedRun(deps, state, store);
-    await finishIfSettled(deps, state, store, run);
-    store.maybeSnapshot();
-    notifyLifecycle(deps, {
-      title: 'Guildhall',
-      variant: 'warning',
-      message: `Run ${deps.runId} stopped`,
-    });
-    return `run ${deps.runId} stopped: cancelled ${cancelled.join(', ') || '-'}; interrupted ${interrupted} session(s)`;
+  }
+  leaseFor(state, deps).acquire();
+  store.append('run_stopped', {});
+  run = cachedRun(deps, state, store);
+  await finishIfSettled(deps, state, store, run);
+  store.maybeSnapshot();
+  notifyLifecycle(deps, {
+    title: 'Guildhall',
+    variant: 'warning',
+    message: `Run ${deps.runId} stopped`,
+  });
+  return {
+    line: `run ${deps.runId} stopped: cancelled ${cancelled.join(', ') || '-'}; interrupted ${interrupted} session(s)`,
+    outcome: 'stopped',
+    interrupted,
+  };
+}
+
+/**
+ * Halt every Guildhall run (`/stop-all`): enumerate the run directories
+ * under `runsDir` (`baseDeps.runsDir ?? dirname(runDir)`), union the
+ * configured run, dedupe by resolved run directory, and stop each in
+ * sorted order with `/stop` semantics — exactly one `run_stopped` per
+ * newly stopped run, already-stopped and nothing-to-stop runs reported
+ * without appending. Non-directory entries and names `resolveRunDeps`
+ * would reject (non-slug) are skipped. Sessions shared across runs are
+ * interrupted (and counted in the aggregate) only once. With no runs
+ * directory and no configured run on disk this is one honest
+ * nothing-to-stop line. Serialized through the shared tool serializer.
+ */
+export async function stopAllRuns(baseDeps: GuildToolDeps, state: ToolsState): Promise<string> {
+  return state.serialize(async () => {
+    const runsDir = baseDeps.runsDir ?? dirname(baseDeps.runDir);
+    const byDir = new Map<string, GuildToolDeps>();
+    if (existsSync(runsDir)) {
+      let names: string[] = [];
+      try {
+        names = readdirSync(runsDir);
+      } catch {
+        names = [];
+      }
+      for (const name of names.sort()) {
+        if (!isPlanName(name)) continue;
+        let isDir = false;
+        try {
+          isDir = statSync(join(runsDir, name)).isDirectory();
+        } catch {
+          continue;
+        }
+        if (!isDir) continue;
+        const deps = resolveRunDeps(baseDeps, { plan: name });
+        byDir.set(resolve(deps.runDir), deps);
+      }
+    }
+    const configuredKey = resolve(baseDeps.runDir);
+    if (!byDir.has(configuredKey)) byDir.set(configuredKey, baseDeps);
+    if (byDir.size === 1 && !existsSync(baseDeps.runDir)) {
+      return 'all runs: nothing to stop (no runs have started)';
+    }
+    const candidates = [...byDir.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, deps]) => deps);
+    const alreadyInterrupted = new Set<string>();
+    const lines: string[] = [];
+    let stopped = 0;
+    let alreadyStopped = 0;
+    let nothingToStop = 0;
+    let interrupted = 0;
+    for (const deps of candidates) {
+      const result = await stopOneRunLocked(deps, state, alreadyInterrupted);
+      lines.push(result.line);
+      interrupted += result.interrupted;
+      if (result.outcome === 'stopped') stopped += 1;
+      else if (result.outcome === 'already-stopped') alreadyStopped += 1;
+      else nothingToStop += 1;
+    }
+    const summary =
+      `all runs: stopped ${stopped} run(s); already stopped ${alreadyStopped} run(s); ` +
+      `nothing to stop ${nothingToStop} run(s); interrupted ${interrupted} session(s)`;
+    return [summary, ...lines].join('\n');
   });
 }
 
