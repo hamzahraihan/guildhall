@@ -722,6 +722,17 @@ function graphTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
         const deps = resolveRunDeps(baseDeps, input);
         const action = input.action;
         const sessionQuest = isQuestSession(baseDeps, ctx.sessionID);
+        // No-plan projects (ordinary guildmaster-default sessions) must get
+        // one graceful nothing-to-do answer, not a raw ENOENT from loadPlan
+        // that invites an identical retry. Check this planPath specifically
+        // so ENOENT from other paths still surfaces as an error.
+        if (!existsSync(deps.planPath)) {
+          return {
+            output:
+              `no Guildhall plan for run ${deps.runId} (${deps.planPath} not found): nothing to dispatch. ` +
+              'Do not retry guild_graph for this request.',
+          };
+        }
         const plan = loadPlan(deps, sessionQuest || peekQuestRun(deps, state), state);
         const { store, run, readOnly } = openRun(deps, plan, sessionQuest, state, {
           startsExecution: action === 'next',

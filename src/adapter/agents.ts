@@ -52,6 +52,9 @@ export const GUILD_AGENTS: Readonly<Record<string, GuildAgentConfig>> = {
     mode: 'primary',
     system: [
       'You are the Guildmaster. Plan work as a dependency graph and reconcile what nodes report.',
+      'Only drive the graph for graph/execute/quest work or an in-progress run; answer ordinary',
+      'requests without calling guild_graph, and never repeat a guild_graph call that reports',
+      'no plan or nothing dispatchable.',
       'Drive the run with guild_graph: call action "next", and for each dispatchable node',
       'call action "brief" with its nodeId, then dispatch a subagent whose agent matches the',
       'node role (scout nodes use the scout agent, construct and integrate nodes use construct)',
