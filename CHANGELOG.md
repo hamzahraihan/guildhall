@@ -29,6 +29,27 @@ All notable changes to Guildhall are documented here, following
   `run_stopped` per newly stopped run). It is idempotent and reports an honest
   nothing-to-stop outcome when no run has started; bare `/stop` and
   `/stop <plan>` keep their one-run meaning.
+- External trigger inbox (backlog #1, altered form), **disabled by
+  default**: an operator-owned forwarder (webhook receiver, cron job, or
+  issue poller) drops one signed JSON envelope per delivery into
+  `<workspace>/.guild/triggers/inbox/`; `pollTriggerInbox`
+  (`src/adapter/plugin.ts:621`) validates it (canonical payload/hash and
+  timing-safe HMAC-SHA256 in `src/core/trigger.ts:80-124`) and launches
+  exactly one quest per delivery, failing closed on bad/missing
+  signatures and duplicate/conflicting deliveryIds. There is no inbound
+  HTTP surface (`src/core/trigger.ts:5-7`), so the file inbox is the
+  transport. Config: `triggers.enabled` (default false),
+  `triggers.tokenEnv` (`GUILDHALL_TRIGGER_TOKEN`), `triggers.pollMs`
+  (2000) (`src/core/config.ts:1397-1400`).
+- Typed artifact v1 (backlog #2): `summary.json` is now built by the pure
+  `src/core/artifact.ts` (`SUMMARY_SCHEMA_VERSION = 1` at `:22`). All
+  legacy v0 fields keep their exact names/types; v1 adds `schemaVersion`,
+  `artifactId`, `epoch`, `headSha`, and `gates {counts, perNode}`
+  (`src/core/artifact.ts:47-62`), additive within the major, with an
+  absent version meaning legacy v0 (`src/core/artifact.ts:87-92`). PR
+  creation stays absent (no push/remote surface,
+  `src/core/artifact.ts:13-15,61-62`); a human merges
+  `guild/<runId>/result` explicitly.
 - Gate layer taxonomy, correction detector, and prose eval (backlog #7),
   all **v1 per explicit decisions**: `gate_result` gains an optional
   `layer` (`static-analysis` | `verification` | `script` | `unknown`,
@@ -45,8 +66,8 @@ All notable changes to Guildhall are documented here, following
   `eval/check-prose.mjs` (exists/non-empty/≤64 KiB/no placeholders/names
   evidence) backs `suites/guildhall/prose.yaml` and the
   `guildhall-prose1/2` Gauntlet profiles; no rubric, no model calls.
-- Per-bucket one-shot trust reporting (backlog #3), **report-only by
-  explicit decision**: `guild_graph status` prints one
+- Per-bucket one-shot trust reporting (backlog #3), **reporting by
+  default, with an opt-in gate**: `guild_graph status` prints one
   `trust <nodeId>: one-shot <k>/<n> (n=<n>)` line per eligible
   current-plan node (`-` when n=0), aggregated over every run directory
   under the runs dir (archives included) by the pure `src/core/trust.ts`
@@ -56,8 +77,17 @@ All notable changes to Guildhall are documented here, following
   settlements never count, and segments restart at `run_epoch` and
   fingerprint-changing amendments. `node_done` events now carry an
   optional structured `provenance` field (legacy ledgers fall back to
-  the existing review note texts). No threshold, no config key, and no
-  behavior change.
+  the existing review note texts).
+- Trust-gate enforcement (backlog #3): when `trust.minOneShotRate` is
+  configured (> 0), `evaluateTrustGate` (`src/core/trust.ts:77-86`)
+  returns `breach` iff the bucket's one-shot rate is strictly below the
+  threshold (equality passes) once at least `trust.minSamples`
+  settlements exist (default 5, `src/core/trust.ts:61`; keys
+  `trust.minOneShotRate`/`trust.minSamples` in `src/core/config.ts`).
+  A breach withholds the brief before any workspace side effects; the
+  node stays ready and no attempt is consumed. Unset/0 keeps the gate
+  off and reporting continues as before. The gate only withholds —
+  nothing graduates a loop to unattended execution.
 - Advisory measurable-goal fields (backlog #5): nodes may carry
   optional `metric`, `target` and operator-prefixed `threshold`
   strings (`target`/`threshold` require `metric`; non-string or

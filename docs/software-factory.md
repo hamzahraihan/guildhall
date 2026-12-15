@@ -28,14 +28,20 @@ Standing constraints, as they stand today:
 - `core/` host-import-free — **Implemented**: grep of `src/core/` for
   `@opencode/` returns no matches; rule stated at `src/core/types.ts:4`
   and `README.md:33`. Host wiring lives in `src/adapter/` only.
-- Free models only for live runs — **Partial (convention, not
-  enforced)**: eval/Gauntlet profiles hardcode a free model
-  (`eval/run-profile.mjs`, `gauntlet.yaml`; see `README.md:380-382`)
-  and the Chronicler prompt says "for live runs use a free model only"
-  (`src/adapter/agents.ts:200-201`), but tier chains accept arbitrary
-  model strings (`src/core/tiers.ts`) and no paid-model validator was
-  found (grep of `src/` for a model allowlist/validator: none beyond
-  the prompt text).
+- Free models only for live runs — **Implemented (warn-only pricing
+  classification, backlog #9)**: every configured model ref is classified
+  against the host pricing registry (`src/core/free-models.ts:38-61`,
+  `classifyModelCost`: free = every cost entry all-zero, paid = any
+  nonzero entry, unknown = absent/empty/non-finite cost) by
+  `analyzeConfiguredModels` (`src/core/free-models.ts:103-138`);
+  paid/unknown refs are warned about but never filtered, dropped or
+  mutated — a paid model still dispatches
+  (`src/core/free-models.ts:2-8`; `docs/spec.md:118`; `README.md:415-425`;
+  `CHANGELOG.md:77-87`). Eval/Gauntlet profiles also hardcode a free
+  model (`eval/run-profile.mjs`, `gauntlet.yaml`; see
+  `README.md:380-382`) and the Chronicler prompt says "for live runs use
+  a free model only" (`src/adapter/agents.ts:200-201`), but visibility,
+  not blocking, is the enforced form.
 
 ---
 
@@ -118,7 +124,7 @@ Standing constraints, as they stand today:
 ## 2. Don't automate a bad loop
 
 - **Trust gate / one-shot success rate — Implemented opt-in (backlog
-  #3); report-only by default.** `src/core/trust.ts` aggregates
+  #3); gate off by default, reporting when unset.** `src/core/trust.ts` aggregates
   gate-proven one-shot settlements per trust bucket (plan/run name,
   node id, fingerprint, role, tier, risk) over all run ledgers, and
   `guild_graph status` prints one `trust <nodeId>: one-shot <k>/<n>
@@ -129,7 +135,7 @@ Standing constraints, as they stand today:
   top of that reporting, the pure `evaluateTrustGate`
   (`src/core/trust.ts:77-86`) now consumes
   the rate when configured: `off` when `trust.minOneShotRate` is unset
-  or 0 (exact report-only behavior), `insufficient` below
+  or 0 (exact gate-off/reporting-when-unset behavior), `insufficient` below
   `trust.minSamples` settlements (default 5,
   `DEFAULT_TRUST_MIN_SAMPLES` at `src/core/trust.ts:61`; config keys at
   `src/core/config.ts:144-151`), and `breach` iff the rate is strictly
@@ -320,9 +326,7 @@ wired (`interview`, `to-graph`, `handoff`, `tdd`, `verify`, `debug`),
 lifecycle toasts, and `guild_task` (`CHANGELOG.md:15-50`); the config
 JSON Schema mirrors the core validator with a parity test
 (`README.md:238-252`; `test/config.test.ts`). 1.1.1 is a packaging fix
-(`CHANGELOG.md:7-13`). Note `docs/spec.md:3` still says "Status:
-draft" and `docs/spec.md:108` still claims toggling needs a restart —
-both stale against the live toggles in `README.md:254-268`.
+(`CHANGELOG.md:7-13`).
 
 ### Post-1.0 backlog (the brief's still-missing items)
 
@@ -350,8 +354,8 @@ v1.2.0, in the order the brief raises them:
    unattended execution — Implemented opt-in (backlog #3):
    `trust.minOneShotRate` withholds a brief below the rate at
    `trust.minSamples` (`evaluateTrustGate`, `src/core/trust.ts:77-86`);
-   unset or 0 stays report-only, and promotion to unattended execution
-   remains Not present.
+   unset or 0 keeps the gate off (reporting when unset), and promotion
+   to unattended execution remains Not present.
 4. Retry re-briefing with the node's own prior-failure note, and
    notes surviving resume in the fold — Shipped: the fold carries
    `lastFailureNote` (latest `note_added` sibling of `node_failed`, both
@@ -376,5 +380,43 @@ v1.2.0, in the order the brief raises them:
    checker + Gauntlet suite, no rubric).
 8. The five rules as written text — absent from the repo; to be
    assessed only once the text is supplied.
-9. Enforcement of free-models-only (today: convention in eval
-   profiles and one prompt line, no validator) — Partial.
+9. Enforcement of free-models-only — Implemented (warn-only, backlog
+   #9): configured refs are classified against host pricing
+   (`src/core/free-models.ts:38-61,103-138`); paid still dispatches and
+   nothing is mutated (`src/core/free-models.ts:2-8`). Hard-blocking is
+   a later backlog item only (decision F below).
+
+## Decisions A–G and the explicit NOT-do list
+
+Recorded from the refresh plan (`.guild/plans/software-factory-refresh.md:5`);
+each later item needs ledger/A-B evidence first:
+
+- **A. Output contract:** no PR creation in v1 — no push/remote surface;
+  the result stays on `guild/<runId>/result` and a human merges it
+  (`src/core/artifact.ts:13-15,61-62`). Later backlog: additive trigger
+  linkage fields (`deliveryId`, `source`, `label`) in artifact v1.
+- **B. Trust graduation:** later backlog item — a per-source/task-type
+  bucket, fail-closed for unattended triggers until rate and
+  `minSamples` clear (`evaluateTrustGate`, `src/core/trust.ts:77-86`);
+  interactive quests unchanged. Nothing graduates to unattended status.
+- **C. Measurable goals:** stay advisory in the engine; measurement is
+  encoded inside the `done` command/script, and the `done` exit code
+  remains the only gate (`src/core/report.ts:53-91`).
+- **D. Correction capture:** keep the repeated-failure detector as
+  shipped (`src/core/corrections.ts`); no human-edit capture and no
+  end-of-quest question in unattended runs.
+- **E. Pyramid enforcement:** a deterministic `/plan` warning is later,
+  on evidence only; no runtime layer-based scheduling and no
+  layer-ordering enforcement (`src/core/done-policy.ts` stamps the
+  `layer` only).
+- **F. Free models:** warn-only pricing classification stays global
+  (`src/core/free-models.ts:2-8,38-61`); hard-blocking paid/unknown is a
+  later backlog item for trigger-launched quests only.
+- **G. Codebase verifiability:** Scout may report it and the planner may
+  add explicit nodes; no automatic graph mutation.
+
+Explicit NOT-do list: no Ranger/Lorekeeper agents (see the roster
+correction above), no automatic script generation or promotion, no
+rubric prose scoring, no layer-based scheduling, and no PR creation.
+Per `AGENTS.md`, adding an agent, skill or hook without a recorded A/B
+win (Gauntlet or any ledger-based comparison) is an anti-pattern.

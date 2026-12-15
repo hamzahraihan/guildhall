@@ -130,6 +130,21 @@ for 10 minutes is nudged through the ledger (`nudge_sent`, at most 2); a node
 still stalled after that fails with reason `timeout`, and quest stops and
 asks. Ambiguous requests stop and ask before planning.
 
+### External triggers (file inbox)
+
+External deliveries can start a quest without a prompt in a session.
+Intake is disabled by default (`triggers.enabled: false`). When enabled,
+an operator-owned forwarder (webhook receiver, cron job, or issue poller)
+drops one signed JSON envelope per delivery into
+`<workspace>/.guild/triggers/inbox/`; `pollTriggerInbox`
+(`src/adapter/plugin.ts:621`) validates it (canonical payload/hash and
+timing-safe HMAC-SHA256 in `src/core/trigger.ts:80-124`, token from the
+`triggers.tokenEnv` env var, default `GUILDHALL_TRIGGER_TOKEN`) and
+launches exactly one quest per delivery, failing closed on bad
+signatures or duplicate deliveryIds. There is no inbound HTTP surface in
+the host (`src/core/trigger.ts:5-7`), so the file inbox is the transport
+and the forwarder stays operator-owned.
+
 ### Launch hooks
 
 All five launch hooks from the spec are wired (issue #11): `node:<id>`
@@ -228,6 +243,9 @@ see `docs/spec.md` section 5 and ADR 0004), `agents`
 "Per-agent model chains" below), plus `{prompt, promptAppend}` prompt overrides on
 built-ins and full custom-agent definitions under any other id — see
 "Custom agents and prompt overrides" above), `skills` (per-agent skill grants),
+`trust` (`minOneShotRate`, `minSamples`; opt-in trust gate, off when unset),
+`triggers` (`enabled` (default off), `tokenEnv`, `pollMs`; external trigger
+inbox — see "External triggers" above),
 `paths` (`plansDir`, `runsDir`), `ledger.snapshotEvery`, `preset` /
 `presets` (named config overlays), and `integrations` (`sandbox`,
 `workspace`: `auto`, `off`, or a provider name). Unknown keys warn; invalid
@@ -424,6 +442,15 @@ and in `summary.json`). This is visibility only: nothing is filtered, rejected
 or rewritten, so a paid model still dispatches. There is no config toggle and
 no schema key.
 
+**Trust gate (opt-in).** `guild_graph status` reports per-bucket one-shot
+rates for eligible nodes. When you configure `trust.minOneShotRate` (> 0),
+`evaluateTrustGate` (`src/core/trust.ts:77-86`) returns `breach` when a
+bucket's rate is strictly below the threshold (equality passes) once it has
+at least `trust.minSamples` settlements (default 5, `src/core/trust.ts:61`),
+and a breach withholds that node's brief — the node stays ready and no
+attempt is consumed. Unset or 0 keeps the gate off and reporting continues;
+nothing ever graduates a loop to unattended execution.
+
 When a chain is configured (`tiers.standard: ["model-a", "model-b"]` or an
 agent chain like `agents.construct.model: ["model-a", "model-b"]`,
 `backoffMs` between steps), a provider failure (429/5xx/timeout/quota/
@@ -490,7 +517,11 @@ stale or is released. On resume, nodes left `running`/`verifying` whose child
 session is gone (and idle past the stale window) fail with reason `orphaned`
 and retry per `maxAttempts`; nodes with live sessions keep running. `/stop`
 interrupts bound child sessions, cancels every open node (`run_stopped` in the
-ledger, idempotent), and writes `summary.json` — bare `/stop` targets the
+ledger, idempotent), and writes `summary.json` — a typed artifact v1 built by
+`src/core/artifact.ts` (`SUMMARY_SCHEMA_VERSION = 1` at `:22`; additive
+`schemaVersion`, `artifactId`, `epoch`, `headSha`, and `gates` fields on top
+of the legacy v0 fields, `src/core/artifact.ts:47-62`; no PR creation — a
+human merges `guild/<runId>/result` explicitly) — bare `/stop` targets the
 configured run and `/stop <plan>` that named run, so both keep their one-run
 meaning. `/stop-all` stops every run under the runs directory plus the
 configured run the same way (interrupting bound child sessions and cancelling
