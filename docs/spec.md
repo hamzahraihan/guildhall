@@ -33,7 +33,7 @@ Status: draft. Items marked **default** are proposals to confirm. Items marked *
 - `running` or `verifying` can become `failed` (reasons: `failed`, `tampered`, `over_budget`, `not_run`, `orphaned`, `timeout`).
 - `failed` becomes `ready` while `attempts < maxAttempts` (fresh session, short failure note); otherwise dependents become `skipped` per `runWhen`.
 - `pending` becomes `skipped` when `runWhen` can never be satisfied.
-- Any non-final state becomes `cancelled` on `/stop`.
+- Any non-final state becomes `cancelled` on `/stop` (one run) or `/stop-all` (every run under the runs directory plus the configured run, with `/stop` semantics per run).
 
 ## 3. Ledger
 
@@ -88,7 +88,7 @@ Failure classification is best effort: only an execution failure positively iden
 
 ## 8. Quest mode
 
-Cue `quest` at the start of a prompt (configurable). A plain word `quest` later in a message does not trigger it; `/quest` is the explicit command. Caps (**default**): 12 nodes, 2 attempts per node, token ceiling from config. A quest writes a plan file in the same format as `/plan`; its 12-node cap is the only difference from `/plan` + `/execute` (24). `/stop` cancels running children through the host, records `run_stopped`, and is idempotent. Worktrees are created by default when the `Workspace` port is isolated; otherwise write-set scheduling applies (section 15).
+Cue `quest` at the start of a prompt (configurable). A plain word `quest` later in a message does not trigger it; `/quest` is the explicit command. Caps (**default**): 12 nodes, 2 attempts per node, token ceiling from config. A quest writes a plan file in the same format as `/plan`; its 12-node cap is the only difference from `/plan` + `/execute` (24). `/stop` cancels running children through the host, records `run_stopped`, and is idempotent (bare `/stop` targets the configured run, `/stop <plan>` that named run). `/stop-all` applies the same per-run semantics to every run under the runs directory plus the configured run: it interrupts bound child sessions, cancels remaining nodes with one `run_stopped` per newly stopped run, is idempotent, and reports an honest nothing-to-stop outcome when no run has started. Worktrees are created by default when the `Workspace` port is isolated; otherwise write-set scheduling applies (section 15).
 
 ## 9. Config
 

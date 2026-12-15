@@ -57,7 +57,8 @@ npm run sim -- path/to/plan.md [--isolated] [--fail ids] [--fail-once ids] \
 
 The plugin registers two tools, `guild_graph` (next/status/brief) and
 `guild_report`, a prompt hook that expands the quest cue, and the `/plan`,
-`/execute`, `/quest` and (when presets are defined) `/preset` commands. It also
+`/execute`, `/stop`, `/stop-all`, `/quest` and (when presets are defined)
+`/preset` commands. It also
 registers the Guildmaster, Scout and Construct agents itself through the
 agent editor (v2 has no agent markdown directory), and defines two
 specialist subagents in the same registry: Artificer (UI/UX lane,
@@ -489,7 +490,13 @@ stale or is released. On resume, nodes left `running`/`verifying` whose child
 session is gone (and idle past the stale window) fail with reason `orphaned`
 and retry per `maxAttempts`; nodes with live sessions keep running. `/stop`
 interrupts bound child sessions, cancels every open node (`run_stopped` in the
-ledger, idempotent), and writes `summary.json`; afterwards `next` reports the
+ledger, idempotent), and writes `summary.json` — bare `/stop` targets the
+configured run and `/stop <plan>` that named run, so both keep their one-run
+meaning. `/stop-all` stops every run under the runs directory plus the
+configured run the same way (interrupting bound child sessions and cancelling
+remaining nodes, one `run_stopped` per newly stopped run), is likewise
+idempotent, and reports an honest nothing-to-stop outcome when no run has
+started; afterwards `next` reports the
 run stopped and reports are refused. `guild_graph status` opens with an
 `execution:` line naming the sandbox/workspace in use (or `none`/`shared`,
 marked `(degraded)`).
