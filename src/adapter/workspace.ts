@@ -32,6 +32,13 @@ export interface GitWorkspace extends Workspace {
   resultBranch(): string;
   /** Branches created so far (node branches acquired + the result branch once made). */
   branchNames(): readonly string[];
+  /**
+   * Commit sha of `branch` (default: the workspace HEAD), falling back to
+   * HEAD when the named branch does not resolve yet. Null outside a git
+   * repo or on an unborn HEAD. Optional on the interface so minimal fake
+   * providers in tests stay valid; the real provider always implements it.
+   */
+  headSha?(branch?: string): Promise<string | null>;
   /** The result worktree, created on first use. */
   acquireResult(): Promise<WorkspaceHandle>;
   /**
@@ -135,6 +142,65 @@ export function hasHead(root: string): boolean {
   return runGitSyncProbe(root, ['rev-parse', '--verify', '-q', 'HEAD']) === 0;
 }
 
+/**
+ * Resolve a commit sha in `root`: `branch` (`refs/heads/<branch>`) first,
+ * then HEAD. Null when neither resolves (non-git root or unborn HEAD).
+ */
+export async function resolveHeadSha(root: string, branch?: string): Promise<string | null> {
+  const refs = branch ? [`refs/heads/${branch}`, 'HEAD'] : ['HEAD'];
+  for (const ref of refs) {
+    const result = await runGit(root, ['rev-parse', '--verify', '-q', ref]);
+    const sha = result.stdout.trim();
+    if (result.status === 0 && sha) return sha;
+  }
+  return null;
+}
+
+/**
+ * Merge `branches` (in the given order) into the worktree at `resultDir`,
+ * which must already be checked out on `resultBranch`. The extracted body
+ * of `GitWorkspace.mergeIntoResult` (same atomic-rollback semantics: on
+ * conflict, or on a missing/non-conflicting failure, the result worktree
+ * is reset to its pre-call HEAD) so the Antakarsa-backed provider can
+ * merge its recorded `ak/*` branches through the identical code path.
+ */
+export async function mergeBranchesIntoWorktree(options: {
+  resultDir: string;
+  branches: readonly string[];
+  resultBranch: string;
+}): Promise<{ conflicts: string[] }> {
+  const { resultDir, branches, resultBranch } = options;
+  // Atomic per call: remember the pre-merge HEAD so a conflict resets
+  // the result branch instead of leaving earlier merges half-applied.
+  const startHead = (await runGit(resultDir, ['rev-parse', 'HEAD'])).stdout.trim();
+  const seen = new Set<string>();
+  for (const branch of branches) {
+    if (branch === resultBranch || seen.has(branch)) continue;
+    seen.add(branch);
+    const exists = (await runGit(resultDir, ['rev-parse', '--verify', '-q', `${branch}^{commit}`])).status === 0;
+    if (!exists) {
+      if (startHead) await runGit(resultDir, ['reset', '--hard', '-q', startHead]);
+      throw new Error(`integrate merge failed: branch ${branch} does not exist (missing branch ref)`);
+    }
+    const merged = await runGit(resultDir, ['merge', '--no-edit', branch]);
+    if (merged.status !== 0) {
+      const conflicts = (await runGit(resultDir, ['diff', '--name-only', '--diff-filter=U']))
+        .stdout.split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .sort();
+      await runGit(resultDir, ['merge', '--abort']);
+      if (startHead) await runGit(resultDir, ['reset', '--hard', '-q', startHead]);
+      if (conflicts.length === 0) {
+        const detail = (merged.stderr || merged.stdout).trim();
+        throw new Error(`integrate merge failed for branch ${branch}${detail ? `: ${detail}` : ''}`);
+      }
+      return { conflicts };
+    }
+  }
+  return { conflicts: [] };
+}
+
 export function createGitWorkspace(options: { root: string; runId: string }): GitWorkspace {
   const { root, runId } = options;
   const worktreesDir = join(root, '.guild', 'worktrees', runId);
@@ -170,6 +236,7 @@ export function createGitWorkspace(options: { root: string; runId: string }): Gi
     branchFor: branchForNode,
     resultBranch,
     branchNames: () => [...madeBranches].sort(),
+    headSha: (branch) => resolveHeadSha(root, branch),
 
     async acquire(nodeId) {
       return { root: await addWorktree(nodeId, branchForNode(nodeId)) };
@@ -190,35 +257,7 @@ export function createGitWorkspace(options: { root: string; runId: string }): Gi
 
     async mergeIntoResult(branches) {
       const resultDir = await addWorktree('result', resultBranch());
-      // Atomic per call: remember the pre-merge HEAD so a conflict resets
-      // the result branch instead of leaving earlier merges half-applied.
-      const startHead = (await runGit(resultDir, ['rev-parse', 'HEAD'])).stdout.trim();
-      const seen = new Set<string>();
-      for (const branch of branches) {
-        if (branch === resultBranch() || seen.has(branch)) continue;
-        seen.add(branch);
-        const exists = (await runGit(resultDir, ['rev-parse', '--verify', '-q', `${branch}^{commit}`])).status === 0;
-        if (!exists) {
-          if (startHead) await runGit(resultDir, ['reset', '--hard', '-q', startHead]);
-          throw new Error(`integrate merge failed: branch ${branch} does not exist (missing branch ref)`);
-        }
-        const merged = await runGit(resultDir, ['merge', '--no-edit', branch]);
-        if (merged.status !== 0) {
-          const conflicts = (await runGit(resultDir, ['diff', '--name-only', '--diff-filter=U']))
-            .stdout.split('\n')
-            .map((line) => line.trim())
-            .filter(Boolean)
-            .sort();
-          await runGit(resultDir, ['merge', '--abort']);
-          if (startHead) await runGit(resultDir, ['reset', '--hard', '-q', startHead]);
-          if (conflicts.length === 0) {
-            const detail = (merged.stderr || merged.stdout).trim();
-            throw new Error(`integrate merge failed for branch ${branch}${detail ? `: ${detail}` : ''}`);
-          }
-          return { conflicts };
-        }
-      }
-      return { conflicts: [] };
+      return mergeBranchesIntoWorktree({ resultDir, branches, resultBranch: resultBranch() });
     },
 
     async release(nodeId) {

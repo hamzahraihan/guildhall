@@ -112,6 +112,15 @@ export interface UsagePayload {
 
 export interface RunFinishedPayload {
   resultBranch?: string;
+  /**
+   * Additive typed-artifact stamp (backlog #2): the summary's
+   * `schemaVersion`/`artifactId`/`headSha`, stamped so the ledger alone
+   * identifies the finished artifact. Optional: ledgers written before
+   * this field have none of it.
+   */
+  schemaVersion?: number;
+  artifactId?: string;
+  headSha?: string | null;
 }
 
 /**

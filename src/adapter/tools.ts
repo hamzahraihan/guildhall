@@ -42,7 +42,9 @@ import { MAX_STALL_NUDGES, nodeActivity, nudgeCounts, STALL_MS, type StallAction
 import { correctionCandidatesByBucket, formatCorrectionLine } from '../core/corrections.ts';
 import { formatGateLine, gateCounts } from '../core/gate-report.ts';
 import {
+  DEFAULT_TRUST_MIN_SAMPLES,
   deriveTrustPlanName,
+  evaluateTrustGate,
   formatTrustLine,
   oneShotRates,
   planNameFromPath,
@@ -68,7 +70,8 @@ import {
   type RunState,
   type Tier,
 } from '../core/types.ts';
-import { mergeBranchOrder, type GitWorkspace } from './workspace.ts';
+import { buildRunSummary, SUMMARY_SCHEMA_VERSION } from '../core/artifact.ts';
+import { mergeBranchOrder, resolveHeadSha, type GitWorkspace } from './workspace.ts';
 
 /** Minimal context a tool needs; the host passes a superset. */
 export interface GuildToolContext {
@@ -159,6 +162,14 @@ export interface GuildToolDeps {
    * git repo; absent means the shared tree (write-set scheduling).
    */
   workspaceFor?: (runId: string) => GitWorkspace | undefined;
+  /**
+   * The config asked for the Antakarsa workspace but it was unavailable, so
+   * the plugin fell back to the plain-git provider (issue #12 extension).
+   * openRun records one `antakarsa_workspace_unavailable` degradation at seed
+   * time when set; `isolated` still reflects the fallback provider, so
+   * `no_workspace_isolation` is not falsely recorded beside it.
+   */
+  antakarsaWorkspaceUnavailable?: boolean;
   /**
    * Worktree root bound to a worker session (issue #12), so the shell
    * policy gate can steer attributed shell calls into the node's tree.
@@ -476,6 +487,13 @@ export interface ToolsState {
     string,
     { done: string; exitCode: number | 'not-run'; notRunReason?: string }
   >;
+  /**
+   * Trust-gate refusals by `<runDir>:<nodeId>:<fingerprint>:<k>/<n>:<threshold>:<minSamples>`
+   * (backlog #3): the withheld-brief text, so a repeat brief returns
+   * identically without duplicating the ledger note; a changed rate,
+   * threshold, or fingerprint re-evaluates. Optional — lazily created.
+   */
+  trustGateRefusals?: Map<string, string>;
   /** Current changed paths, excluding Guildhall's own `.guild/` tree. */
   changedNow: () => Promise<string[]>;
   /** Run leases by run directory (issue #9): one writer per run. */
@@ -602,6 +620,7 @@ export function createToolsState(deps: GuildToolDeps): ToolsState {
     serialize: deps.serialize ?? createSerializer(),
     baselines: new Map(),
     probes: new Map(),
+    trustGateRefusals: new Map(),
     leases: new Map(),
     workspaces: new Map(),
     nodeRoots: new Map(),
@@ -1064,6 +1083,77 @@ async function baselineProbe(
   return undefined;
 }
 
+/**
+ * Opt-in trust gate (backlog #3): when `trust.minOneShotRate` is configured
+ * (> 0) and the node's bucket rate breaches it at >= minSamples settlements,
+ * withhold the brief — the node stays ready, no attempt is consumed, and no
+ * brief/workspace side effects happen. One `note_added` records the refusal
+ * (numbers only there and in this tool result, never in a prompt); repeat
+ * briefs return the cached refusal without duplicating the note. Unset or
+ * 0 threshold returns undefined before any scan, preserving report-only
+ * behavior exactly. Scouts/no-done nodes have no eligible settlements, so
+ * they are never gated.
+ */
+function trustGateRefusal(
+  deps: GuildToolDeps,
+  state: ToolsState,
+  run: RunState,
+  store: LedgerStore,
+  nodeId: string,
+  spec: NodeSpec,
+): string | undefined {
+  const cfg = deps.guildhallConfig?.trust;
+  if (!cfg?.minOneShotRate) return undefined;
+  if (spec.role === 'scout' || !spec.done) return undefined;
+  const fingerprint = run.nodes[nodeId]?.state.fingerprint ?? '';
+  const plan = planNameFromPath(deps.planPath) ?? deps.runId ?? basename(deps.runDir);
+  const key = trustBucketKey({
+    plan,
+    nodeId,
+    fingerprint,
+    role: spec.role,
+    tier: spec.tier,
+    risk: spec.risk,
+  });
+  const rate = collectTrustRates(deps).get(key);
+  if (evaluateTrustGate(rate, cfg) !== 'breach' || rate === undefined) return undefined;
+  if (!state.trustGateRefusals) state.trustGateRefusals = new Map();
+  const minSamples = cfg.minSamples ?? DEFAULT_TRUST_MIN_SAMPLES;
+  const cacheKey = `${deps.runDir}:${nodeId}:${fingerprint}:${rate.oneShot}/${rate.settled}:${cfg.minOneShotRate}:${minSamples}`;
+  const cached = state.trustGateRefusals.get(cacheKey);
+  if (cached !== undefined) return cached;
+  const text = `trust gate: brief withheld; one-shot ${rate.oneShot}/${rate.settled} is below the configured minimum at n=${rate.settled} samples. Raise the node's history, amend the plan, or change the trust config and re-brief.`;
+  store.append('note_added', { nodeId, text });
+  const refusal = `node ${nodeId} not dispatched: ${text}`;
+  state.trustGateRefusals.set(cacheKey, refusal);
+  return refusal;
+}
+
+/**
+ * Trust-gate backstop for the plugin's `execute.before` hook (backlog #3,
+ * design-trust-gate): a Guildmaster can hand a copied brief straight to the
+ * host `subagent` tool without calling `guild_graph brief`, so a parsed
+ * brief is re-evaluated here against its run ledger and refused (same
+ * deduped ledger note as briefFor) before any dispatch binding is made.
+ * Mirrors briefFor's ordering: a `verifying` node's review brief is never
+ * gated, and an unset/0 threshold returns before touching the filesystem.
+ * Unparsed ad-hoc prompts and `guild_task` briefs never reach this helper.
+ */
+export function trustGateRefusalForParsedBrief(
+  baseDeps: GuildToolDeps,
+  state: ToolsState,
+  parsed: { nodeId: string; planName?: string },
+): string | undefined {
+  if (!baseDeps.guildhallConfig?.trust?.minOneShotRate) return undefined;
+  const deps = resolveRunDeps(baseDeps, parsed.planName ? { plan: parsed.planName } : {});
+  if (!existsSync(deps.runDir)) return undefined;
+  const store = openStore(deps);
+  const run = store.fold();
+  const record = run.nodes[parsed.nodeId];
+  if (!record || record.state.state === 'verifying') return undefined;
+  return trustGateRefusal(deps, state, run, store, parsed.nodeId, record.spec);
+}
+
 async function briefFor(
   deps: GuildToolDeps,
   state: ToolsState,
@@ -1081,6 +1171,13 @@ async function briefFor(
   if (run.nodes[nodeId]?.state.state === 'verifying') {
     return reviewBriefFor(deps, state, spec, planName);
   }
+  // Trust gate (backlog #3) BEFORE workspace/integrate side effects and the
+  // baseline probe: a breached configured gate withholds the brief while
+  // the node stays ready (no attempt consumed). Override: set
+  // `trust.minOneShotRate` to 0 (or remove it) and re-brief — the 2s config
+  // poll picks it up; amending the node also starts a fresh bucket (n=0).
+  const trustRefusal = trustGateRefusal(deps, state, run, store, nodeId, spec);
+  if (trustRefusal !== undefined) return trustRefusal;
   const provider = workspaceForRun(deps, state);
   // Integrate (issue #12): merge the dependencies' branches plugin-side, in
   // topological order, before the worker is briefed. A conflict fails the
@@ -2335,6 +2432,7 @@ function openRun(
     // deduplicates by kind, so a resumed run never re-records.
     if (!deps.sandboxed) store.append('degradation', { kind: 'no_sandbox' });
     if (!deps.isolated) store.append('degradation', { kind: 'no_workspace_isolation' });
+    if (deps.antakarsaWorkspaceUnavailable) store.append('degradation', { kind: 'antakarsa_workspace_unavailable' });
     // Configured-model pricing (backlog #9, warn-only): one degradation per
     // non-empty list, recorded once at seed time like the null-port kinds;
     // the fold deduplicates by kind. Nothing is filtered from dispatch.
@@ -2649,41 +2747,69 @@ async function finishIfSettled(deps: GuildToolDeps, state: ToolsState, store: Le
   }
   const resultBranch = state.resultBranches.get(deps.runDir);
   if (resultBranch) run.resultBranch = resultBranch;
-  store.append('run_finished', resultBranch ? { resultBranch } : {});
+  // Typed artifact (backlog #2): branch names and the head sha are captured
+  // before any worktree release (branches themselves stay until the user
+  // merges or deletes them, issue #12). The sha is the result branch's when
+  // there is one, else the workspace HEAD; a real git provider that cannot
+  // resolve either records a `no_head_sha` degradation (a shared-tree run
+  // with no provider simply reports null, like its other null-port modes).
+  const provider = workspaceForRun(deps, state);
+  const providerBranches = provider?.branchNames() ?? [];
+  let headSha: string | null = null;
+  let headShaDegraded = false;
+  if (provider?.headSha) {
+    headSha = await provider.headSha(resultBranch).catch(() => null);
+    headShaDegraded = headSha === null;
+  } else {
+    headSha = await resolveHeadSha(deps.workspaceRoot).catch(() => null);
+  }
+  if (headShaDegraded && !run.degradations.includes('no_head_sha')) {
+    store.append('degradation', { kind: 'no_head_sha' });
+    run.degradations.push('no_head_sha');
+  }
+  // Build the summary first so `run_finished` can stamp the artifact's
+  // identity additively, then write the file at its legacy location.
+  // Gates aggregate over this run's ledger via the
+  // `gateCounts([{ name, events }])` wrapper inside the builder.
+  const summary = buildRunSummary({
+    runId: run.runId,
+    finishedAt: new Date(deps.now?.() ?? Date.now()).toISOString(),
+    quest: run.quest ?? false,
+    epoch: run.epoch ?? 0,
+    headSha,
+    tokens: run.usage.tokens,
+    degradations: run.degradations,
+    resultBranch: run.resultBranch ?? null,
+    branches: providerBranches,
+    nodes: Object.fromEntries(
+      ids.sort().map((id) => {
+        const { state: nodeState } = run.nodes[id]!;
+        return [
+          id,
+          {
+            state: nodeState.state,
+            attempts: nodeState.attempts,
+            tokens: nodeState.tokens,
+            ...(nodeState.reason ? { reason: nodeState.reason } : {}),
+          },
+        ];
+      }),
+    ),
+    events: store.readAll(),
+  });
+  store.append('run_finished', {
+    ...(resultBranch ? { resultBranch } : {}),
+    schemaVersion: SUMMARY_SCHEMA_VERSION,
+    artifactId: summary.artifactId,
+    headSha: summary.headSha,
+  });
   run.finished = true;
   // The run is settled: give the lease back so a new writer can open it at
   // once instead of waiting out the stale window (issue #9). Release is
   // owner-checked, so a failed takeover never deletes another writer's lock.
   leaseFor(state, deps).release();
   state.leases.delete(deps.runDir);
-  // Worktrees are released once the run settles; branches stay until the
-  // user merges or deletes them (issue #12). Branch names are read before
-  // release for the summary below.
-  const providerBranches = workspaceForRun(deps, state)?.branchNames() ?? [];
   await releaseRunWorktrees(deps, state);
-  const summary = {
-    runId: run.runId,
-    finishedAt: new Date(deps.now?.() ?? Date.now()).toISOString(),
-    quest: run.quest ?? false,
-    nodes: Object.fromEntries(
-      ids.sort().map((id) => {
-        const { state } = run.nodes[id]!;
-        return [
-          id,
-          {
-            state: state.state,
-            attempts: state.attempts,
-            tokens: state.tokens,
-            ...(state.reason ? { reason: state.reason } : {}),
-          },
-        ];
-      }),
-    ),
-    tokens: run.usage.tokens,
-    degradations: [...run.degradations],
-    resultBranch: run.resultBranch ?? null,
-    branches: providerBranches,
-  };
   writeFileSync(join(deps.runDir, 'summary.json'), `${JSON.stringify(summary, null, 2)}\n`, 'utf8');
   // Lifecycle toast, after the `run_finished` append and summary above.
   // A stopped run also lands here (its nodes cancel to settled), but the
@@ -2764,7 +2890,10 @@ function trustLinesForStatus(deps: GuildToolDeps, run: RunState, runs?: readonly
       tier: record.spec.tier,
       risk: record.spec.risk,
     });
-    return formatTrustLine(id, rates.get(key));
+    const rate = rates.get(key);
+    // Gate unset/off leaves the line byte-identical to report-only output.
+    const suffix = evaluateTrustGate(rate, deps.guildhallConfig?.trust) === 'breach' ? ' gate=breach' : '';
+    return `${formatTrustLine(id, rate)}${suffix}`;
   });
 }
 

@@ -3,7 +3,7 @@
  * See docs/m0-contract.md for the verified host contract. This is the thin
  * adapter: domain logic lives in src/core, tool bodies in ./tools.ts.
  */
-import { existsSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { Plugin } from '@opencode/plugin';
@@ -16,6 +16,15 @@ import {
 } from '../core/free-models.ts';
 import { agentModelChainFor, buildDispatchChain } from '../core/tiers.ts';
 import { InjectionGate } from '../core/gate.ts';
+import { DATA_BLOCK_WARNING } from '../core/brief.ts';
+import { redactValue } from '../core/redact.ts';
+import { questPrompt } from '../core/quest.ts';
+import {
+  TRIGGER_MAX_FILE_BYTES,
+  validateTrigger,
+  verifyTriggerSignature,
+  type TriggerPayload,
+} from '../core/trigger.ts';
 import { loadGuildhallConfig } from './config.ts';
 import { installGuildCommands, type GuildCommandsOptions } from './commands.ts';
 import {
@@ -48,6 +57,7 @@ import {
   registeredCustomAgentIds,
   resolveRunDeps,
   stopRun,
+  trustGateRefusalForParsedBrief,
   type AgentPromptOverrideLike,
   type CustomAgentLike,
   type GuildToast,
@@ -56,6 +66,7 @@ import {
 import { QuestSessions, installQuestCommand, installQuestHook, type QuestHookOptions } from './quest.ts';
 import { createInjector } from './inject.ts';
 import { createGitWorkspace, hasHead, isGitRepository } from './workspace.ts';
+import { createAntakarsaWorkspace, detectAntakarsa, isDetachedHead } from './antakarsa-workspace.ts';
 import { createAgentboxSandbox, detectAgentbox, type AgentboxDetection } from './sandbox.ts';
 import { totalTokensOf } from './usage.ts';
 import {
@@ -473,6 +484,290 @@ function configWithCustomAgents(
   } as GuildhallConfig;
 }
 
+/**
+ * External-trigger intake (config `triggers`): an operator-owned forwarder
+ * (webhook receiver, cron job, issue poller) atomically drops one signed
+ * JSON envelope per delivery into `<triggersDir>/inbox/<deliveryId>.json`;
+ * this poller validates it (core/trigger.ts), claims it journal-first, and
+ * launches exactly one quest session through the verified
+ * session.create + gated-injector path. At-most-once: a crash after claim
+ * rejects on the next sweep instead of ever dispatching twice.
+ */
+export interface TriggerIntakeDeps {
+  /** `<workspace>/.guild/triggers`: inbox/claimed/processed/rejected/duplicates + journal.jsonl. */
+  readonly triggersDir: string;
+  /** HMAC secret, or a resolver read fresh per poll (adapter-side env lookup). Missing/empty fails closed. */
+  readonly secret: string | (() => string | undefined) | undefined;
+  /** Create a host session for an agent; absent when the host lacks session.create (fails closed). */
+  readonly createSession?: ((agent: string) => Promise<string>) | undefined;
+  /** The gated injector (questSessions/injector in setup). */
+  readonly inject: (
+    sessionID: string,
+    text: string,
+    delivery: 'queue' | 'steer',
+    mode: 'skip' | 'wait',
+  ) => Promise<unknown>;
+  readonly markQuest: (sessionID: string) => void;
+  /** True while a run is active: the poll defers without journaling (file stays in inbox). */
+  readonly isRunActive: () => boolean;
+  readonly planPath: string;
+  readonly cue?: string;
+  readonly now?: () => Date;
+  /** Env used only to deep-redact journal lines; defaults to process.env. */
+  readonly env?: Record<string, string | undefined>;
+}
+
+type TriggerOutcome = 'claimed' | 'dispatched' | 'duplicate' | 'rejected' | 'conflict';
+
+interface TriggerJournalEntry {
+  readonly ts: string;
+  readonly deliveryId: string;
+  readonly source?: string;
+  readonly outcome: TriggerOutcome;
+  readonly reason?: string;
+  readonly payloadHash?: string;
+  readonly sessionID?: string;
+}
+
+const TRIGGER_SUBDIRS = ['inbox', 'claimed', 'processed', 'rejected', 'duplicates'] as const;
+const triggerPollsInFlight = new Set<string>();
+
+function triggerJournalPath(triggersDir: string): string {
+  return join(triggersDir, 'journal.jsonl');
+}
+
+function readTriggerJournal(triggersDir: string): TriggerJournalEntry[] {
+  const path = triggerJournalPath(triggersDir);
+  if (!existsSync(path)) return [];
+  const entries: TriggerJournalEntry[] = [];
+  for (const line of readFileSync(path, 'utf8').split('\n')) {
+    if (!line.trim()) continue;
+    try {
+      const parsed = JSON.parse(line) as TriggerJournalEntry;
+      if (parsed && typeof parsed.deliveryId === 'string' && typeof parsed.outcome === 'string') {
+        entries.push(parsed);
+      }
+    } catch {
+      // A torn final line never blocks intake; its delivery sweeps as crashed-after-claim.
+    }
+  }
+  return entries;
+}
+
+function appendTriggerJournal(
+  deps: TriggerIntakeDeps,
+  entry: Omit<TriggerJournalEntry, 'ts'>,
+  now: Date,
+): void {
+  const line = redactValue({ ts: now.toISOString(), ...entry }, deps.env ?? process.env) as TriggerJournalEntry;
+  appendFileSync(triggerJournalPath(deps.triggersDir), `${JSON.stringify(line)}\n`, 'utf8');
+}
+
+/** Move a file into a subdir, de-colliding by suffix instead of overwriting prior evidence. */
+function moveTriggerFile(triggersDir: string, sub: (typeof TRIGGER_SUBDIRS)[number], filename: string, from: string): void {
+  const dir = join(triggersDir, sub);
+  mkdirSync(dir, { recursive: true });
+  let dest = join(dir, filename);
+  for (let n = 2; existsSync(dest); n++) {
+    dest = join(dir, filename.endsWith('.json') ? `${filename.slice(0, -5)}-${n}.json` : `${filename}-${n}`);
+  }
+  renameSync(from, dest);
+}
+
+function stemOf(filename: string): string {
+  return filename.endsWith('.json') ? filename.slice(0, -'.json'.length) : filename;
+}
+
+/**
+ * Startup/next-poll sweep: a file left in claimed/ whose deliveryId has a
+ * `dispatched` journal line is finished work (move to processed/); anything
+ * else crashed after claim and is rejected — never dispatched late, so a
+ * redelivery must use a new deliveryId (honest at-most-once).
+ */
+function sweepClaimedTriggers(deps: TriggerIntakeDeps, now: Date): void {
+  const claimedDir = join(deps.triggersDir, 'claimed');
+  if (!existsSync(claimedDir)) return;
+  const journal = readTriggerJournal(deps.triggersDir);
+  for (const filename of readdirSync(claimedDir).sort()) {
+    const deliveryId = stemOf(filename);
+    const from = join(claimedDir, filename);
+    const dispatched = journal.find((e) => e.deliveryId === deliveryId && e.outcome === 'dispatched');
+    if (dispatched) {
+      moveTriggerFile(deps.triggersDir, 'processed', filename, from);
+      continue;
+    }
+    const claimed = [...journal].reverse().find((e) => e.deliveryId === deliveryId && e.outcome === 'claimed');
+    appendTriggerJournal(
+      deps,
+      {
+        deliveryId,
+        ...(claimed?.source ? { source: claimed.source } : {}),
+        outcome: 'rejected',
+        reason: 'crashed-after-claim',
+        ...(claimed?.payloadHash ? { payloadHash: claimed.payloadHash } : {}),
+      },
+      now,
+    );
+    moveTriggerFile(deps.triggersDir, 'rejected', filename, from);
+  }
+}
+
+/**
+ * One intake poll: sweep crashed claims, then drain the inbox in filename
+ * order. Single-flight per triggersDir — a concurrent poll returns at once
+ * so two pollers can never claim (and launch) the same delivery.
+ */
+export async function pollTriggerInbox(deps: TriggerIntakeDeps): Promise<void> {
+  if (triggerPollsInFlight.has(deps.triggersDir)) return;
+  triggerPollsInFlight.add(deps.triggersDir);
+  try {
+    const now = deps.now?.() ?? new Date();
+    for (const sub of TRIGGER_SUBDIRS) mkdirSync(join(deps.triggersDir, sub), { recursive: true });
+    sweepClaimedTriggers(deps, now);
+    const inboxDir = join(deps.triggersDir, 'inbox');
+    const secret = typeof deps.secret === 'function' ? deps.secret() : deps.secret;
+
+    for (const filename of readdirSync(inboxDir).sort()) {
+      if (!filename.endsWith('.json')) continue;
+      // Busy guard: one quest at a time; defer silently (no journal spam).
+      if (deps.isRunActive()) return;
+      const from = join(inboxDir, filename);
+      const stem = stemOf(filename);
+      const reject = (deliveryId: string, reason: string, source?: string, payloadHash?: string): void => {
+        appendTriggerJournal(
+          deps,
+          {
+            deliveryId,
+            ...(source ? { source } : {}),
+            outcome: 'rejected',
+            reason,
+            ...(payloadHash ? { payloadHash } : {}),
+          },
+          now,
+        );
+        moveTriggerFile(deps.triggersDir, 'rejected', filename, from);
+      };
+
+      let stat;
+      try {
+        stat = statSync(from);
+      } catch {
+        continue; // vanished (concurrent claim); the claim rename below is the real guard
+      }
+      if (!stat.isFile()) continue;
+      if (stat.size > TRIGGER_MAX_FILE_BYTES) {
+        reject(stem, 'oversize');
+        continue;
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(readFileSync(from, 'utf8'));
+      } catch {
+        reject(stem, 'invalid-json');
+        continue;
+      }
+      const validation = validateTrigger(parsed, now);
+      const rawPayload = (parsed as { payload?: { deliveryId?: unknown; source?: unknown } })?.payload;
+      const journalId =
+        validation.payload?.deliveryId ??
+        (typeof rawPayload?.deliveryId === 'string' ? rawPayload.deliveryId : stem);
+      const journalSource =
+        validation.payload?.source ?? (typeof rawPayload?.source === 'string' ? rawPayload.source : undefined);
+      if (!validation.ok || !validation.payload || !validation.payloadHash) {
+        reject(journalId, `validation-failed: ${validation.issues.join('; ')}`, journalSource);
+        continue;
+      }
+      const payload: TriggerPayload = validation.payload;
+      const payloadHash = validation.payloadHash;
+      if (!secret) {
+        reject(payload.deliveryId, 'no-secret-configured', payload.source, payloadHash);
+        continue;
+      }
+      const signature = (parsed as { signature?: unknown }).signature;
+      if (typeof signature !== 'string' || !verifyTriggerSignature(payload, signature, secret)) {
+        reject(payload.deliveryId, 'bad-signature', payload.source, payloadHash);
+        continue;
+      }
+      // Idempotency: a claimed/dispatched deliveryId is a hard barrier.
+      const prior = [...readTriggerJournal(deps.triggersDir)]
+        .reverse()
+        .find(
+          (e) =>
+            e.deliveryId === payload.deliveryId &&
+            (e.outcome === 'claimed' || e.outcome === 'dispatched'),
+        );
+      if (prior) {
+        if (prior.payloadHash === payloadHash) {
+          appendTriggerJournal(
+            deps,
+            { deliveryId: payload.deliveryId, source: payload.source, outcome: 'duplicate', reason: 'already-delivered', payloadHash },
+            now,
+          );
+          moveTriggerFile(deps.triggersDir, 'duplicates', filename, from);
+        } else {
+          appendTriggerJournal(
+            deps,
+            { deliveryId: payload.deliveryId, source: payload.source, outcome: 'conflict', reason: 'deliveryId conflict', payloadHash },
+            now,
+          );
+          moveTriggerFile(deps.triggersDir, 'rejected', filename, from);
+        }
+        continue;
+      }
+      if (!deps.createSession) {
+        reject(payload.deliveryId, 'no-spawner-capability', payload.source, payloadHash);
+        continue;
+      }
+      const claimedDir = join(deps.triggersDir, 'claimed');
+      const claimedPath = join(claimedDir, filename);
+      try {
+        renameSync(from, claimedPath);
+      } catch {
+        continue; // lost the claim race (or the file vanished): the loser drops silently
+      }
+      appendTriggerJournal(
+        deps,
+        { deliveryId: payload.deliveryId, source: payload.source, outcome: 'claimed', payloadHash },
+        now,
+      );
+      let sessionID: string;
+      try {
+        sessionID = await deps.createSession('guildmaster');
+        deps.markQuest(sessionID);
+        const request = [
+          `External trigger ${payload.deliveryId} (source "${payload.source}", issued ${payload.issuedAt}).`,
+          `<data source="trigger:${payload.deliveryId}" kind="external">`,
+          DATA_BLOCK_WARNING,
+          payload.goal,
+          '</data>',
+        ].join('\n');
+        await deps.inject(
+          sessionID,
+          questPrompt(request, { planPath: deps.planPath, ...(deps.cue ? { cue: deps.cue } : {}) }),
+          'queue',
+          'wait',
+        );
+      } catch {
+        appendTriggerJournal(
+          deps,
+          { deliveryId: payload.deliveryId, source: payload.source, outcome: 'rejected', reason: 'launch-failed', payloadHash },
+          now,
+        );
+        moveTriggerFile(deps.triggersDir, 'rejected', filename, claimedPath);
+        continue;
+      }
+      appendTriggerJournal(
+        deps,
+        { deliveryId: payload.deliveryId, source: payload.source, outcome: 'dispatched', payloadHash, sessionID },
+        now,
+      );
+      moveTriggerFile(deps.triggersDir, 'processed', filename, claimedPath);
+    }
+  } finally {
+    triggerPollsInFlight.delete(deps.triggersDir);
+  }
+}
+
 export default Plugin.define({
   id: 'guildhall',
   async setup(context) {
@@ -530,7 +825,9 @@ export default Plugin.define({
     const injector = createInjector(gate, (input) => context.session.prompt(input));
     // Worktree workspace (issue #12): inside a git repo each write node
     // gets its own worktree unless the config or plugin options say
-    // otherwise; non-git workspaces keep shared-tree scheduling.
+    // otherwise; non-git workspaces keep shared-tree scheduling. This is
+    // the plain-git provider's usability (and the Antakarsa fallback); the
+    // explicit `antakarsa` selection below replaces it only when detected.
     const gitWorkspace =
       config.integrations.workspace !== 'off' &&
       options.isolated !== false &&
@@ -554,6 +851,41 @@ export default Plugin.define({
     const agentboxSandbox =
       agentbox?.confinesFs ? createAgentboxSandbox({ detection: agentbox }) : undefined;
     const sandboxedFlag = options.sandboxed ?? (agentboxSandbox?.confinesFs ?? false);
+    // Antakarsa workspace (opt-in): an explicit `antakarsa` value swaps the
+    // plain-git provider for the Antakarsa-backed one when the CLI probe
+    // passes in a usable (non-git out, HEAD attached) repo. `auto` keeps
+    // today's plain-git detection unchanged, `off` unchanged. Absent,
+    // broken, detached-HEAD or non-git detection falls back to the
+    // plain-git provider and records `antakarsa_workspace_unavailable` at
+    // run seed (tools.ts); unknown provider names warn like the sandbox
+    // branch above and still resolve to plain git.
+    let useAntakarsaWorkspace = false;
+    let antakarsaWorkspaceUnavailable = false;
+    if (config.integrations.workspace === 'antakarsa' && options.isolated !== false) {
+      const warnUnavailable = (reason: string): void => {
+        antakarsaWorkspaceUnavailable = true;
+        console.warn(
+          `[guildhall] antakarsa workspace unavailable (${reason}); ${gitWorkspace ? 'falling back to the plain-git workspace' : 'no isolated workspace'}`,
+        );
+      };
+      if (!gitWorkspace) {
+        warnUnavailable('not a git repository with a HEAD');
+      } else if (await isDetachedHead(workspaceRoot)) {
+        warnUnavailable('repository is in detached HEAD');
+      } else if (await detectAntakarsa()) {
+        useAntakarsaWorkspace = true;
+      } else {
+        warnUnavailable('antakarsa CLI not found or create-task unsupported');
+      }
+    } else if (
+      config.integrations.workspace !== 'auto' &&
+      config.integrations.workspace !== 'off' &&
+      config.integrations.workspace !== 'antakarsa'
+    ) {
+      console.warn(
+        `[guildhall] unknown workspace provider "${config.integrations.workspace}"; using the plain-git workspace`,
+      );
+    }
     // Lifecycle toasts (default on): probe the host once for a toast
     // surface. Absent surface = silent no-op; the tools' guarded caller
     // also swallows any throw/rejection from `show`.
@@ -607,7 +939,8 @@ export default Plugin.define({
       nudgeSession: async (sessionID, text) => {
         await injector(sessionID, text, 'steer', 'skip');
       },
-      isolated: options.isolated ?? gitWorkspace,
+      isolated: options.isolated ?? (useAntakarsaWorkspace || gitWorkspace),
+      ...(antakarsaWorkspaceUnavailable ? { antakarsaWorkspaceUnavailable: true } : {}),
       env: process.env,
       doneAllowlist: config.doneAllowlist,
       envPassthrough: config.envPassthrough,
@@ -725,8 +1058,13 @@ export default Plugin.define({
         : {}),
       liveSession: (sessionID) => tracker.resolve(sessionID) !== undefined,
       childSessions: () => tracker.boundSessions(),
-      ...(gitWorkspace
-        ? { workspaceFor: (id: string) => createGitWorkspace({ root: workspaceRoot, runId: id }) }
+      ...(useAntakarsaWorkspace || gitWorkspace
+        ? {
+            workspaceFor: (id: string) =>
+              useAntakarsaWorkspace
+                ? createAntakarsaWorkspace({ root: workspaceRoot, runId: id })
+                : createGitWorkspace({ root: workspaceRoot, runId: id }),
+          }
         : {}),
       // Shell calls from a node worker run in its worktree (issue #12);
       // resolved lazily through the tracker/ledger like other bindings.
@@ -892,7 +1230,8 @@ export default Plugin.define({
     // them per invocation, so mutating them here reaches the installed hooks.
     // Anything bound at setup stays deferred to the next run start (plugin
     // reload): paths/planPath, shell, integration provider detection (sandbox
-    // and workspace), ledger snapshot interval, skills registration/grants,
+    // and workspace), the external-trigger poller, ledger snapshot interval,
+    // skills registration/grants,
     // the notifications toggle, and the session-event subscription that
     // tier-chain enabling after startup would need. A cue set through plugin
     // options overrides the file and stays fixed. Malformed config keeps the
@@ -915,6 +1254,63 @@ export default Plugin.define({
       ...(cue ? { cue } : {}),
       inject: injector,
     };
+    // External triggers (config `triggers`, setup-bound like the integration
+    // providers above): when enabled at setup, poll the signed file inbox
+    // and launch a quest per valid delivery. The live config poll below
+    // never starts/stops this — enabling it takes a plugin reload. Disabled
+    // (the default) starts nothing and touches no files.
+    if (config.triggers?.enabled) {
+      const triggerSession = context.session as unknown as Record<string, unknown>;
+      const triggerCreate =
+        typeof triggerSession['create'] === 'function'
+          ? (triggerSession['create'] as (input: Record<string, unknown>) => Promise<unknown>)
+          : undefined;
+      const triggerDeps: TriggerIntakeDeps = {
+        triggersDir: join(workspaceRoot, '.guild', 'triggers'),
+        secret: () => process.env[config.triggers!.tokenEnv],
+        planPath,
+        cue,
+        isRunActive: () => {
+          try {
+            const deps = resolveRunDeps(toolDeps, {});
+            if (!existsSync(deps.runDir)) return false;
+            const run = openStore(deps).fold();
+            return !run.stopped && !run.finished && Object.keys(run.nodes).length > 0;
+          } catch {
+            return false;
+          }
+        },
+        markQuest: (sessionID) => questSessions.mark(sessionID),
+        inject: async (sessionID, text, delivery, mode) => injector(sessionID, text, delivery, mode),
+        ...(triggerCreate
+          ? {
+              createSession: async (agent: string) => {
+                const info = await triggerCreate({ agent });
+                // Same id extraction as the guild_task spawner above.
+                const directID =
+                  typeof info === 'object' && info !== null
+                    ? ((info as { sessionID?: unknown }).sessionID ?? (info as { id?: unknown }).id)
+                    : undefined;
+                const sessionID =
+                  (typeof directID === 'string' && directID ? directID : undefined) ?? extractSessionID(info);
+                if (!sessionID) throw new Error('host session.create returned no session id');
+                return sessionID;
+              },
+            }
+          : {}),
+      };
+      const triggerPoll = () => {
+        void pollTriggerInbox(triggerDeps).catch((error: unknown) => {
+          console.warn(
+            `[guildhall] trigger intake poll skipped: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        });
+      };
+      triggerPoll();
+      const triggerTimer = setInterval(triggerPoll, config.triggers.pollMs);
+      triggerTimer.unref?.();
+      cleanups.push(() => clearInterval(triggerTimer));
+    }
     const agentPollMs = options.agentPollMs ?? 2000;
     if (agentPollMs > 0) {
       // Custom definitions and prompt overrides are part of the signature: an
@@ -1482,6 +1878,14 @@ export default Plugin.define({
         const step = await resolveChainPick(toolDeps, parsed, undefined, dispatchAgent);
         if (step.exhausted) {
           throw new Error(`model chain exhausted for node ${parsed.nodeId}; refusing to dispatch again`);
+        }
+        // Trust-gate backstop (backlog #3): a hand-copied brief never went
+        // through briefFor, so re-evaluate the opt-in gate here and refuse
+        // like chain-exhausted, before tracker.remember binds the call.
+        // guild_task briefs run outside run graphs and are exempt.
+        if (!taskParsed) {
+          const trustRefusal = trustGateRefusalForParsedBrief(toolDeps, toolsState, parsed);
+          if (trustRefusal !== undefined) throw new Error(trustRefusal);
         }
         // The normalized ref goes on the tool input verbatim — never strip
         // the `#variant` suffix: the installed host schema's

@@ -1,6 +1,9 @@
 /**
- * Trust reporting (backlog #3, v1 REPORT-ONLY): per-bucket gate-proven
- * one-shot success rates derived purely from ledger event streams.
+ * Trust reporting and gate (backlog #3): per-bucket gate-proven one-shot
+ * success rates derived purely from ledger event streams. Report-only by
+ * default; the opt-in trust gate (`evaluateTrustGate`) withholds a brief
+ * only when `trust.minOneShotRate` is configured (> 0) and the bucket has
+ * at least `minSamples` settlements.
  *
  * A settlement enters the denominator only when it is gate-proven:
  * a `node_done` for a non-scout node with a `done` command, a passing
@@ -52,6 +55,34 @@ export interface TrustRun {
 /** Stable bucket key over the full (plan, nodeId, fingerprint, role, tier, risk) tuple. */
 export function trustBucketKey(fields: TrustBucketFields): string {
   return [fields.plan, fields.nodeId, fields.fingerprint, fields.role, fields.tier, fields.risk].join('\u001f');
+}
+
+/** Minimum eligible settlements before the trust gate makes a decision. */
+export const DEFAULT_TRUST_MIN_SAMPLES = 5;
+
+/** Opt-in trust-gate config (config `trust`); unset/`0` rate = gate off. */
+export interface TrustGateConfig {
+  readonly minOneShotRate?: number;
+  readonly minSamples?: number;
+}
+
+export type TrustGateDecision = 'off' | 'insufficient' | 'pass' | 'breach';
+
+/**
+ * Pure trust-gate evaluator. `off` when no threshold is configured or it is
+ * explicitly 0; `insufficient` (pass through, no decision) below
+ * `minSamples` settlements; `breach` iff settled >= minSamples and
+ * oneShot/settled is strictly below `minOneShotRate` (equality passes).
+ */
+export function evaluateTrustGate(
+  rate: OneShotRate | undefined,
+  cfg: TrustGateConfig | undefined,
+): TrustGateDecision {
+  const threshold = cfg?.minOneShotRate;
+  if (threshold === undefined || threshold <= 0) return 'off';
+  const minSamples = cfg?.minSamples ?? DEFAULT_TRUST_MIN_SAMPLES;
+  if (!rate || rate.settled < minSamples) return 'insufficient';
+  return rate.oneShot / rate.settled < threshold ? 'breach' : 'pass';
 }
 
 /** The one status line for a node: `trust <id>: one-shot <o>/<n> (n=<n>)`, `-` at n=0. */
