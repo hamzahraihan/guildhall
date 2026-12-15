@@ -23,6 +23,12 @@ All notable changes to Guildhall are documented here, following
 
 ### Added
 
+- New `/stop-all` command that halts every Guildhall run immediately: every
+  run under the runs directory plus the configured run is stopped with `/stop`
+  semantics (bound child sessions interrupted, remaining nodes cancelled, one
+  `run_stopped` per newly stopped run). It is idempotent and reports an honest
+  nothing-to-stop outcome when no run has started; bare `/stop` and
+  `/stop <plan>` keep their one-run meaning.
 - Gate layer taxonomy, correction detector, and prose eval (backlog #7),
   all **v1 per explicit decisions**: `gate_result` gains an optional
   `layer` (`static-analysis` | `verification` | `script` | `unknown`,
