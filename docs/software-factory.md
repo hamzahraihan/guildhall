@@ -1,6 +1,6 @@
 # Software Factory adaptation brief, adjusted to current Guildhall
 
-Status of this note: evidence map against Guildhall **v1.1.1**
+Status of this note: evidence map against Guildhall **v1.2.0**
 (`package.json:3`). Every bullet below is marked **Implemented**,
 **Partial**, or **Not present**, with a concrete citation (file, config
 key, command, or ledger event) so the claim can be re-checked.
@@ -50,13 +50,27 @@ Standing constraints, as they stand today:
   graph exists as `guild_task` (1.1.0, `CHANGELOG.md:38`;
   `README.md:208-210`).
 - **External triggers beyond cue/`/quest`/in-session commands —
-  Not present.** Searched `src/` for `webhook|cron|schedule|external-trigger`:
-  only unrelated hits (the write-set *scheduler*, a config comment).
-  The plugin reacts to internal host session lifecycle events, not to
-  HTTP, GitHub-issue, or cron intake; `.github/workflows/ci.yml`
-  triggers are dev CI (check/integration/Gauntlet-validate), never
-  Guildhall runs. There is no way to start a run from outside an
-  OpenCode session today.
+  Implemented (opt-in, backlog #1, altered form).** An operator-owned
+  forwarder (webhook receiver, cron job, or issue poller — the envelope
+  `source` labels, `src/core/trigger.ts:29-31`) drops one signed JSON
+  envelope per delivery into `<workspace>/.guild/triggers/inbox/`;
+  `pollTriggerInbox` (`src/adapter/plugin.ts:619`) validates it
+  (canonical payload/hash and timing-safe HMAC-SHA256 verification in
+  `src/core/trigger.ts:80-124`, freshness window at `:170-178`),
+  claims it journal-first (`src/adapter/plugin.ts:720-731`), and
+  launches exactly one quest via `session.create` + mark + gated
+  injector (`src/adapter/plugin.ts:734-748`). Intake is disabled by
+  default (`triggers.enabled` defaults false, `tokenEnv`
+  `GUILDHALL_TRIGGER_TOKEN`, `pollMs` 2000 —
+  `src/core/config.ts:1397-1400`), starts only when enabled at plugin
+  setup (`src/adapter/plugin.ts:1218,1225-1226,1258-1267`), and fails
+  closed on bad/missing signatures, duplicate/conflicting deliveryIds,
+  and crashed-after-claim deliveries (`src/adapter/plugin.ts:586-612,
+  681-714`). Exact altered-form gap: there is still no inbound
+  HTTP/route surface — the host API has none
+  (`src/core/trigger.ts:5-7`), so the file inbox *is* the transport
+  and an external forwarder remains required; `.github/workflows/ci.yml`
+  triggers are still dev CI only, never Guildhall runs.
 - **Loop (scout → plan-as-graph → dispatch → verify → evidence) —
   Implemented.** The Guildmaster loop is `guild_graph next` → `brief`
   per node → dispatch all dispatchable nodes → reconcile reports
@@ -66,20 +80,28 @@ Standing constraints, as they stand today:
   report (`src/core/quest.ts:8,17-35`). Node gating is `runWhen` plus
   caps (`src/core/types.ts:15-16,57-58`; `README.md:220` config keys
   `caps.maxNodes/maxAttempts/maxTokens`).
-- **Typed artifact / PR output — Partial (altered form).** What exists:
-  a fixed-shape run summary `summary.json`
-  (`{runId, finishedAt, quest, nodes{state,attempts,tokens,reason?},
-  tokens, degradations, resultBranch, branches}`,
-  `src/adapter/tools.ts:2370-2393`), typed ledger events
-  (`src/core/ledger/events.ts:9-26`), per-node `report.md`/artifacts
-  under the run dir, and — in worktree mode — the combined-result
-  branch `guild/<runId>/result` (`src/adapter/workspace.ts:10-11,144`),
-  which is **never auto-merged** into the user's branch
-  (`README.md:357-366`). Exact gaps: no versioned artifact schema, no
-  PR creation (grep of `src/` for `gh pr|pull request`: no matches; no
-  PR reference field in `summary.json` or the ledger events), and a
-  human merges `guild/<runId>/result` explicitly. So "typed artifact"
-  here means *branch + summary.json*, not a PR.
+- **Typed artifact / PR output — Shipped-partial (backlog #2 v1):
+  versioned typed artifact yes, PR creation still Not present.** The
+  run summary is now built by the pure `src/core/artifact.ts`
+  (`SUMMARY_SCHEMA_VERSION = 1` at `:22`; integer major, additive-only
+  within a major, absent version = legacy v0, higher versions opaque
+  to offline readers at `:5-11,87-92`) and still written to
+  `.guild/runs/<runId>/summary.json` (`src/adapter/tools.ts:2765-2790,
+  2804`). All legacy v0 fields keep their exact names/types; v1 adds
+  `schemaVersion`, `artifactId`
+  (`<runId>@e<epoch>#<headShaShort|nohead>#<finishedAtCompact>`,
+  `src/core/artifact.ts:73-85`), `epoch`, `headSha`, and
+  `gates {counts, perNode}` (`src/core/artifact.ts:47-63,161-192`),
+  and `run_finished` additively stamps `schemaVersion`/`artifactId`/
+  `headSha` (`src/adapter/tools.ts:2791-2796`). Typed ledger events
+  and per-node `report.md`/artifacts under the run dir are unchanged,
+  as is the worktree-mode `guild/<runId>/result` branch, which is
+  **never auto-merged** into the user's branch (`README.md:519-523`).
+  Exact gap unchanged: PR creation is deferred — `pullRequest` stays
+  absent because there is no push/remote surface
+  (`src/core/artifact.ts:13-15,61-62`; grep of `src/` for
+  `pull request|pullRequest` returns only that declaration), and
+  a human merges `guild/<runId>/result` explicitly.
 - **Fail closed — Partial.** Strong in the gate paths: quest and
   unsandboxed runs refuse non-allowlisted `done` commands
   (`src/core/done-policy.ts:155-165`); a non-`allow` decision becomes
@@ -95,26 +117,44 @@ Standing constraints, as they stand today:
 
 ## 2. Don't automate a bad loop
 
-- **Trust gate / one-shot success rate — Partial (report-only shipped,
-  backlog #3).** `src/core/trust.ts` aggregates gate-proven one-shot
-  settlements per trust bucket (plan/run name, node id, fingerprint,
-  role, tier, risk) over all run ledgers, and `guild_graph status`
-  prints one `trust <nodeId>: one-shot <k>/<n> (n=<n>)` line per
-  eligible node. Segments restart at `run_epoch` and fingerprint-
-  changing amendments; arbiter-disabled, scout and no-`done`
-  settlements never count. Exact gap unchanged: no threshold, config
-  key, or promotion logic consumes the rate — v1 is reporting only.
-  (Earlier note: no `trust` mechanism existed; only unrelated hits.
-  Review flagging still decides *review*, not *trust*.)
+- **Trust gate / one-shot success rate — Implemented opt-in (backlog
+  #3); report-only by default.** `src/core/trust.ts` aggregates
+  gate-proven one-shot settlements per trust bucket (plan/run name,
+  node id, fingerprint, role, tier, risk) over all run ledgers, and
+  `guild_graph status` prints one `trust <nodeId>: one-shot <k>/<n>
+  (n=<n>)` line per eligible node (` gate=breach` appended when the
+  configured gate breaches, `src/adapter/tools.ts:2886`). Segments
+  restart at `run_epoch` and fingerprint-changing amendments;
+  arbiter-disabled, scout and no-`done` settlements never count. On
+  top of that reporting, the pure `evaluateTrustGate`
+  (`src/core/trust.ts:77-86`) now consumes
+  the rate when configured: `off` when `trust.minOneShotRate` is unset
+  or 0 (exact report-only behavior), `insufficient` below
+  `trust.minSamples` settlements (default 5,
+  `DEFAULT_TRUST_MIN_SAMPLES` at `src/core/trust.ts:61`; config keys at
+  `src/core/config.ts:144-151`), and `breach` iff the rate is strictly
+  below the threshold (equality passes). A breach withholds the brief
+  in `briefFor` before any workspace/probe side effects — the node
+  stays ready, no attempt is consumed, one deduped `note_added`
+  records the refusal (`src/adapter/tools.ts:1078-1122,1166-1172`) —
+  and the plugin `execute.before` backstop re-evaluates a hand-copied
+  brief the same way before binding (`src/adapter/tools.ts:1124-1147`;
+  `src/adapter/plugin.ts:1838-1845`). Override: set
+  `minOneShotRate` to 0 or remove it and re-brief
+  (`src/adapter/tools.ts:1168-1170`). Exact remaining gap: the gate
+  only *withholds* below-threshold buckets — nothing ever graduates a
+  loop to unattended status (see high-trust loop below).
 - **High-trust loop — Partial (altered form).** The mechanism exists:
   Construct writes → the server re-runs the `done` command and judges
   it itself, never trusting the worker's claim
   (`src/core/report.ts:1-5,76-91`; `executeDone` at
-  `src/adapter/tools.ts:1714-1754`) → a failed node retries with a
+  `src/adapter/tools.ts:2023-2069`) → a failed node retries with a
   fresh attempt while `attempts < maxAttempts` → Arbiter review when
-  flagged (`src/core/report.ts:93-96`; `README.md:337-347`). Exact
+  flagged (`src/core/report.ts:93-96`; `README.md:497-509`). Exact
   gaps: (a) no criterion ever *graduates* a loop or task type to
-  trusted/unattended status — every run pays the same gate; (b) the
+  trusted/unattended status — the backlog #3 trust gate only withholds
+  briefs below a configured threshold (default off); every run
+  otherwise pays the same gate; (b) the
   retry re-briefing gap is closed (backlog #4, shipped): a retry is
   re-briefed with the node's own latest failure note (see correction
   capture below).
@@ -140,13 +180,15 @@ Standing constraints, as they stand today:
   the fingerprint only when present, but never judged: `done` exit 0
   remains the only gate. Skill guidance (`skills/to-graph/SKILL.md`)
   tells planners when to set them.
-- **Verifiability probe — Not present.** Nothing pre-flights that a
-  node's `done` command exists or passes on the baseline before
-  dispatch; the parser checks presence, structure, and cycles only
-  (`src/core/plan.ts`). Closest altered forms: quest step 1 tells the
-  Scout to find the tests/commands the work touches
-  (`src/core/quest.ts:23`), and the simulator runs fake outcomes with
-  no model calls (`src/sim/run.ts`) — neither probes the real `done`.
+- **Verifiability probe — Shipped (backlog #6).** `baselineProbe`
+  dry-runs the node's `done` command on the untouched tree before its
+  first brief (`src/adapter/tools.ts:1013-1025`): attempt-1 only,
+  default on, no config flag. A baseline pass (exit 0) or a policy
+  refusal (`notRun`) withholds the brief — the node stays ready, only
+  a `note_added` is written (never `gate_result`), and the probe
+  evidence lands in `probe.log`
+  (`src/adapter/tools.ts:1022-1023,1039,1057-1073`). A non-zero exit
+  falls through to the normal brief flow.
 
 ## 3. Verification pyramid + five rules
 
@@ -248,7 +290,7 @@ Defaults: all on except Cartographer (`src/core/config.ts:1074-1080`).
 ## Roadmap, re-slotted honestly
 
 The brief's roadmap slot ("M1 to M6: to be slotted in once their
-contents are defined") is obsolete. At v1.1.1, **M0–M6 are done**
+contents are defined") is obsolete. At v1.2.0, **M0–M6 are done**
 (`README.md:14-20` status table; `CHANGELOG.md:52-90` for 1.0.0):
 
 - **M0** host contract verified against OpenCode v2.4.3, cold-start
@@ -285,13 +327,31 @@ both stale against the live toggles in `README.md:254-268`.
 ### Post-1.0 backlog (the brief's still-missing items)
 
 These are *not* M1–M6 work; they are gaps between the brief and
-v1.1.1, in the order the brief raises them:
+v1.2.0, in the order the brief raises them:
 
-1. External triggers (webhook/issue/cron intake) — Not present.
+1. External triggers (webhook/issue/cron intake) — Implemented
+   (backlog #1, altered form): signed file-inbox intake
+   (`src/core/trigger.ts:80-124`) validates HMAC-SHA256 deliveries and
+   `pollTriggerInbox` (`src/adapter/plugin.ts:619`) launches one quest
+   per delivery, disabled by default (`triggers.enabled`,
+   `src/core/config.ts:1397-1400`); an operator-owned forwarder still
+   terminates webhook/cron/issue because the host API has no inbound
+   HTTP surface (`src/core/trigger.ts:5-7`).
 2. Versioned typed artifact and/or PR creation from
-   `guild/<runId>/result` — Partial (branch + `summary.json` only).
+   `guild/<runId>/result` — Shipped-partial (backlog #2 v1):
+   `summary.json` is versioned by `src/core/artifact.ts`
+   (`SUMMARY_SCHEMA_VERSION = 1` at `:22`; `schemaVersion`,
+   `artifactId`, `epoch`, `headSha`, `gates`) and `run_finished` stamps
+   the identity additively (`src/adapter/tools.ts:2791-2796`); PR
+   creation remains Not present (no push/remote surface, `pullRequest`
+   absent at `src/core/artifact.ts:13-15,61-62`), a human merges the
+   result branch.
 3. Trust gate: a one-shot-rate threshold that promotes loops to
-   unattended execution — Not present (attempts recorded, unused).
+   unattended execution — Implemented opt-in (backlog #3):
+   `trust.minOneShotRate` withholds a brief below the rate at
+   `trust.minSamples` (`evaluateTrustGate`, `src/core/trust.ts:77-86`);
+   unset or 0 stays report-only, and promotion to unattended execution
+   remains Not present.
 4. Retry re-briefing with the node's own prior-failure note, and
    notes surviving resume in the fold — Shipped: the fold carries
    `lastFailureNote` (latest `note_added` sibling of `node_failed`, both
