@@ -4,3 +4,4 @@ dist/
 .gauntlet/
 .scratch/
 *.log
+.guild/worktrees/agent-model-fallbacks/agent-model-chains-config/
