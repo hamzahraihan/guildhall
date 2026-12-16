@@ -404,15 +404,31 @@ preset: no variant, pending a head model — never faked. Where a model
 defines no variants, omit the variant for that agent/entry instead of
 guessing one.
 
-**Unknown variants:** the installed host schema's canonical parser
+**Unsupported variants are dropped to the host default:** the installed
+host schema's canonical parser
 (`node_modules/@opencode/schema/dist/model.js:18-32`, `Model.Ref.parse`)
-splits any non-empty `#variant` into `{providerID, id, variant}`, so
-Guildhall does not reject an unknown variant at load. What the host
-driver then does with a variant a model does not define is **unverified**
-(no live test exercised an undefined variant; oh-my-opencode-slim's v2
-bridge puts the same `id#variant` form in subagent `input.model` on this
-host, per the scout evidence). Do not rely on unknown variants being
-accepted, ignored, or rejected — assign variants only where verified.
+splits any non-empty `#variant` into `{providerID, id, variant}`, so a
+variant the model does not define is not a config-load error — but at
+runtime the host rejects it (`Model "..." has no variants. Omit the
+variant.`). Guildhall therefore maintains the host model catalog
+(`model.list()`, the same single setup call used for pricing): when the
+catalog entry for a configured `provider/model` carries a `variants`
+field and the configured variant is not in it (an empty `variants: []`
+means the model defines **no** variants), the `#variant` suffix is
+dropped to the bare ref — the host default — at setup and on every
+config poll, rewritten on an in-memory copy of the resolved config
+(tier chains, agent-model heads/chains, and custom-agent models;
+your file is never edited), with a warning and toast naming each drop.
+There is no `#auto` variant: the bare ref *is* the host default, and a
+variant-less model would reject a literal `#auto` too. If the catalog
+does not know the model (or the entry has no `variants` field, or the
+catalog is unavailable), the configured variant is kept untouched
+(fail-open) — and if the host then rejects it anyway, a reactive
+backstop strips the suffix to bare, learns it for the rest of the
+process, and retries the same model/entry without consuming a fallback
+chain entry. Assign variants only where verified; an accidental
+unsupported one now degrades to the host default instead of looping
+failed dispatches.
 
 Live reload: the plugin re-reads `guildhall.jsonc` every ~2 s and applies
 agent toggles/model pins and per-agent model chains (via `agent.reload()`), the `preset` selector,
@@ -438,8 +454,11 @@ the cost is empty, or the registry is unavailable. Paid and unknown refs are
 reported with `console.warn` and one warning toast per distinct report, and a
 run seeded afterwards records `degradation(paid_model_configured)` /
 `degradation(unknown_model_pricing)` in its ledger (shown by `graph status`
-and in `summary.json`). This is visibility only: nothing is filtered, rejected
-or rewritten, so a paid model still dispatches. There is no config toggle and
+and in `summary.json`). The pricing classification itself is visibility only:
+nothing is filtered, rejected or rewritten for cost reasons, so a paid model
+still dispatches (the one rewrite on this path is the unsupported-variant
+drop to the host default described under "Model variants" above, driven by
+the same `model.list()` catalog). There is no config toggle and
 no schema key.
 
 **Trust gate (opt-in).** `guild_graph status` reports per-bucket one-shot

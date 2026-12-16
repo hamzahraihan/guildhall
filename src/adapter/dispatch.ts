@@ -23,6 +23,7 @@ import {
   type TierChains,
 } from '../core/tiers.ts';
 import type { Tier } from '../core/types.ts';
+import { stripVariantSuffix } from './model-variants.ts';
 import {
   agentForRole,
   openStore,
@@ -32,6 +33,12 @@ import {
 } from './tools.ts';
 
 export { agentForRole };
+export {
+  applyVariantStripSet,
+  isVariantRejection,
+  stripUnsupportedVariant,
+  stripVariantSuffix,
+} from './model-variants.ts';
 
 export interface ParsedBrief {
   nodeId: string;
@@ -283,6 +290,15 @@ export function classifyFailure(error: unknown): FailureKind {
   return 'other';
 }
 
+/**
+ * A host variant rejection (`Model "..." has no variants. Omit the
+ * variant.`) matches no provider token above and so classifies 'other' —
+ * deliberately NOT reclassified as provider here: the remedy is the same
+ * model at its bare ref, so callers check {@link isVariantRejection}
+ * (model-variants.ts, re-exported above) BEFORE classifyFailure and strip
+ * to bare without consuming a chain entry.
+ */
+
 /** Host model reference (`Model.Ref`) as carried on a retry event. */
 export interface ModelRefLike {
   readonly providerID: string;
@@ -367,7 +383,12 @@ export async function resolveChainPick(
   if (existsSync(deps.runDir)) {
     failures = providerFailureCounts(openStore(deps).readAll()).get(parsed.nodeId) ?? 0;
   }
-  const step = pickForFailureCount(chain, failures);
+  let step = pickForFailureCount(chain, failures);
+  // Runtime strip-set (reactive backstop): a ref the host already rejected
+  // for its variant dispatches at the bare host-default ref, same entry.
+  if (step.model !== undefined && baseDeps.variantStripSet?.has(step.model)) {
+    step = { ...step, model: stripVariantSuffix(step.model) };
+  }
   if (step.delayMs > 0) await sleep(step.delayMs);
   return step;
 }

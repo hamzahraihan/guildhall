@@ -14,7 +14,7 @@ import {
   type ConfiguredModelReport,
   type ModelCostClass,
 } from '../core/free-models.ts';
-import { agentModelChainFor, buildDispatchChain } from '../core/tiers.ts';
+import { agentModelChainFor, buildDispatchChain, type TierChain } from '../core/tiers.ts';
 import { InjectionGate } from '../core/gate.ts';
 import { DATA_BLOCK_WARNING } from '../core/brief.ts';
 import { redactValue } from '../core/redact.ts';
@@ -28,6 +28,7 @@ import {
 import { loadGuildhallConfig } from './config.ts';
 import { installGuildCommands, type GuildCommandsOptions } from './commands.ts';
 import {
+  applyVariantStripSet,
   canonicalModelRef,
   classifyFailure,
   errorMessage,
@@ -35,10 +36,13 @@ import {
   hasAgentModelChains,
   hasTierChains,
   isProviderRetryError,
+  isVariantRejection,
   nextUntriedModel,
   parseBackgroundTaskPrompt,
   parseBriefPrompt,
   resolveChainPick,
+  stripUnsupportedVariant,
+  stripVariantSuffix,
   TierDispatchTracker,
   type DispatchBinding,
 } from './dispatch.ts';
@@ -291,22 +295,39 @@ function hostToastSurface(context: unknown): { show(toast: GuildToast): unknown 
   return pick(ui?.['toast']) ?? pick(root['toast']) ?? pick(tui?.['toast']);
 }
 
+/** Host model catalog from the single `context.model.list()` setup call. */
+export interface ModelCatalog {
+  /** `provider/model` -> free/paid/unknown pricing verdict. */
+  readonly pricing: Map<string, ModelCostClass>;
+  /**
+   * `provider/model` -> supported variant ids, present ONLY for catalog
+   * entries that carried a `variants` field (an empty set = the model
+   * defines NO variants, authoritative). A missing key is a catalog miss:
+   * unknown model, field absent, or the whole catalog unavailable — all
+   * fail-open (the configured variant is kept; see model-variants.ts).
+   */
+  readonly variants: Map<string, ReadonlySet<string>>;
+}
+
 /**
- * Host model pricing for configured-model classification (backlog #9): one
- * `context.model.list()` call mapped to `provider/model` -> free/paid/
- * unknown. Any absence (a mock or older host without the model domain) or
- * failure (rejection, malformed result) yields an empty map: every
- * configured model then classifies unknown and is kept, never dropped.
- * Never throws.
+ * Host model pricing + supported variants for configured-model handling
+ * (backlog #9 pricing, variant stripping): one `context.model.list()`
+ * call mapped to `provider/model` -> free/paid/unknown and to
+ * `provider/model` -> the `Model.Info.variants[].id` set that model
+ * defines. Any absence (a mock or older host without the model domain) or
+ * failure (rejection, malformed result) yields empty maps: every
+ * configured model then classifies unknown and keeps its variant, never
+ * dropped. Never throws. There is no second catalog call.
  */
-async function readModelPricing(context: unknown): Promise<Map<string, ModelCostClass>> {
+export async function readModelCatalog(context: unknown): Promise<ModelCatalog> {
   const pricing = new Map<string, ModelCostClass>();
+  const variants = new Map<string, ReadonlySet<string>>();
   try {
     const domain = (context as { model?: { list?: unknown } } | null | undefined)?.model;
     const list = domain?.list;
-    if (typeof list !== 'function') return pricing;
+    if (typeof list !== 'function') return { pricing, variants };
     const result = (await (list as () => Promise<unknown>).call(domain)) as { data?: unknown } | undefined;
-    if (!Array.isArray(result?.data)) return pricing;
+    if (!Array.isArray(result?.data)) return { pricing, variants };
     for (const info of result.data) {
       if (!info || typeof info !== 'object') continue;
       const record = info as Record<string, unknown>;
@@ -315,11 +336,120 @@ async function readModelPricing(context: unknown): Promise<Map<string, ModelCost
       if (typeof providerID !== 'string' || providerID === '') continue;
       if (typeof id !== 'string' || id === '') continue;
       pricing.set(`${providerID}/${id}`, classifyModelCost(record['cost']));
+      // `variants` present-but-empty is authoritative (no variants); the
+      // field absent is a per-model catalog miss (fail-open, no entry).
+      const rawVariants = record['variants'];
+      if (Array.isArray(rawVariants)) {
+        const ids = new Set<string>();
+        for (const entry of rawVariants) {
+          if (!entry || typeof entry !== 'object') continue;
+          const variantID = (entry as Record<string, unknown>)['id'];
+          if (typeof variantID === 'string' && variantID !== '') ids.add(variantID);
+        }
+        variants.set(`${providerID}/${id}`, ids);
+        // Pricing keys `id` only; a distinct `modelID` aliased to the same
+        // set keeps a catalog-key mismatch from reading as a miss here.
+        const modelID = record['modelID'];
+        if (typeof modelID === 'string' && modelID !== '' && modelID !== id) {
+          variants.set(`${providerID}/${modelID}`, ids);
+        }
+      }
     }
   } catch {
-    return new Map();
+    return { pricing: new Map(), variants: new Map() };
   }
-  return pricing;
+  return { pricing, variants };
+}
+
+/** One dropped unsupported variant: where it was configured, and the rewrite applied. */
+export interface StrippedModelVariant {
+  readonly path: string;
+  readonly from: string;
+  readonly to: string;
+}
+
+/**
+ * Proactive variant strip at the config choke point: return a COPY of the
+ * resolved config with every unsupported `#variant` dropped to the bare
+ * host-default ref, plus the list of strips applied. The candidate is
+ * NEVER mutated (`loadGuildhallConfig` caches and shares it): tiers,
+ * `agentModels` heads, `agentModelChains`, and custom-agent definitions
+ * (model, and the inert agent-level `variant` when the model's catalog
+ * entry does not define it) are rewritten on the copy; lists are deduped
+ * after stripping and each head is re-derived as its chain's `[0]`, so
+ * `heads == chain[0]` is preserved. Catalog misses keep their variant
+ * untouched (fail-open). A ref in the runtime strip-set also drops, even
+ * for a catalog-miss model.
+ */
+export function stripUnsupportedVariantsFromConfig(
+  candidate: GuildhallConfig,
+  supportedVariants: ReadonlyMap<string, ReadonlySet<string>> | undefined,
+  strippedRefs?: ReadonlySet<string>,
+): { config: GuildhallConfig; stripped: StrippedModelVariant[] } {
+  const stripped: StrippedModelVariant[] = [];
+  const one = (ref: string, path: string): string => {
+    const next = stripUnsupportedVariant(ref, supportedVariants, strippedRefs);
+    if (next !== ref) stripped.push({ path, from: ref, to: next });
+    return next;
+  };
+  const list = (refs: readonly unknown[], pathFor: (index: number) => string): string[] => [
+    ...new Set(
+      refs.map((ref, index) => (typeof ref === 'string' ? one(ref, pathFor(index)) : (ref as string))),
+    ),
+  ];
+
+  const tiers: Record<string, TierChain> = {};
+  for (const [tier, entry] of Object.entries(candidate.tiers ?? {})) {
+    const models = Array.isArray(entry?.models) ? entry.models : [];
+    tiers[tier] = { ...entry, models: list(models, (i) => `tiers.${tier}.models[${i}]`) };
+  }
+
+  const chains: Record<string, readonly string[]> = {};
+  for (const [id, chain] of Object.entries(candidate.agentModelChains ?? {})) {
+    chains[id] = list(Array.isArray(chain) ? chain : [chain], (i) => `agents.${id}.model[${i}]`);
+  }
+
+  const agentModels: Record<string, string> = {};
+  for (const [id, ref] of Object.entries(candidate.agentModels ?? {})) {
+    if (typeof ref === 'string') agentModels[id] = one(ref, `agents.${id}.model`);
+  }
+  // Heads stay derived from their (sanitized) chains.
+  for (const [id, chain] of Object.entries(chains)) {
+    if (chain.length > 0 && Object.hasOwn(agentModels, id)) agentModels[id] = chain[0]!;
+  }
+
+  const customAgents: Record<string, GuildhallConfig['customAgents'][string]> = {};
+  for (const [id, definition] of Object.entries(candidate.customAgents ?? {})) {
+    const copy: { model?: string; variant?: string } & typeof definition = { ...definition };
+    if (typeof definition.model === 'string') {
+      copy.model = one(definition.model, `agents.${id}.model`);
+    }
+    // The agent-level `variant` is inert at registration (already folded
+    // into the model head), but keep it consistent: drop it when the
+    // model's catalog entry (or the runtime strip-set) rejects it.
+    if (definition.variant !== undefined && typeof definition.model === 'string') {
+      const bare = stripVariantSuffix(definition.model);
+      const supported = supportedVariants?.get(bare);
+      const runtimeRejects = strippedRefs?.has(`${bare}#${definition.variant}`) ?? false;
+      if (runtimeRejects || (supported !== undefined && !supported.has(definition.variant))) {
+        const modelStripped = copy.model !== definition.model;
+        delete copy.variant;
+        if (!modelStripped) {
+          stripped.push({ path: `agents.${id}.variant`, from: `${bare}#${definition.variant}`, to: bare });
+        }
+      }
+    }
+    customAgents[id] = copy;
+  }
+
+  const config = {
+    ...candidate,
+    ...(candidate.tiers ? { tiers: tiers as GuildhallConfig['tiers'] } : {}),
+    ...(candidate.agentModels ? { agentModels: agentModels as GuildhallConfig['agentModels'] } : {}),
+    ...(candidate.agentModelChains ? { agentModelChains: chains } : {}),
+    ...(candidate.customAgents ? { customAgents } : {}),
+  } as GuildhallConfig;
+  return { config, stripped };
 }
 
 /** Pricing verdict for one configured ref; the `#variant` suffix is not part of the registry key. */
@@ -465,12 +595,35 @@ function customAgentConfigOf(
   config: GuildhallConfig,
   workspaceRoot: string,
   homeDir: string | undefined,
+  supportedVariants?: ReadonlyMap<string, ReadonlySet<string>>,
+  strippedRefs?: ReadonlySet<string>,
 ): CustomAgentConfig {
   const record = config as unknown as Record<string, unknown>;
-  if ('customAgents' in record || 'agentPrompts' in record) {
-    return { customAgents: customAgentsOf(config), agentPrompts: agentPromptsOf(config) };
+  const result =
+    'customAgents' in record || 'agentPrompts' in record
+      ? { customAgents: customAgentsOf(config), agentPrompts: agentPromptsOf(config) }
+      : rawCustomAgentConfig(workspaceRoot, homeDir);
+  // The raw-file fallback reads the config files directly, bypassing the
+  // sanitized copy, so its definition models get the same strip here
+  // (a no-op on the already-sanitized normal path). Catalog misses keep.
+  if (supportedVariants === undefined && strippedRefs === undefined) return result;
+  const customAgents: Record<string, CustomAgentLike> = {};
+  for (const [id, definition] of Object.entries(result.customAgents)) {
+    const copy: Record<string, unknown> = { ...definition };
+    if (typeof copy['model'] === 'string') {
+      copy['model'] = stripUnsupportedVariant(copy['model'], supportedVariants, strippedRefs);
+    }
+    if (typeof copy['model'] === 'string' && typeof copy['variant'] === 'string') {
+      const bare = stripVariantSuffix(copy['model']);
+      const supported = supportedVariants?.get(bare);
+      const runtimeRejects = strippedRefs?.has(`${bare}#${copy['variant']}`) ?? false;
+      if (runtimeRejects || (supported !== undefined && !supported.has(copy['variant'] as string))) {
+        delete copy['variant'];
+      }
+    }
+    customAgents[id] = copy as unknown as CustomAgentLike;
   }
-  return rawCustomAgentConfig(workspaceRoot, homeDir);
+  return { customAgents, agentPrompts: result.agentPrompts };
 }
 
 /** The config tools see: the resolved config plus its custom-agent surface (idempotent post-core). */
@@ -900,14 +1053,69 @@ export default Plugin.define({
     const modelPricingReport: { current: ConfiguredModelReport } = {
       current: { paid: [], unknown: [] },
     };
+    // Process-lifetime runtime strip-set (reactive backstop): full refs
+    // the host rejected for their variant. Consulted at every stamp/pick/
+    // switch point and NEVER cleared on a config poll — a catalog-miss
+    // rejection stays learned even if a later poll's catalog still misses.
+    const runtimeVariantStripSet = new Set<string>();
+    const noteVariantRejection = (ref: string): string => {
+      const bare = stripVariantSuffix(ref);
+      if (bare !== ref && !runtimeVariantStripSet.has(ref)) {
+        runtimeVariantStripSet.add(ref);
+        console.warn(`[guildhall] dropped unsupported model variant ${ref} -> ${bare} (host default)`);
+      }
+      return bare;
+    };
+    let latestSupportedVariants: ReadonlyMap<string, ReadonlySet<string>> = new Map();
     let lastPricingSignature = '';
-    const applyPricingReport = async (candidate: GuildhallConfig): Promise<void> => {
+    let lastVariantStripSignature = '';
+    /**
+     * One catalog read serves pricing visibility AND the proactive
+     * variant strip. Returns a sanitized COPY of the candidate (never the
+     * shared cached config itself) with unsupported variants dropped to
+     * the bare host-default ref; callers derive every holder (agent
+     * toggles/models, custom agents, tier chains, the tools' config) from
+     * the copy at setup and on each poll. Strip and pricing warnings are
+     * deduped by signature so a poll cadence never spams either.
+     */
+    const applyPricingReport = async (candidate: GuildhallConfig): Promise<GuildhallConfig> => {
+      let sanitized: GuildhallConfig = candidate;
       try {
-        const pricing = await readModelPricing(context);
-        const report = analyzeConfiguredModels(candidate, (ref) => classifyConfiguredRef(pricing, ref));
+        const catalog = await readModelCatalog(context);
+        latestSupportedVariants = catalog.variants;
+        const strippedResult = stripUnsupportedVariantsFromConfig(
+          candidate,
+          catalog.variants,
+          runtimeVariantStripSet,
+        );
+        sanitized = strippedResult.config;
+        const report = analyzeConfiguredModels(candidate, (ref) =>
+          classifyConfiguredRef(catalog.pricing, ref),
+        );
         modelPricingReport.current = report;
+        if (strippedResult.stripped.length > 0) {
+          const stripSignature = JSON.stringify(strippedResult.stripped);
+          if (stripSignature !== lastVariantStripSignature) {
+            lastVariantStripSignature = stripSignature;
+            const message = `dropped unsupported model variant(s) to the host default: ${strippedResult.stripped
+              .map((entry) => `${entry.from} -> ${entry.to} (${entry.path})`)
+              .join(', ')}`;
+            console.warn(`[guildhall] ${message}`);
+            if (toastSurface) {
+              try {
+                void Promise.resolve(
+                  toastSurface.show({ title: 'Guildhall', message, variant: 'warning' }),
+                ).catch(() => undefined);
+              } catch {
+                // A failing toast never blocks config loading.
+              }
+            }
+          }
+        } else {
+          lastVariantStripSignature = '';
+        }
         const signature = JSON.stringify(report);
-        if (signature === lastPricingSignature) return;
+        if (signature === lastPricingSignature) return sanitized;
         lastPricingSignature = signature;
         const pricingWarnings = modelPricingWarnings(report);
         for (const warning of pricingWarnings) console.warn(`[guildhall] ${warning}`);
@@ -923,8 +1131,21 @@ export default Plugin.define({
       } catch {
         // Pricing visibility is best-effort: never break setup or a poll.
       }
+      return sanitized;
     };
-    await applyPricingReport(config);
+    const initialConfig = await applyPricingReport(config);
+    // Every holder derives from the sanitized copy, never the raw shared
+    // resolved config (registration reads these holders, not toolDeps).
+    currentAgents = initialConfig.agents;
+    currentAgentModels = initialConfig.agentModels;
+    currentCustom = customAgentConfigOf(
+      initialConfig,
+      workspaceRoot,
+      options.homeDir,
+      latestSupportedVariants,
+      runtimeVariantStripSet,
+    );
+    chainsOn = hasTierChains(initialConfig.tiers) || hasAgentModelChains(initialConfig);
     let toolsStateRef: ReturnType<typeof createToolsState> | undefined;
     const toolDeps: GuildToolDeps = {
       workspaceRoot,
@@ -961,8 +1182,9 @@ export default Plugin.define({
           }
         : {}),
       snapshotEvery: config.ledger.snapshotEvery,
-      guildhallConfig: configWithCustomAgents(config, currentCustom),
+      guildhallConfig: configWithCustomAgents(initialConfig, currentCustom),
       modelPricingReport,
+      variantStripSet: runtimeVariantStripSet,
       notifications: options.notifications ?? config.notifications,
       ...(toastSurface
         ? {
@@ -1338,25 +1560,35 @@ export default Plugin.define({
           envPassthrough: candidate.envPassthrough,
           cue: options.cue ?? candidate.cue,
         });
-      let lastSignature = liveConfigSignature(config, currentCustom);
+      let lastSignature = liveConfigSignature(initialConfig, currentCustom);
       let lastWarning = '';
       const timer = setInterval(() => {
         void (async () => {
           try {
             const fresh = loadGuildhallConfig({ workspaceRoot });
-            await applyPricingReport(fresh.config);
-            const freshCustom = customAgentConfigOf(fresh.config, workspaceRoot, options.homeDir);
-            const signature = liveConfigSignature(fresh.config, freshCustom);
+            // Sanitize BEFORE deriving any holder or the poll signature:
+            // a catalog change alone (variants now known/unknown) changes
+            // the sanitized signature and applies live. The runtime
+            // strip-set is not cleared here — learned rejections persist.
+            const sanitizedFresh = await applyPricingReport(fresh.config);
+            const freshCustom = customAgentConfigOf(
+              sanitizedFresh,
+              workspaceRoot,
+              options.homeDir,
+              latestSupportedVariants,
+              runtimeVariantStripSet,
+            );
+            const signature = liveConfigSignature(sanitizedFresh, freshCustom);
             if (signature === lastSignature) return;
             lastSignature = signature;
-            currentAgents = fresh.config.agents;
-            currentAgentModels = fresh.config.agentModels;
+            currentAgents = sanitizedFresh.agents;
+            currentAgentModels = sanitizedFresh.agentModels;
             currentCustom = freshCustom;
-            toolDeps.guildhallConfig = configWithCustomAgents(fresh.config, freshCustom);
-            toolDeps.caps = fresh.config.caps;
-            toolDeps.doneAllowlist = fresh.config.doneAllowlist;
-            toolDeps.envPassthrough = fresh.config.envPassthrough;
-            chainsOn = hasTierChains(fresh.config.tiers) || hasAgentModelChains(fresh.config);
+            toolDeps.guildhallConfig = configWithCustomAgents(sanitizedFresh, freshCustom);
+            toolDeps.caps = sanitizedFresh.caps;
+            toolDeps.doneAllowlist = sanitizedFresh.doneAllowlist;
+            toolDeps.envPassthrough = sanitizedFresh.envPassthrough;
+            chainsOn = hasTierChains(sanitizedFresh.tiers) || hasAgentModelChains(sanitizedFresh);
             guildCommandsOptions.maxNodes = fresh.config.caps.maxNodes;
             guildCommandsOptions.presets = fresh.config.presets;
             if (options.cue === undefined) questHookOptions.cue = fresh.config.cue;
@@ -1433,7 +1665,9 @@ export default Plugin.define({
       sessionID: string,
       model: string,
     ): Promise<string> => {
-      const ref = parseModelRef(model);
+      // Strip-set consulted at the switch point itself: a host-rejected
+      // variant ref switches to its bare host-default form.
+      const ref = parseModelRef(applyVariantStripSet(model, runtimeVariantStripSet));
       if (!ref || !ref.providerID || !ref.id) return 'skip:invalid-model-ref';
       if (typeof sessionDomain.switchModel !== 'function') return 'skip:no-switch-model';
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1504,6 +1738,61 @@ export default Plugin.define({
         } catch {
           modelForLog = null;
         }
+        // Variant-rejection backstop BEFORE the provider gate: the host
+        // refused this ref's variant (not the model), so switch the SAME
+        // model to its bare host-default ref and retry there — no chain
+        // entry is consumed. The rejected variant ref is recorded in this
+        // session's tried set so a later provider fallback never re-picks
+        // it, and in the process strip-set so every later stamp/pick/
+        // switch dispatches bare (never cleared on a config poll).
+        const currentRef = ((): string | undefined => {
+          try {
+            return retry.model ? canonicalModelRef(retry.model) : binding?.model;
+          } catch {
+            return binding?.model;
+          }
+        })();
+        if (currentRef !== undefined && isVariantRejection(retry.error, currentRef)) {
+          const bareRef = noteVariantRejection(currentRef);
+          nextModelForLog = bareRef;
+          const switched = await switchModelBounded(
+            context.session as unknown as SwitchModelDomain,
+            retry.sessionID,
+            bareRef,
+          );
+          if (switched !== 'ok') {
+            switchOutcome = switched;
+            logRetry();
+            return;
+          }
+          switchOutcome = 'ok';
+          let tried = retryTriedModels.get(retry.sessionID);
+          if (tried) {
+            retryTriedModels.delete(retry.sessionID);
+          } else {
+            tried = new Set<string>();
+          }
+          retryTriedModels.set(retry.sessionID, tried);
+          triedForLog = tried;
+          tried.add(currentRef);
+          while (retryTriedModels.size > MAX_RETRY_TRIED_SESSIONS) {
+            const oldest = retryTriedModels.keys().next().value;
+            if (oldest === undefined) break;
+            retryTriedModels.delete(oldest);
+            retryRestoreModels.delete(oldest);
+          }
+          if (binding) binding.model = bareRef;
+          const restore = retryRestoreModels.get(retry.sessionID);
+          if (restore && restore.head === currentRef) {
+            retryRestoreModels.set(retry.sessionID, { ...restore, head: bareRef });
+          }
+          retry.decision = {
+            retry: true,
+            delay: retry.decision.retry ? Math.min(retry.decision.delay, 500) : 500,
+          };
+          logRetry();
+          return;
+        }
         if (!isProviderRetryError(retry.error)) {
           switchOutcome = 'skip:non-provider-error';
           logRetry();
@@ -1531,6 +1820,17 @@ export default Plugin.define({
           }
           const agentChain = retryAgent ? agentModelChainFor(liveConfig, retryAgent) : undefined;
           chain = buildDispatchChain(agentChain, undefined);
+        }
+        // Strip-set consulted at the pick: host-rejected variant refs in
+        // the live chain read as their bare forms (deduped) for seeding,
+        // switching, binding and restore-head bookkeeping alike.
+        {
+          const strippedModels = [
+            ...new Set(chain.models.map((model) => applyVariantStripSet(model, runtimeVariantStripSet))),
+          ];
+          if (strippedModels.some((model, index) => model !== chain.models[index])) {
+            chain = { ...chain, models: strippedModels };
+          }
         }
         chainLenForLog = chain.models.length;
         if (chain.models.length === 0) {
@@ -1623,16 +1923,18 @@ export default Plugin.define({
     const restoreRetryModel = async (sessionID: string): Promise<void> => {
       const record = retryRestoreModels.get(sessionID);
       if (!record) return;
+      // A head the host rejected for its variant restores at the bare ref.
+      const effectiveHead = applyVariantStripSet(record.head, runtimeVariantStripSet);
       const switched = await switchModelBounded(
         context.session as unknown as SwitchModelDomain,
         sessionID,
-        record.head,
+        effectiveHead,
       );
       if (switched === 'ok') {
         // The session is back on the head: mirror that on the binding so the
         // next retry seeds from the head, not the abandoned fallback entry.
         const binding = tracker.resolve(sessionID);
-        if (binding) binding.model = record.head;
+        if (binding) binding.model = effectiveHead;
         retryRestoreModels.delete(sessionID);
         retryTriedModels.delete(sessionID);
         return;
@@ -1700,7 +2002,7 @@ export default Plugin.define({
     // `graph next` refuses an exhausted chain, and execute.before throws on
     // an exhausted dispatch. A worker/user failure is recorded as
     // failed(not_run) and retries the SAME chain entry; it never advances.
-    const nudgeFallback = async (binding: DispatchBinding): Promise<void> => {
+    const nudgeFallback = async (binding: DispatchBinding, detail?: string): Promise<void> => {
       const dispatcher = binding.dispatcherSessionID;
       if (!dispatcher || dispatcher === 'local') return;
       const planArg = binding.planName ? ` with plan "${binding.planName}"` : '';
@@ -1708,7 +2010,7 @@ export default Plugin.define({
       try {
         await injector(
           dispatcher,
-          `Guildhall fallback: node ${binding.nodeId} failed${model} with a provider error. ` +
+          `Guildhall fallback: node ${binding.nodeId} failed${model} with ${detail ?? 'a provider error'}. ` +
             `Call guild_graph with action "next"${planArg}, then re-dispatch the node from its brief ` +
             'if it is listed under retry; an exhausted chain is settled by that call.',
           'steer',
@@ -1772,12 +2074,20 @@ export default Plugin.define({
         logExecutionFailureDebug(sessionID, error, binding, binding ? 'skip:exec-failed' : 'skip:unbound');
       }
       if (!binding) return;
+      // Variant-rejection pre-check (async twin of execute.after): strip
+      // to the bare host-default ref and learn it in the strip-set BEFORE
+      // classify/mark, so the failure records not_run on the same entry
+      // (never a chain advance) and the redispatch stamps bare.
+      const variantRejected = binding.model !== undefined && isVariantRejection(error, binding.model);
+      if (variantRejected && binding.model !== undefined) {
+        binding.model = noteVariantRejection(binding.model);
+      }
       const kind = classifyFailure(error);
       if (binding.taskId) {
         await failBackgroundTask(toolDeps, toolsState, {
           sessionID,
           message: errorMessage(error),
-          provider: kind === 'provider',
+          provider: variantRejected ? false : kind === 'provider',
         });
         return;
       }
@@ -1787,11 +2097,13 @@ export default Plugin.define({
         sessionID,
         ...(binding.model !== undefined ? { model: binding.model } : {}),
         message: errorMessage(error),
-        ...(kind === 'provider' ? {} : { reason: 'not_run' as const }),
+        ...(kind === 'provider' && !variantRejected ? {} : { reason: 'not_run' as const }),
       });
       if (!marked) return;
       tracker.release(sessionID);
-      if (kind === 'provider') await nudgeFallback(binding);
+      if (kind === 'provider' || variantRejected) {
+        await nudgeFallback(binding, variantRejected ? 'an unsupported variant' : undefined);
+      }
     };
     // Bounded orphan-failure buffer: an instant provider error can emit
     // session.execution.failed BEFORE execute.after binds the child session,
@@ -1865,7 +2177,7 @@ export default Plugin.define({
             // Model.Ref.parse splits `#variant`), exactly like the
             // parsed-brief path below: the object form is only for
             // Agent.Info.model at registration.
-            if (head) input.model = head;
+            if (head) input.model = applyVariantStripSet(head, runtimeVariantStripSet);
           }
           return;
         }
@@ -1889,21 +2201,23 @@ export default Plugin.define({
           const trustRefusal = trustGateRefusalForParsedBrief(toolDeps, toolsState, parsed);
           if (trustRefusal !== undefined) throw new Error(trustRefusal);
         }
-        // The normalized ref goes on the tool input verbatim — never strip
-        // the `#variant` suffix: the installed host schema's
-        // `Model.Ref.parse` splits it (node_modules/@opencode/schema/
-        // dist/model.js:18-32) and slim's v2 bridge uses the same form in
-        // this input on this host (variant-host-support scout). Driver
-        // handling of a variant the model does not define is unverified
-        // live; presets assign variants only where verified.
-        if (step.model !== undefined) input.model = step.model;
+        // The normalized ref goes on the tool input verbatim — the
+        // installed host schema's `Model.Ref.parse` splits `#variant`
+        // (node_modules/@opencode/schema/dist/model.js:18-32) and slim's
+        // v2 bridge uses the same form in this input on this host
+        // (variant-host-support scout) — EXCEPT a ref in the runtime
+        // strip-set, which the host already rejected for its variant and
+        // which therefore stamps at the bare host-default ref.
+        const stampedModel =
+          step.model !== undefined ? applyVariantStripSet(step.model, runtimeVariantStripSet) : undefined;
+        if (stampedModel !== undefined) input.model = stampedModel;
         tracker.remember(event.id, {
           nodeId: parsed.nodeId,
           tier: parsed.tier,
           ...(taskParsed ? { taskId: taskParsed.taskId } : {}),
           ...(dispatchAgent ? { agent: dispatchAgent } : {}),
           ...(parsed.planName ? { planName: parsed.planName } : {}),
-          ...(step.model !== undefined ? { model: step.model } : {}),
+          ...(stampedModel !== undefined ? { model: stampedModel } : {}),
           ...(typeof event.sessionID === 'string' && event.sessionID !== ''
             ? { dispatcherSessionID: event.sessionID }
             : {}),
@@ -1957,11 +2271,22 @@ export default Plugin.define({
         // error is recorded as not_run and retries the same entry.
         const binding = tracker.forget(event.id);
         if (!binding) return;
+        // Variant-rejection pre-check BEFORE classify/mark: this is the
+        // sync path where the host rejects before any session exists, so
+        // no execution-failed event/retry hook ever arrives. Strip to the
+        // bare host-default ref, learn it in the strip-set, mark not_run
+        // (same chain entry — no entry consumed) and nudge the dispatcher
+        // to redispatch, which now stamps the bare ref.
+        const variantRejected =
+          binding.model !== undefined && isVariantRejection(event.error, binding.model);
+        if (variantRejected && binding.model !== undefined) {
+          binding.model = noteVariantRejection(binding.model);
+        }
         if (binding.taskId) {
           await failBackgroundTask(toolDeps, toolsState, {
             taskId: binding.taskId,
             message: errorMessage(event.error),
-            provider: classifyFailure(event.error) === 'provider',
+            provider: variantRejected ? false : classifyFailure(event.error) === 'provider',
           });
           return;
         }
@@ -1973,9 +2298,11 @@ export default Plugin.define({
           sessionID: 'tool-error',
           ...(binding.model !== undefined ? { model: binding.model } : {}),
           message: errorMessage(event.error),
-          ...(kind === 'provider' ? {} : { reason: 'not_run' as const }),
+          ...(kind === 'provider' && !variantRejected ? {} : { reason: 'not_run' as const }),
         });
-        if (marked && kind === 'provider') await nudgeFallback(binding);
+        if (marked && (kind === 'provider' || variantRejected)) {
+          await nudgeFallback(binding, variantRejected ? 'an unsupported variant' : undefined);
+        }
       });
       // Shell-domain backstop (issue #8): create.before carries no session,
       // so it can only tighten commands run inside Guildhall's own trees.

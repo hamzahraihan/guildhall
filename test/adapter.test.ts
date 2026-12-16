@@ -9,7 +9,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { GUILD_AGENTS } from '../src/adapter/agents.ts';
-import plugin, { assertHostVersion } from '../src/adapter/plugin.ts';
+import plugin, {
+  assertHostVersion,
+  readModelCatalog,
+  stripUnsupportedVariantsFromConfig,
+} from '../src/adapter/plugin.ts';
 import {
   agentForRole,
   completeBackgroundTask,
@@ -617,6 +621,159 @@ describe('adapter tools', () => {
         warn.mockRestore();
       }
     }, 30_000);
+
+    it('drops an unsupported variant to the host default at setup, keeping supported and catalog-miss variants', async () => {
+      const { root } = fixture();
+      writeFileSync(
+        join(root, '.opencode', 'guildhall.jsonc'),
+        JSON.stringify({
+          integrations: { sandbox: 'off' },
+          agents: {
+            construct: { model: 'acme/no-variants#high' },
+            scout: { model: 'acme/supports#high' },
+            arbiter: { model: 'acme/no-field#high' },
+            guildmaster: { model: 'acme/mystery#high' },
+          },
+        }),
+        'utf8',
+      );
+      const zeroCost = [{ input: 0, output: 0, cache: { read: 0, write: 0 } }];
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const host = pricingHost(root, {
+        model: {
+          list: async () => ({
+            data: [
+              // Present-but-empty `variants: []` is authoritative: NO variants.
+              { providerID: 'acme', id: 'no-variants', cost: zeroCost, variants: [] },
+              { providerID: 'acme', id: 'supports', cost: zeroCost, variants: [{ id: 'high' }, { id: 'low' }] },
+              // No `variants` field at all: per-model catalog miss (fail-open).
+              { providerID: 'acme', id: 'no-field', cost: zeroCost },
+            ],
+          }),
+        },
+      });
+      const cleanup = (await plugin.setup(host.context as never)) as (() => void) | undefined;
+      try {
+        // Unsupported (empty-variant model): registered bare, no variant key.
+        expect(host.drafts.get('construct')?.['model']).toEqual({ providerID: 'acme', id: 'no-variants' });
+        // Supported variant preserved (muse-ember-style preset shape).
+        expect(host.drafts.get('scout')?.['model']).toEqual({ providerID: 'acme', id: 'supports', variant: 'high' });
+        // Variants-field-absent catalog entry: preserved (fail-open).
+        expect(host.drafts.get('arbiter')?.['model']).toEqual({ providerID: 'acme', id: 'no-field', variant: 'high' });
+        // Model absent from the catalog entirely: preserved (fail-open).
+        expect(host.drafts.get('guildmaster')?.['model']).toEqual({ providerID: 'acme', id: 'mystery', variant: 'high' });
+        // The drop is visible, never silent: one warn + one warning toast.
+        expect(
+          warn.mock.calls.some(
+            ([line]) =>
+              String(line).includes('dropped unsupported model variant') &&
+              String(line).includes('acme/no-variants#high -> acme/no-variants'),
+          ),
+        ).toBe(true);
+        expect(host.toasts.filter((toast) => toast.message.includes('dropped unsupported model variant'))).toHaveLength(1);
+      } finally {
+        cleanup?.();
+        warn.mockRestore();
+      }
+    }, 30_000);
+
+    it('reads the catalog from one model.list call: empty variants authoritative, absent field and rejection fail open', async () => {
+      const zeroCost = [{ input: 0, output: 0, cache: { read: 0, write: 0 } }];
+      const catalog = await readModelCatalog({
+        model: {
+          list: async () => ({
+            data: [
+              { providerID: 'acme', id: 'no-variants', cost: zeroCost, variants: [] },
+              { providerID: 'opencode', id: 'muse-ember-1.1-free', cost: zeroCost, variants: [{ id: 'high' }, { id: 'low' }] },
+              { providerID: 'acme', id: 'no-field', cost: zeroCost },
+            ],
+          }),
+        },
+      });
+      expect(catalog.variants.get('acme/no-variants')).toEqual(new Set());
+      expect(catalog.variants.get('opencode/muse-ember-1.1-free')).toEqual(new Set(['high', 'low']));
+      expect(catalog.variants.has('acme/no-field')).toBe(false);
+      expect(catalog.variants.has('acme/mystery')).toBe(false);
+
+      const rejected = await readModelCatalog({
+        model: {
+          list: async () => {
+            throw new Error('registry down');
+          },
+        },
+      });
+      expect(rejected.pricing.size).toBe(0);
+      expect(rejected.variants.size).toBe(0);
+      expect(await readModelCatalog({})).toEqual({ pricing: new Map(), variants: new Map() });
+    });
+
+    it('strips every configured surface on a copy (heads == chain[0], deduped), composing with agent-level variants, never mutating', () => {
+      const { config } = resolveGuildhallConfig([
+        {
+          source: 'test.jsonc',
+          text: JSON.stringify({
+            tiers: {
+              standard: {
+                models: ['acme/no-variants#high', 'acme/no-variants', 'acme/supports#high', 'acme/mystery#high'],
+              },
+            },
+            agents: {
+              // Agent-level variant normalized by core, then stripped here.
+              construct: { model: 'acme/no-variants', variant: 'high' },
+              // Agent-level variant on a supporting model survives the strip.
+              scout: { model: 'acme/supports', variant: 'high' },
+              arbiter: { model: ['acme/no-variants#high', 'acme/no-variants', 'acme/supports#low'] },
+              'custom-x': {
+                description: 'X helper.',
+                system: 'You are X.',
+                model: 'acme/no-variants#low',
+                variant: 'low',
+              },
+              'custom-y': {
+                description: 'Y helper.',
+                system: 'You are Y.',
+                model: 'acme/supports#high',
+                variant: 'high',
+              },
+            },
+          }),
+        },
+      ]);
+      const supported = new Map<string, ReadonlySet<string>>([
+        ['acme/no-variants', new Set<string>()],
+        ['acme/supports', new Set(['high', 'low'])],
+      ]);
+      const { config: strippedConfig, stripped } = stripUnsupportedVariantsFromConfig(config, supported);
+
+      expect(strippedConfig.tiers.standard.models).toEqual([
+        'acme/no-variants',
+        'acme/supports#high',
+        'acme/mystery#high',
+      ]);
+      expect(strippedConfig.agentModels.construct).toBe('acme/no-variants');
+      expect(strippedConfig.agentModelChains?.['construct']).toEqual(['acme/no-variants']);
+      expect(strippedConfig.agentModels.scout).toBe('acme/supports#high');
+      expect(strippedConfig.agentModelChains?.['arbiter']).toEqual(['acme/no-variants', 'acme/supports#low']);
+      expect(strippedConfig.agentModels.arbiter).toBe(strippedConfig.agentModelChains?.['arbiter']?.[0]);
+      expect(strippedConfig.customAgents['custom-x']?.model).toBe('acme/no-variants');
+      expect(strippedConfig.customAgents['custom-x']?.variant).toBeUndefined();
+      expect(strippedConfig.customAgents['custom-y']?.model).toBe('acme/supports#high');
+      expect(strippedConfig.customAgents['custom-y']?.variant).toBe('high');
+      expect(stripped.some((entry) => entry.from === 'acme/no-variants#high' && entry.to === 'acme/no-variants')).toBe(true);
+      // Never mutates the shared cached candidate.
+      expect(config.tiers.standard.models[0]).toBe('acme/no-variants#high');
+      expect(config.agentModels.construct).toBe('acme/no-variants#high');
+      expect(config.customAgents['custom-x']?.variant).toBe('low');
+
+      // A learned runtime rejection drops even a catalog-miss variant.
+      const learned = stripUnsupportedVariantsFromConfig(
+        config,
+        supported,
+        new Set(['acme/mystery#high']),
+      );
+      expect(learned.config.tiers.standard.models).toContain('acme/mystery');
+      expect(learned.config.tiers.standard.models).not.toContain('acme/mystery#high');
+    });
   });
 
   /**
@@ -1124,6 +1281,43 @@ describe('adapter tools', () => {
         await h.retryHook(event as never);
         expect(h.switches).toEqual([]);
         expect(event.decision).toEqual({ retry: false });
+      } finally {
+        h.cleanup?.();
+      }
+    });
+
+    it('(d2) variant rejection: switches the SAME model to bare (no chain entry consumed), then provider fallback advances', async () => {
+      const h = await retryHost(
+        JSON.stringify({
+          integrations: { sandbox: 'off' },
+          agents: { construct: { model: ['opencode/a-model#high', 'opencode/b-model#high', 'opencode/c-model'] } },
+        }),
+      );
+      try {
+        const input = await h.dispatch('ses_child', 'construct');
+        expect(input.model).toBe('opencode/a-model#high');
+        const event = retryEvent(
+          'ses_child',
+          'a-model',
+          { retry: false },
+          { message: 'Model "opencode/a-model" has no variants. Omit the variant.' },
+          'high',
+        );
+        await h.retryHook(event as never);
+        // Bare same-model switch (NOT the next chain entry), delay capped.
+        expect(h.switches).toEqual([
+          { sessionID: 'ses_child', model: { providerID: 'opencode', id: 'a-model' } },
+        ]);
+        expect(event.decision).toEqual({ retry: true, delay: 500 });
+
+        // A later provider failure on the bare model advances normally.
+        await h.retryHook(
+          retryEvent('ses_child', 'a-model', { retry: true, delay: 10 }) as never,
+        );
+        expect(h.switches.map((call) => call.model)).toEqual([
+          { providerID: 'opencode', id: 'a-model' },
+          { providerID: 'opencode', id: 'b-model', variant: 'high' },
+        ]);
       } finally {
         h.cleanup?.();
       }
@@ -2404,6 +2598,33 @@ describe('guild_task background tasks', () => {
       h.task.execute({ action: 'reply', taskId: 'fin', text: 'one more thing' }, {}),
     ).rejects.toThrow(/task fin is done; reply requires a running task/);
     expect(h.prompts).toEqual([]);
+  });
+
+  it('retries a spawn variant rejection at the bare ref without consuming a chain entry', async () => {
+    const h = harness({
+      tiers: '{ "tiers": { "standard": { "models": ["opencode/vtask-model#high", "opencode/vtask-fallback"] } } }',
+    });
+    h.deps.variantStripSet = new Set<string>();
+    h.deps.spawnTaskSession = async (input) => {
+      h.spawns.push(input);
+      if (input.model === 'opencode/vtask-model#high') {
+        throw new Error('Model "opencode/vtask-model" has no variants. Omit the variant.');
+      }
+      return { sessionID: 'ses_vtask_1' };
+    };
+    const dispatched = await h.task.execute(
+      { action: 'dispatch', taskId: 'variantfb', role: 'construct', prompt: 'Build it.' },
+      {},
+    );
+    expect(dispatched.output).toContain('task variantfb: running');
+    expect(dispatched.output).toContain('model=opencode/vtask-model');
+    expect(dispatched.output).toContain('providerFailures=0');
+    expect(dispatched.output).toContain('attempts=2');
+    expect(h.spawns.map((s) => s.model)).toEqual(['opencode/vtask-model#high', 'opencode/vtask-model']);
+    expect(h.deps.variantStripSet?.has('opencode/vtask-model#high')).toBe(true);
+    expect(h.bound).toEqual([
+      { taskId: 'variantfb', sessionID: 'ses_vtask_1', tier: 'standard', agent: 'construct', model: 'opencode/vtask-model' },
+    ]);
   });
 
   it('falls back across the tier chain on a sync spawn failure, in a fresh session', async () => {

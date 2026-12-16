@@ -71,6 +71,7 @@ import {
   type Tier,
 } from '../core/types.ts';
 import { buildRunSummary, SUMMARY_SCHEMA_VERSION } from '../core/artifact.ts';
+import { isVariantRejection, stripVariantSuffix } from './model-variants.ts';
 import { mergeBranchOrder, resolveHeadSha, type GitWorkspace } from './workspace.ts';
 
 /** Minimal context a tool needs; the host passes a superset. */
@@ -241,6 +242,14 @@ export interface GuildToolDeps {
    */
   modelPricingReport?: { current: ConfiguredModelReport };
   /**
+   * Full `provider/model#variant` refs the host has already rejected for
+   * their variant (reactive backstop, plugin-owned). Consulted when a
+   * chain pick is stamped/spawned: a listed ref dispatches at its bare
+   * host-default ref instead. Never cleared on a config poll, so a
+   * catalog-miss rejection stays learned for the process lifetime.
+   */
+  variantStripSet?: Set<string>;
+  /**
    * Lifecycle toast sink (run finished/failed/stopped, timed-out node,
    * review pending). Fire-and-forget: `notifyLifecycle` swallows sync
    * throws and async rejections, and every call site fires only after the
@@ -308,6 +317,8 @@ export interface CustomAgentLike {
   readonly system: string;
   readonly mode?: string;
   readonly model?: string;
+  /** Agent-level variant (core exposes it; folded into `model`, inert at registration). */
+  readonly variant?: string;
   readonly permissions?: readonly { action: string; resource: string; effect: string }[];
   readonly skills?: readonly string[];
   readonly enabled?: boolean;
@@ -1760,6 +1771,10 @@ async function spawnTaskTry(
     agentModelChainFor(deps.guildhallConfig, record.agent),
     deps.guildhallConfig?.tiers?.[record.tier],
   );
+  // Variant-rejection backstop, local twin of the plugin strip-set: refs
+  // rejected in THIS spawn loop retry once at the bare ref even when the
+  // caller wired no shared set (hand-built deps in tests).
+  const locallyStripped = new Set<string>();
   for (;;) {
     let model: string | undefined;
     if (chain && chain.models.length > 0) {
@@ -1772,6 +1787,11 @@ async function spawnTaskTry(
         return false;
       }
       model = step.model;
+      // Runtime strip-set consulted at the pick: a host-rejected variant
+      // ref spawns at its bare host-default ref, same chain entry.
+      if (model !== undefined && (locallyStripped.has(model) || deps.variantStripSet?.has(model))) {
+        model = stripVariantSuffix(model);
+      }
       if (step.delayMs > 0) await sleepMs(step.delayMs);
     }
     record.attempts += 1;
@@ -1799,6 +1819,19 @@ async function spawnTaskTry(
       });
       return true;
     } catch (error) {
+      // Variant rejection backstop: the host refused this model's variant,
+      // not the model — retry the SAME entry at the bare host-default ref
+      // without consuming a chain entry (providerFailures unchanged). The
+      // bare retry carries no suffix, so a further failure falls through
+      // to the provider path below and the loop stays bounded.
+      if (model !== undefined && isVariantRejection(error, model)) {
+        locallyStripped.add(model);
+        deps.variantStripSet?.add(model);
+        record.model = model;
+        record.error = taskErrorText(deps, error);
+        record.updatedAt = deps.now?.() ?? Date.now();
+        continue;
+      }
       // A spawn rejection is provider-ish (the host refused to start or
       // failed the child session for this model), so it always consumes an
       // entry and advances the chain, unlike a classified worker error.

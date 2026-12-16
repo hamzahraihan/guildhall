@@ -16,9 +16,11 @@ import {
   extractSessionID,
   hasAgentModelChains,
   isProviderRetryError,
+  isVariantRejection,
   nextUntriedModel,
   parseBriefPrompt,
   resolveChainPick,
+  stripVariantSuffix,
 } from '../src/adapter/dispatch.ts';
 import plugin from '../src/adapter/plugin.ts';
 import {
@@ -1009,6 +1011,22 @@ describe('fallback advance on provider failures (diagnose-fallback)', () => {
     expect(classifyFailure(undefined)).toBe('other');
   });
 
+  it('detects host variant rejections only on a variant-bearing ref, without reclassifying as provider', () => {
+    const live = 'Model "100millionseek/deepseek-v4.1-flash-free" has no variants. Omit the variant.';
+    // The live loop wording: matches only with a `#variant` ref in hand.
+    expect(isVariantRejection(new Error(live), '100millionseek/deepseek-v4.1-flash-free#high')).toBe(true);
+    expect(isVariantRejection({ message: live }, '100millionseek/deepseek-v4.1-flash-free')).toBe(false);
+    expect(isVariantRejection(live, 'p/m#low')).toBe(true);
+    expect(isVariantRejection('unknown variant "x" for model p/m', 'p/m#x')).toBe(true);
+    expect(isVariantRejection('variant "x" not supported by p/m', 'p/m#x')).toBe(true);
+    expect(isVariantRejection('429 rate limited', 'p/m#high')).toBe(false);
+    expect(isVariantRejection(new Error('boom'), 'p/m#high')).toBe(false);
+    // Not reclassified as provider: the remedy is the same model bare.
+    expect(classifyFailure(new Error(live))).toBe('other');
+    expect(stripVariantSuffix('p/m#high')).toBe('p/m');
+    expect(stripVariantSuffix('p/m')).toBe('p/m');
+  });
+
   it('advances the agent chain on a sync provider error, nudges the dispatcher, then exhausts', { timeout: 30_000 }, async () => {
     const h = await hostHarness(AGENT_CHAIN_CONFIG);
     try {
@@ -1245,6 +1263,88 @@ describe('fallback advance on provider failures (diagnose-fallback)', () => {
       const input2: Record<string, unknown> = { prompt: brief2.output };
       await h.before({ tool: 'subagent', id: 'call2', sessionID: 'gm', agent: 'guildmaster', messageID: 'm2', input: input2 } as never);
       expect(input2.model).toBe('a1');
+    } finally {
+      h.stop();
+    }
+  });
+
+  it('strips a host-rejected variant to bare on a sync error without advancing the chain, nudges, and redispatches bare', { timeout: 30_000 }, async () => {
+    // No model.list in this harness: the catalog misses (fail-open keeps
+    // `#high`), so only the reactive backstop can save the dispatch.
+    const h = await hostHarness(
+      '{ "agents": { "construct": { "model": ["vtest/m1#high", "vtest/m2"] } }, "integrations": { "sandbox": "off" } }',
+    );
+    try {
+      await h.graph.execute({ action: 'next' }, { sessionID: 'gm' });
+      const brief = await h.graph.execute({ action: 'brief', nodeId: 'a' }, { sessionID: 'gm' });
+      const input: Record<string, unknown> = { prompt: brief.output };
+      await h.before({ tool: 'subagent', id: 'call1', sessionID: 'gm', agent: 'guildmaster', messageID: 'm1', input } as never);
+      expect(input.model).toBe('vtest/m1#high');
+      await h.after({
+        tool: 'subagent',
+        id: 'call1',
+        sessionID: 'gm',
+        agent: 'guildmaster',
+        messageID: 'm1',
+        input,
+        status: 'error',
+        error: { message: 'Model "vtest/m1" has no variants. Omit the variant.' },
+      } as never);
+
+      await until(() => h.fold().nodes.a!.state.state === 'failed');
+      // Same entry, bare retry: not_run, no provider-failure count, nudged.
+      expect(h.fold().nodes.a!.state.reason).toBe('not_run');
+      expect(providerFailureCounts(h.events()).get('a')).toBeUndefined();
+      expect(h.prompts).toHaveLength(1);
+      expect(h.prompts[0]!.text).toContain('node a');
+      expect(h.prompts[0]!.text).toContain('unsupported variant');
+
+      expect((await h.graph.execute({ action: 'next' }, { sessionID: 'gm' })).output).toContain('retry: a');
+      const brief2 = await h.graph.execute({ action: 'brief', nodeId: 'a' }, { sessionID: 'gm' });
+      const input2: Record<string, unknown> = { prompt: brief2.output };
+      await h.before({ tool: 'subagent', id: 'call2', sessionID: 'gm', agent: 'guildmaster', messageID: 'm2', input: input2 } as never);
+      // The learned strip rewrites the SAME entry to its bare host-default ref.
+      expect(input2.model).toBe('vtest/m1');
+    } finally {
+      h.stop();
+    }
+  });
+
+  it('strips a host-rejected variant to bare on an async execution failure without advancing the chain', { timeout: 30_000 }, async () => {
+    const h = await hostHarness(
+      '{ "agents": { "construct": { "model": ["vtest/am1#high", "vtest/am2"] } }, "integrations": { "sandbox": "off" } }',
+    );
+    try {
+      await h.graph.execute({ action: 'next' }, { sessionID: 'gm' });
+      const brief = await h.graph.execute({ action: 'brief', nodeId: 'a' }, { sessionID: 'gm' });
+      const input: Record<string, unknown> = { prompt: brief.output };
+      await h.before({ tool: 'subagent', id: 'call1', sessionID: 'gm', agent: 'guildmaster', messageID: 'm1', input } as never);
+      expect(input.model).toBe('vtest/am1#high');
+      await h.after({
+        tool: 'subagent',
+        id: 'call1',
+        sessionID: 'gm',
+        agent: 'guildmaster',
+        messageID: 'm1',
+        input,
+        status: 'completed',
+        result: { sessionID: 'ses_child1' },
+      } as never);
+      h.pushEvent({
+        type: 'session.execution.failed',
+        data: { sessionID: 'ses_child1', error: { message: 'Model "vtest/am1" has no variants. Omit the variant.' } },
+      });
+
+      await until(() => h.fold().nodes.a!.state.state === 'failed');
+      expect(h.fold().nodes.a!.state.reason).toBe('not_run');
+      expect(providerFailureCounts(h.events()).get('a')).toBeUndefined();
+      expect(h.prompts).toHaveLength(1);
+
+      expect((await h.graph.execute({ action: 'next' }, { sessionID: 'gm' })).output).toContain('retry: a');
+      const brief2 = await h.graph.execute({ action: 'brief', nodeId: 'a' }, { sessionID: 'gm' });
+      const input2: Record<string, unknown> = { prompt: brief2.output };
+      await h.before({ tool: 'subagent', id: 'call2', sessionID: 'gm', agent: 'guildmaster', messageID: 'm2', input: input2 } as never);
+      expect(input2.model).toBe('vtest/am1');
     } finally {
       h.stop();
     }

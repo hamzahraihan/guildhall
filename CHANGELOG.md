@@ -20,6 +20,24 @@ All notable changes to Guildhall are documented here, following
   isolated worktrees `CARGO_TARGET_DIR` gains a per-node
   `guildhall-<runId>-<nodeId>` subdirectory; in the shared tree it
   passes verbatim.
+- Unsupported model variants are now dropped to the host default (bare
+  `provider/model` ref; there is no `#auto` special case) instead of
+  looping failed dispatches (`Model "..." has no variants. Omit the
+  variant.` previously classified `other`, never advanced the chain, and
+  was re-dispatched with the same `#variant` until attempts burned). The
+  single setup `model.list()` catalog now also maps each model to its
+  supported `variants[].id` set — a present-but-empty `variants: []` is
+  authoritative, a missing field/model or a failed catalog fails open —
+  and a sanitized copy of the resolved config (tier models, agent-model
+  heads/chains, custom-agent models; never the shared cached config, and
+  never your file) sheds unsupported suffixes at setup and on every poll,
+  with a warning/toast per distinct drop. A reactive backstop covers
+  catalog misses: host variant rejections (sync tool error, async
+  execution failure, the retry hook, and `guild_task` spawns) strip to
+  bare, are learned in a process-lifetime strip-set consulted at every
+  stamp/pick/switch, and retry the same model/entry without consuming a
+  fallback chain entry. Supported variants (e.g. muse-ember `#high`) are
+  preserved unchanged.
 
 ### Added
 
