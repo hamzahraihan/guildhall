@@ -18,8 +18,10 @@
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import { decideDone, DONE_TIMEOUT_MS, scoutProbeAllowed, scrubEnv } from '../core/done-policy.ts';
+import type { LedgerStore } from '../core/ledger/store.ts';
 import { truncateOversizedOutput } from '../core/notes.ts';
 import { redactText } from '../core/redact.ts';
+import type { RunState } from '../core/types.ts';
 import type { TierDispatchTracker } from './dispatch.ts';
 import { errorMessage } from './dispatch.ts';
 import { isQuestSession, openStore, resolveRunDeps, type GuildToolDeps } from './tools.ts';
@@ -40,6 +42,77 @@ export interface ShellCreateInput {
 }
 
 /**
+ * One runDir's folded state, reused while the ledger tail is unchanged.
+ * `fingerprint` is the tail fingerprint captured BEFORE the fold that
+ * produced `run` (and `sessionNodes`), so any later append, snapshot or
+ * archive makes the next comparison differ and forces a fresh fold.
+ */
+interface RunFoldMemo {
+  store: LedgerStore;
+  fingerprint: string;
+  run: RunState;
+  sessionNodes: Map<string, string>;
+}
+
+/** Bound on memoized runDirs (each holds one folded state). */
+const RUN_FOLD_MEMO_MAX = 16;
+const runFoldMemos = new Map<string, RunFoldMemo>();
+
+/**
+ * Fold one ledger and index the node each session is bound to (first match
+ * by node order, as the linear scan did).
+ */
+function createRunFoldMemo(store: LedgerStore): RunFoldMemo {
+  // Fingerprint BEFORE the read: an append landing during/after `fold()`
+  // then differs from the next lookup's fingerprint, so the memo refolds
+  // instead of serving a fold that missed it.
+  const fingerprint = store.tailFingerprint();
+  const run = store.fold();
+  const sessionNodes = new Map<string, string>();
+  for (const [id, record] of Object.entries(run.nodes)) {
+    const sessionID = record.state.sessionID;
+    if (sessionID !== undefined && !sessionNodes.has(sessionID)) sessionNodes.set(sessionID, id);
+  }
+  return { store, fingerprint, run, sessionNodes };
+}
+
+/**
+ * Folded state for one runDir, memoized by the ledger's tail fingerprint
+ * (perf: a shell tool call used to fold the whole ledger up to three times,
+ * and every `openStore` also re-parses the live log, so unbound calls paid
+ * ~6 parses). One `LedgerStore` per runDir is reused for reads; the
+ * fingerprint is re-read on EVERY lookup, so any append (this gate's own
+ * refusal note included), snapshot or archive forces a fresh fold. A fold
+ * whose captured fingerprint no longer matches is never served.
+ *
+ * The memo store is read-only: refusal notes go through `appendNote`, which
+ * opens a fresh store so its constructor tail scan keeps seq assignment
+ * correct when other writers appended since.
+ */
+function runFoldMemo(deps: GuildToolDeps): RunFoldMemo {
+  const key = `${deps.runDir}\n${deps.runId}`;
+  const cached = runFoldMemos.get(key);
+  if (cached) {
+    if (cached.store.tailFingerprint() === cached.fingerprint) return cached;
+    const refreshed = createRunFoldMemo(cached.store);
+    runFoldMemos.set(key, refreshed);
+    return refreshed;
+  }
+  if (runFoldMemos.size >= RUN_FOLD_MEMO_MAX) {
+    const oldest = runFoldMemos.keys().next().value;
+    if (oldest !== undefined) runFoldMemos.delete(oldest);
+  }
+  const created = createRunFoldMemo(openStore(deps));
+  runFoldMemos.set(key, created);
+  return created;
+}
+
+/** Ledger one refusal note (fresh store: its tail scan assigns the next seq). */
+function appendNote(deps: GuildToolDeps, nodeId: string, text: string): void {
+  openStore(deps).append('note_added', { nodeId, text });
+}
+
+/**
  * Which node a session is working on: the dispatch tracker first (brief
  * handed out, session bound at the subagent call), then the ledger fold
  * (node_dispatched binds the reporting session). Read-only: an unseeded
@@ -56,10 +129,8 @@ export function findSessionNode(
   }
   if (!existsSync(baseDeps.runDir)) return undefined;
   try {
-    const run = openStore(baseDeps).fold();
-    for (const [id, record] of Object.entries(run.nodes)) {
-      if (record.state.sessionID === sessionID) return { nodeId: id };
-    }
+    const nodeId = runFoldMemo(baseDeps).sessionNodes.get(sessionID);
+    if (nodeId !== undefined) return { nodeId };
   } catch {
     return undefined;
   }
@@ -103,16 +174,15 @@ export async function gateShellToolCall(
   }
   const deps = resolveRunDeps(baseDeps, node.planName ? { plan: node.planName } : {});
   return serialize(async () => {
-    const store = openStore(deps);
-    const run = store.fold();
+    const run = runFoldMemo(deps).run;
     const nodeRecord = run.nodes[node.nodeId];
     if (!nodeRecord) return undefined;
     if (scoutByCaller || nodeRecord.spec.role === 'scout') {
       if (!scoutProbeAllowed(command)) {
-        store.append('note_added', {
-          nodeId: node.nodeId,
-          text: `shell command refused by scout policy: ${command}`,
-        });
+        // A fresh store for the append (tail scan assigns the next seq); the
+        // resulting tail change invalidates the memo for the caller's
+        // following capture/truncate lookups (fingerprint re-read each time).
+        appendNote(deps, node.nodeId, `shell command refused by scout policy: ${command}`);
         throw new Error(`Guildhall scout policy refused this shell command: ${command}`);
       }
       record.timeout = DONE_TIMEOUT_MS;
@@ -129,10 +199,7 @@ export async function gateShellToolCall(
       quest: isQuestSession(deps, sessionID) || run.quest === true,
     });
     if (decision.kind === 'refuse') {
-      store.append('note_added', {
-        nodeId: node.nodeId,
-        text: `shell command refused by done policy (${decision.reason}): ${command}`,
-      });
+      appendNote(deps, node.nodeId, `shell command refused by done policy (${decision.reason}): ${command}`);
       throw new Error(`Guildhall done policy refused this shell command (${decision.reason}): ${command}`);
     }
     record.timeout = DONE_TIMEOUT_MS;
