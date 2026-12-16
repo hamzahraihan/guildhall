@@ -654,6 +654,13 @@ export interface TriggerIntakeDeps {
   readonly secret: string | (() => string | undefined) | undefined;
   /** Create a host session for an agent; absent when the host lacks session.create (fails closed). */
   readonly createSession?: ((agent: string) => Promise<string>) | undefined;
+  /**
+   * Latest configured-model pricing report. When present, a trigger-launched
+   * quest is refused (rejected, never claimed) if ANY covered ref is paid or
+   * unknown-cost: a quest session may dispatch any agent or tier, and this
+   * unattended path fails closed. Absent = no gate (interactive callers).
+   */
+  readonly modelPricing?: (() => ConfiguredModelReport) | undefined;
   /** The gated injector (questSessions/injector in setup). */
   readonly inject: (
     sessionID: string,
@@ -871,6 +878,21 @@ export async function pollTriggerInbox(deps: TriggerIntakeDeps): Promise<void> {
       if (!deps.createSession) {
         reject(payload.deliveryId, 'no-spawner-capability', payload.source, payloadHash);
         continue;
+      }
+      // Free-models-only on the unattended path: a quest session may dispatch
+      // any agent or tier, so ANY paid or unknown-cost configured ref refuses
+      // the trigger before the claim. Unknown fails closed (a missing/failed
+      // catalog classifies every ref unknown); an empty report proceeds.
+      const modelPricing = deps.modelPricing?.();
+      if (modelPricing) {
+        if (modelPricing.paid.length > 0) {
+          reject(payload.deliveryId, 'paid-model-refused', payload.source, payloadHash);
+          continue;
+        }
+        if (modelPricing.unknown.length > 0) {
+          reject(payload.deliveryId, 'unknown-model-refused', payload.source, payloadHash);
+          continue;
+        }
       }
       const claimedDir = join(deps.triggersDir, 'claimed');
       const claimedPath = join(claimedDir, filename);
@@ -1534,6 +1556,9 @@ export default Plugin.define({
         secret: () => process.env[config.triggers!.tokenEnv],
         planPath,
         cue,
+        // Always gated live: the report is warn-only interactively, but a
+        // trigger-launched quest must never run on a paid or unknown-cost ref.
+        modelPricing: () => modelPricingReport.current,
         isRunActive: () => {
           try {
             const deps = resolveRunDeps(toolDeps, {});
