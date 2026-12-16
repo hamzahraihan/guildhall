@@ -1,0 +1,24 @@
+# Per-agent model fallback chain fix
+
+Context: Fix for the recently shipped per-agent model fallback-chain feature, which does not work in practice: when the head model for an agent hits a provider quota error ('Free usage limit reached'), subagent dispatch dies immediately with that provider error instead of advancing to the next entry in the agent's model chain (e.g. opencode/muse-ember-1.1-free#high pinned by the global omo-free preset, with bare-string fallbacks such as deepseek-v4.1-flash-free in guildhall.example.jsonc / src/core/config.ts). Plan/run name: `fallback-fix` (every later guild_graph/guild_report call passes plan:"fallback-fix"). Standing constraints: free models only; core/ host-import-free; cold-start ≤3000 CI gate must stay green; provider errors in tests must be mocked, never induced against real free quota.
+
+```guild-graph
+nodes:
+  - id: diagnose-fallback
+    role: scout
+    tier: standard
+    risk: low
+    maxAttempts: 2
+    dependsOn: []
+    writes: []
+    goal: "READ-ONLY diagnosis: the recently shipped per-agent model fallback-chain feature does not work in practice. Symptom: when the head model for an agent (e.g. opencode/muse-ember-1.1-free#high pinned by the global omo-free preset, which per-agent chains in guildhall.example.jsonc / src/core/config.ts list with bare-string fallbacks such as deepseek-v4.1-flash-free) hits a provider quota error ('Free usage limit reached'), subagent dispatch dies immediately with that provider error instead of advancing to the next entry in the agent's model chain. Trace with file/line citations: (a) src/core/config.ts model chain normalization/resolution (modelChain, validateAgentModel, preset application, entry>suffix>agent-level variant precedence, dedupe-after-normalization); (b) src/adapter/dispatch.ts — how the resolved chain/head is turned into the host subagent call's input.model, whether ANY plugin-side code catches provider/quota errors from the host and re-dispatches the next chain entry, and what happens on error today; (c) src/adapter/plugin.ts / tools.ts session/dispatch paths and any tier-chain fallback (core tier chains vs model chains — distinguish them), including guild_graph failed(provider) retry semantics and whether a host-level session error even reaches the ledger; (d) test/dispatch.test.ts and related tests — what they mock and whether any test exercises a provider-error-then-advance path; (e) README.md / docs/spec.md §9 claims about fallback advancing (flag any claim the code does not implement). END with: exact break point(s) ranked by evidence, the SMALLEST correct fix (exact files/lines; e.g. plugin-side catch of provider/quota errors in dispatch and bounded re-dispatch of next chain entry, if that is the gap), regression-test strategy using a mock host/provider error (no real quota burn), and explicit risks (infinite retry loops, double-dispatch side effects, partial worktree commits before provider death, distinguishing provider errors from user/worker errors). Do NOT edit any file. Standing constraints: free models only; core/ host-import-free; provider errors in tests must be mocked, never induced against real free quota."
+  - id: fix-fallback
+    role: construct
+    tier: deep
+    risk: high
+    maxAttempts: 3
+    dependsOn: [diagnose-fallback]
+    writes: [src/adapter/dispatch.ts, src/adapter/plugin.ts, src/adapter/tools.ts, src/core/config.ts, src/core/ports.ts, test/dispatch.test.ts, test/**, README.md, docs/spec.md, CHANGELOG.md]
+    done: npm run test
+    goal: "Implement the diagnose-fallback verdict with the smallest correct diff so per-agent model fallback chains actually advance when the head model fails with a provider/quota error: bounded re-dispatch of the next chain entry on provider errors only (worker/user errors must NOT advance the chain), no behavior change when the head succeeds, no infinite loops (chain length is the bound), ledger-visible outcome (failed(provider) with chain exhausted recorded honestly if all entries fail). Add regression tests with a mock host/provider error proving advance-to-next-entry and exhaustion behavior; do not weaken existing tests (update mock expectations only where the new correct behavior requires, and say why). Touch production src/adapter/* and src/core/* only as the verdict requires; keep core/ free of @opencode/* imports. If README/docs/spec.md §9 claims change, correct them to match implemented behavior (degrade honestly, AGENTS.md unverified-API rule: do not assert host #variant/Model.Ref behavior beyond evidence). Add CHANGELOG Fixed entry under [Unreleased]. Prove: new tests red-then-green (or failing-before evidence), full npm run test gate (517+ tests; known rotating 5s load flakes must be reported honestly with rerun evidence, not hidden). Standing constraints: free models only; cold-start delta <=3000 (do not grow static prompts/tool schemas); do not touch ~/.config/opencode/guildhall.jsonc."
+```
