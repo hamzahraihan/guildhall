@@ -5,3 +5,5 @@ dist/
 .scratch/
 *.log
 .guild/worktrees/agent-model-fallbacks/agent-model-chains-config/
+.ak/
+.guild/worktrees/
