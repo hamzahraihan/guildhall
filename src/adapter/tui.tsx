@@ -18,8 +18,9 @@
  *
  * Data is gathered from disk on a 2 s poll, but the heavy collection
  * (config load, ledger fold, full session list/statuses) is gated by a
- * cheap fingerprint of the config files and run dirs and paused while the
- * panel is collapsed - see `sidebarPollFingerprint`. The host re-renders
+ * cheap fingerprint of the config files, the runs dir and the newest run
+ * dir it selects, and paused while the panel is collapsed - see
+ * `sidebarPollFingerprint`. The host re-renders
  * the slot reactively off the signal. A malformed config degrades to an
  * error row instead of throwing into the TUI.
  *
@@ -61,6 +62,17 @@ import { loadGuildhallConfig } from './config.ts';
 export interface CollectSidebarOptions {
   readonly workspaceRoot: string;
   readonly homeDir?: string;
+}
+
+/**
+ * Optional seams for `setupSidebar`. `pollFingerprint` replaces the poll's
+ * fingerprint computation (defaults to `sidebarPollFingerprint` over the
+ * widget's workspace); tests inject a counting/hooking wrapper to prove the
+ * poll computes it exactly once per tick. Omitting it preserves production
+ * behavior exactly.
+ */
+export interface SetupSidebarOptions {
+  readonly pollFingerprint?: () => string | undefined;
 }
 
 export type SidebarConfigData =
@@ -153,31 +165,94 @@ function sidebarCustomAgentIds(
   return sidebarAgentIds([...customs.keys()]).slice(GUILDHALL_AGENT_IDS.length);
 }
 
+/**
+ * Metadata-only probe of one run dir under the runs root: exactly the inputs
+ * the newest-run selection needs (ledger presence, finished flag, directory
+ * mtime), from one name listing plus, only for a ledger-bearing dir, one
+ * directory stat. A non-ledger dir needs no mtime (it cannot win selection),
+ * and file stats of a non-selected dir are deliberately NOT part of the
+ * probe, so an append or an archive segment inside an older run dir cannot
+ * move the poll fingerprint.
+ */
+interface RunDirProbe {
+  readonly name: string;
+  readonly dir: string;
+  /** Directory mtime, or null when the dir holds no ledger yet. */
+  readonly mtimeMs: number | null;
+  readonly hasLedger: boolean;
+  /** `summary.json` exists (the finished flag). */
+  readonly finished: boolean;
+}
+
+/** Probe one entry of the runs dir, or undefined when it is not a run dir. */
+function probeRunDir(runsDir: string, entry: string): RunDirProbe | undefined {
+  const dir = join(runsDir, entry);
+  let names: string[];
+  try {
+    // A plain file throws ENOTDIR here, so this doubles as the isDirectory
+    // check without a stat of every entry.
+    names = readdirSync(dir);
+  } catch {
+    return undefined;
+  }
+  const hasLedger = names.includes('events.jsonl') || names.includes('snapshot.json');
+  let mtimeMs: number | null = null;
+  if (hasLedger) {
+    try {
+      mtimeMs = statSync(dir).mtimeMs;
+    } catch {
+      // Raced deletion between listing and stat: like the old probe, the
+      // dir simply contributes no selection input this tick.
+      return undefined;
+    }
+  }
+  return { name: entry, dir, mtimeMs, hasLedger, finished: names.includes('summary.json') };
+}
+
+/**
+ * Metadata-only listing of the run dirs under `runsDir`, in name order: the
+ * fingerprint must not move just because the filesystem reorders entries, and
+ * name order keeps the equal-mtime tie-break deterministic across polls.
+ */
+function probeRunDirs(runsDir: string): RunDirProbe[] {
+  const probes: RunDirProbe[] = [];
+  for (const entry of readdirSync(runsDir).sort()) {
+    const probe = probeRunDir(runsDir, entry);
+    if (probe !== undefined) probes.push(probe);
+  }
+  return probes;
+}
+
+/**
+ * Newest ledger-bearing probe: unfinished before finished, then newest
+ * directory mtime. Ties keep name order, matching the stable sort this
+ * replaces.
+ */
+function newestRunProbe(probes: readonly RunDirProbe[]): RunDirProbe | undefined {
+  let newest: RunDirProbe | undefined;
+  for (const probe of probes) {
+    if (!probe.hasLedger) continue;
+    if (newest === undefined) {
+      newest = probe;
+      continue;
+    }
+    if (probe.finished !== newest.finished) {
+      if (!probe.finished) newest = probe;
+      continue;
+    }
+    // Only ledger-bearing probes reach here, and those always carry a statted
+    // mtime (see `probeRunDir`); the null case is unreachable defensively.
+    const probeMtime = probe.mtimeMs ?? Number.NEGATIVE_INFINITY;
+    const newestMtime = newest.mtimeMs ?? Number.NEGATIVE_INFINITY;
+    if (probeMtime > newestMtime) newest = probe;
+  }
+  return newest;
+}
+
 /** Newest run directory under `runsDir` (unfinished first), or undefined. */
 function newestRunDir(runsDir: string): string | undefined {
   if (!existsSync(runsDir)) return undefined;
-  const candidates: Array<{ dir: string; finished: boolean; mtimeMs: number }> = [];
-  for (const entry of readdirSync(runsDir)) {
-    const dir = join(runsDir, entry);
-    let isDir = false;
-    try {
-      isDir = statSync(dir).isDirectory();
-    } catch {
-      continue;
-    }
-    if (!isDir) continue;
-    if (!existsSync(join(dir, 'events.jsonl')) && !existsSync(join(dir, 'snapshot.json'))) continue;
-    candidates.push({
-      dir,
-      finished: existsSync(join(dir, 'summary.json')),
-      mtimeMs: statSync(dir).mtimeMs,
-    });
-  }
-  candidates.sort((a, b) => {
-    if (a.finished !== b.finished) return a.finished ? 1 : -1;
-    return b.mtimeMs - a.mtimeMs;
-  });
-  return candidates[0]?.dir;
+  return newestRunProbe(probeRunDirs(runsDir))?.dir;
 }
 
 /** Runs directory for a resolved config (the fallback when it failed to load). */
@@ -200,13 +275,21 @@ function fileStatFingerprint(path: string): readonly [number, number] | null {
 }
 
 /**
- * Cheap fingerprint of everything the heavy sidebar collection reads:
- * the two candidate config files (mtime+size) and, per run dir that has a
- * ledger (`events.jsonl` or `snapshot.json`), its name and directory mtime
- * (the newest-run selection), the mtime+size of `events.jsonl`,
- * `snapshot.json` and `summary.json` (the finished flag), and the archive
- * segment names/stats the fold replays. Statting/listings only - no file
- * is read, parsed or folded, and no new ledger-store API is needed.
+ * Cheap fingerprint of everything the heavy sidebar collection reads: the two
+ * candidate config files (mtime+size), the runs dir mtime, every run dir's
+ * name, ledger presence and finished flag (the newest-run selection inputs,
+ * from one `readdirSync` per dir plus one `statSync` only for ledger-bearing
+ * dirs), and, for the selected newest run dir only, the mtime+size of
+ * `events.jsonl`, `snapshot.json` and `summary.json` and its archive segment
+ * names/stats. Statting/listings only - no file is read, parsed or folded, and
+ * no new ledger-store API is needed.
+ *
+ * Soundness: anything that can move the folded payload - newest-run
+ * selection, the selected dir's ledger/summary/archive, runs-dir membership,
+ * a config file - changes the fingerprint, while an append or an archive
+ * segment inside an older, non-selected run dir does not (an append leaves
+ * that directory's mtime alone, a new archive segment lands in its `archive/`
+ * child, and the fold never reads that dir).
  *
  * Returns undefined when there is no run ledger to fold (no runs dir, or
  * no dir holding a ledger file): folding then costs nothing and the host
@@ -225,46 +308,41 @@ export function sidebarPollFingerprint(options: CollectSidebarOptions): string |
       config = undefined;
     }
     const runsDir = sidebarRunsDir(options.workspaceRoot, config);
-    if (!existsSync(runsDir)) return undefined;
+    let runsDirMtimeMs: number;
+    try {
+      runsDirMtimeMs = statSync(runsDir).mtimeMs;
+    } catch {
+      return undefined;
+    }
     const home = options.homeDir ?? homedir();
     const configStats = [
       fileStatFingerprint(join(home, '.config', 'opencode', 'guildhall.jsonc')),
       fileStatFingerprint(join(options.workspaceRoot, '.opencode', 'guildhall.jsonc')),
     ];
-    const runs: unknown[] = [];
-    for (const entry of readdirSync(runsDir).sort()) {
-      const dir = join(runsDir, entry);
-      let dirMtimeMs: number;
-      try {
-        const stat = statSync(dir);
-        if (!stat.isDirectory()) continue;
-        dirMtimeMs = stat.mtimeMs;
-      } catch {
-        continue;
-      }
-      const events = fileStatFingerprint(join(dir, 'events.jsonl'));
-      const snapshot = fileStatFingerprint(join(dir, 'snapshot.json'));
-      if (events === null && snapshot === null) continue;
-      const archiveDir = join(dir, 'archive');
-      let archive: unknown[] = [];
-      try {
-        archive = readdirSync(archiveDir)
-          .sort()
-          .map((name) => [name, fileStatFingerprint(join(archiveDir, name))]);
-      } catch {
-        archive = [];
-      }
-      runs.push([
-        entry,
-        dirMtimeMs,
-        events,
-        snapshot,
-        fileStatFingerprint(join(dir, 'summary.json')),
-        archive,
-      ]);
+    const entries = probeRunDirs(runsDir);
+    const selected = newestRunProbe(entries);
+    if (selected === undefined) return undefined;
+    const archiveDir = join(selected.dir, 'archive');
+    let archive: unknown[] = [];
+    try {
+      archive = readdirSync(archiveDir)
+        .sort()
+        .map((name) => [name, fileStatFingerprint(join(archiveDir, name))]);
+    } catch {
+      archive = [];
     }
-    if (runs.length === 0) return undefined;
-    return JSON.stringify([configStats, runs]);
+    return JSON.stringify([
+      configStats,
+      runsDirMtimeMs,
+      entries.map((entry) => [entry.name, entry.mtimeMs, entry.hasLedger, entry.finished]),
+      [
+        selected.name,
+        fileStatFingerprint(join(selected.dir, 'events.jsonl')),
+        fileStatFingerprint(join(selected.dir, 'snapshot.json')),
+        fileStatFingerprint(join(selected.dir, 'summary.json')),
+        archive,
+      ],
+    ]);
   } catch {
     return undefined;
   }
@@ -981,8 +1059,13 @@ export function openSession(ctx: SidebarContextLike, sessionID: string): boolean
 
 const MAX_SESSION_ROWS = 8;
 
-export function setupSidebar(ctx: SidebarContextLike): () => void {
+export function setupSidebar(
+  ctx: SidebarContextLike,
+  options?: SetupSidebarOptions,
+): () => void {
   const workspaceRoot = ctx.location?.directory ?? process.cwd();
+  const pollFingerprint =
+    options?.pollFingerprint ?? ((): string | undefined => sidebarPollFingerprint({ workspaceRoot }));
   // Re-resolved on every render, mirroring slim's per-render `adapter.theme()`:
   // capturing it once at setup can freeze a pre-theme hue (the pale chip).
   const palette = (): SidebarPalette => {
@@ -1022,13 +1105,14 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
   const HEARTBEAT_MS = 60_000;
   let lastDataSetAt = Date.now();
   let lastSessionsSetAt = Date.now();
-  // Adaptive-poll gate state: fingerprint captured at the last successful
-  // heavy collect. While it is unchanged (and the 60s heartbeat has not
-  // expired, which bounds staleness for session-only changes and still
-  // advances the age labels) the poll skips both the ledger fold and the
-  // session collection instead of only skipping the repaint.
+  // Adaptive-poll gate state: fingerprint captured BEFORE the last heavy
+  // collect (the capture-before-read pattern used by the run cache in
+  // tools.ts). While it is unchanged (and the 60s heartbeat has not expired,
+  // which bounds staleness for session-only changes and still advances the
+  // age labels) the poll skips both the ledger fold and the session
+  // collection instead of only skipping the repaint.
   let lastHeavyCollectAt = Date.now();
-  let lastPollFingerprint: string | undefined = sidebarPollFingerprint({ workspaceRoot });
+  let lastPollFingerprint: string | undefined = pollFingerprint();
   const refreshSessions = (): void => {
     try {
       const next = collectAgentSessions(ctx, currentSessionID, displayedAgentIds());
@@ -1047,7 +1131,7 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
     // session calls). Expanding forces a refresh - see the header handler
     // - so the panel shows current state immediately on expand.
     if (!force && !open()) return;
-    const fingerprintBefore = sidebarPollFingerprint({ workspaceRoot });
+    const fingerprintBefore = pollFingerprint();
     if (
       !force &&
       fingerprintBefore !== undefined &&
@@ -1068,14 +1152,11 @@ export function setupSidebar(ctx: SidebarContextLike): () => void {
     }
     refreshSessions();
     lastHeavyCollectAt = Date.now();
-    // Only cache the fingerprint when the inputs did not move during the
-    // collect itself; a mid-collect change recollects on the next poll
-    // (the heartbeat above bounds that window regardless).
-    const fingerprintAfter = sidebarPollFingerprint({ workspaceRoot });
-    lastPollFingerprint =
-      fingerprintAfter !== undefined && fingerprintAfter === fingerprintBefore
-        ? fingerprintAfter
-        : undefined;
+    // Store the before-value as-is (computed exactly once per tick): a
+    // change landing during the collect then differs on the next tick and
+    // recollects - self-healing, the same soundness argument as the
+    // fingerprint-before-read keying of the run cache in tools.ts.
+    lastPollFingerprint = fingerprintBefore;
   };
   const timer = setInterval(refresh, 2000);
 

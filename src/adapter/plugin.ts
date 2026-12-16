@@ -1067,8 +1067,32 @@ export default Plugin.define({
       return bare;
     };
     let latestSupportedVariants: ReadonlyMap<string, ReadonlySet<string>> = new Map();
+    /** Last catalog actually read from the host; reused on a gated tick. */
+    let lastCatalog: ModelCatalog = { pricing: new Map(), variants: new Map() };
     let lastPricingSignature = '';
     let lastVariantStripSignature = '';
+    /**
+     * Exactly the config fields `analyzeConfiguredModels` (core/free-models.ts)
+     * reads — `tiers`, `agentModelChains`, `customAgents` — so a poll tick can
+     * tell whether the pricing report could possibly change WITHOUT reading
+     * the catalog first.
+     */
+    const pricingInputSignature = (candidate: GuildhallConfig): string => {
+      const record = candidate as unknown as Record<string, unknown>;
+      return JSON.stringify({
+        tiers: candidate.tiers,
+        agentModelChains: record['agentModelChains'],
+        customAgents: record['customAgents'],
+      });
+    };
+    /**
+     * Backstop for a catalog-only change the config signature cannot see (a
+     * model appearing, or its pricing moving): re-read it at least this
+     * often even with an unchanged config.
+     */
+    const PRICING_REFRESH_MS = 5 * 60_000;
+    let lastPricingRunAt = 0;
+    let lastPricingInput = '';
     /**
      * One catalog read serves pricing visibility AND the proactive
      * variant strip. Returns a sanitized COPY of the candidate (never the
@@ -1077,11 +1101,23 @@ export default Plugin.define({
      * toggles/models, custom agents, tier chains, the tools' config) from
      * the copy at setup and on each poll. Strip and pricing warnings are
      * deduped by signature so a poll cadence never spams either.
+     *
+     * `reuse` skips the `model.list()` call on a tick whose pricing input
+     * signature is unchanged: the report is recomputed from the last
+     * catalog (identical, and still signature-deduped) and the variant
+     * strip re-runs against it, so stripping freezes to that catalog until
+     * the next real read — a signature change, or the PRICING_REFRESH_MS
+     * backstop at most 5 minutes away. Never a stale or missing report: the
+     * last known pricing (empty when the catalog was unavailable) is kept.
      */
-    const applyPricingReport = async (candidate: GuildhallConfig): Promise<GuildhallConfig> => {
+    const applyPricingReport = async (
+      candidate: GuildhallConfig,
+      reuse?: ModelCatalog,
+    ): Promise<GuildhallConfig> => {
       let sanitized: GuildhallConfig = candidate;
       try {
-        const catalog = await readModelCatalog(context);
+        const catalog = reuse ?? (await readModelCatalog(context));
+        if (reuse === undefined) lastCatalog = catalog;
         latestSupportedVariants = catalog.variants;
         const strippedResult = stripUnsupportedVariantsFromConfig(
           candidate,
@@ -1134,6 +1170,10 @@ export default Plugin.define({
       return sanitized;
     };
     const initialConfig = await applyPricingReport(config);
+    // Baseline for the poll gate: the setup read above is the last real
+    // catalog read, so the first tick already has a fresh report.
+    lastPricingInput = pricingInputSignature(config);
+    lastPricingRunAt = Date.now();
     // Every holder derives from the sanitized copy, never the raw shared
     // resolved config (registration reads these holders, not toolDeps).
     currentAgents = initialConfig.agents;
@@ -1566,11 +1606,30 @@ export default Plugin.define({
         void (async () => {
           try {
             const fresh = loadGuildhallConfig({ workspaceRoot });
+            // Pricing gate (audit-lag): the pricing report is derived from
+            // EXACTLY {tiers, agentModelChains, customAgents}, so compute
+            // that signature from the already-loaded candidate BEFORE any
+            // catalog read. Unchanged signature + within the throttle =
+            // reuse the last catalog instead of `model.list()` every tick.
+            // The throttle is the backstop for a catalog-only change (a
+            // model appearing or repriced) the config cannot show. A
+            // signature change or an expired throttle reads for real, so
+            // the strip/report can never lag by more than PRICING_REFRESH_MS.
+            const pricingInput = pricingInputSignature(fresh.config);
+            const pricingAge = Date.now() - lastPricingRunAt;
+            const pricingChanged = pricingInput !== lastPricingInput || pricingAge >= PRICING_REFRESH_MS;
+            if (pricingChanged) {
+              lastPricingInput = pricingInput;
+              lastPricingRunAt = Date.now();
+            }
             // Sanitize BEFORE deriving any holder or the poll signature:
             // a catalog change alone (variants now known/unknown) changes
             // the sanitized signature and applies live. The runtime
             // strip-set is not cleared here — learned rejections persist.
-            const sanitizedFresh = await applyPricingReport(fresh.config);
+            const sanitizedFresh = await applyPricingReport(
+              fresh.config,
+              pricingChanged ? undefined : lastCatalog,
+            );
             const freshCustom = customAgentConfigOf(
               sanitizedFresh,
               workspaceRoot,
