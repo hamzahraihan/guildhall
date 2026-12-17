@@ -10,13 +10,18 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createGuildTools, type GuildToolDeps } from '../src/adapter/tools.ts';
-import { resolveGuildhallConfig, type GuildhallConfig } from '../src/core/config.ts';
+import {
+  resolveGuildhallConfig,
+  type GuildhallConfig,
+  type TrustConfig,
+} from '../src/core/config.ts';
 import type {
   LedgerEvent,
   LedgerEventType,
   LedgerPayloadByType,
 } from '../src/core/ledger/events.ts';
 import { LedgerStore } from '../src/core/ledger/store.ts';
+import type { RunSummaryTrigger } from '../src/core/artifact.ts';
 import type { TriggerSource } from '../src/core/trigger.ts';
 import {
   formatSourceTrustLine,
@@ -245,20 +250,17 @@ function fold(deps: GuildToolDeps) {
 }
 
 /**
- * Resolved config with `trust` attached directly: src/core/config.ts does not
- * parse `trust.graduation` yet, so a real config file cannot carry it.
+ * Resolved config with `trust` attached directly: on this merged tree the
+ * resolver still omits `trust` for an empty config file, so fixtures inject
+ * the TrustConfig value (including `graduation`) by reference.
  */
-function trustConfig(trust: {
-  minOneShotRate?: number;
-  minSamples?: number;
-  graduation?: { minRuns?: number; minSuccessRate?: number };
-}): GuildhallConfig {
+function trustConfig(trust: TrustConfig): GuildhallConfig {
   const { config } = resolveGuildhallConfig([{ source: 'c.jsonc', text: '{}' }]);
-  return { ...config, trust: trust as unknown as GuildhallConfig['trust'] };
+  return { ...config, trust };
 }
 
-function triggerOrigin(source?: TriggerSource): GuildToolDeps['triggerOriginFor'] {
-  return (sessionID) =>
+function triggerOrigin(source?: TriggerSource) {
+  return (sessionID: string | undefined): RunSummaryTrigger | undefined =>
     source !== undefined && sessionID === 'gm' ? { deliveryId: 'delivery-1', source } : undefined;
 }
 
