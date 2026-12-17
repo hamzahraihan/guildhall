@@ -2,7 +2,8 @@
  * Ledger event shapes. See docs/spec.md section 3.
  * One JSON object per line in `.guild/runs/<runId>/events.jsonl`.
  */
-import type { FailureReason, NodeSpec } from '../types.ts';
+import type { FailureReason, NodeSpec, Tier } from '../types.ts';
+import type { TriggerSource } from '../trigger.ts';
 
 export const LEDGER_VERSION = 1;
 
@@ -132,8 +133,21 @@ export interface RunEpochPayload {
   epoch: number;
 }
 
+/**
+ * External-trigger provenance recorded at seed time (backlog #2 remainder):
+ * the delivery values the envelope requested, never anything applied.
+ * Optional: ledgers seeded before this field, or for non-trigger runs,
+ * carry none and replay unchanged.
+ */
+export interface RunStartedTriggerPayload {
+  deliveryId: string;
+  source: TriggerSource;
+  tier?: Tier;
+  label?: string;
+}
+
 export type LedgerPayloadByType = {
-  run_started: { planPath?: string; quest?: boolean };
+  run_started: { planPath?: string; quest?: boolean; trigger?: RunStartedTriggerPayload };
   node_added: NodeAddedPayload;
   node_amended: NodeAddedPayload;
   node_removed: NodeRemovedPayload;

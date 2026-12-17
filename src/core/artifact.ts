@@ -17,7 +17,8 @@
 import { classifyDoneCommand } from './done-policy.ts';
 import { gateCounts, type GateLayerCounts } from './gate-report.ts';
 import type { GateLayer, LedgerEvent } from './ledger/events.ts';
-import type { FailureReason, NodeSpec, NodeStateName } from './types.ts';
+import type { TriggerSource } from './trigger.ts';
+import type { FailureReason, NodeSpec, NodeStateName, Tier } from './types.ts';
 
 export const SUMMARY_SCHEMA_VERSION = 1;
 
@@ -60,6 +61,23 @@ export interface RunSummary {
   readonly gates: RunSummaryGates;
   /** Deferred (backlog #2): no push/remote surface exists yet, so absent. */
   readonly pullRequest?: string;
+  /**
+   * External-trigger provenance (backlog #2 remainder): the delivery values
+   * the envelope requested, recorded at seed time. Absent for non-trigger
+   * runs, so every existing summary keeps its exact shape.
+   */
+  readonly trigger?: RunSummaryTrigger;
+}
+
+/**
+ * What a signed trigger delivery asked for: recorded, never applied. `tier`
+ * and `label` appear only when the envelope carried them.
+ */
+export interface RunSummaryTrigger {
+  readonly deliveryId: string;
+  readonly source: TriggerSource;
+  readonly tier?: Tier;
+  readonly label?: string;
 }
 
 export interface ArtifactIdInput {
@@ -138,6 +156,42 @@ function lastGateByNode(events: readonly LedgerEvent[]): Record<string, GatePerN
   return perNode;
 }
 
+const TRIGGER_SOURCES: readonly string[] = ['webhook', 'cron', 'issue'];
+const TRIGGER_TIERS: readonly string[] = ['fast', 'standard', 'deep'];
+
+/** Stored trigger source, or undefined when absent/unrecognised (like `storedLayer`). */
+function storedSource(value: unknown): TriggerSource | undefined {
+  return typeof value === 'string' && TRIGGER_SOURCES.includes(value) ? (value as TriggerSource) : undefined;
+}
+
+function storedTier(value: unknown): Tier | undefined {
+  return typeof value === 'string' && TRIGGER_TIERS.includes(value) ? (value as Tier) : undefined;
+}
+
+/**
+ * Trigger provenance from the first `run_started` that carries a usable one.
+ * Defensive like `storedLayer`: an absent or malformed value degrades to no
+ * trigger (or a trigger without the malformed optional) instead of throwing.
+ */
+function triggerFromEvents(events: readonly LedgerEvent[]): RunSummaryTrigger | undefined {
+  for (const event of [...events].sort((a, b) => a.seq - b.seq)) {
+    if (event.type !== 'run_started') continue;
+    const trigger = recordOf(recordOf(event.payload)['trigger']);
+    const deliveryId = trigger['deliveryId'];
+    const source = storedSource(trigger['source']);
+    if (typeof deliveryId !== 'string' || deliveryId === '' || source === undefined) continue;
+    const tier = storedTier(trigger['tier']);
+    const label = trigger['label'];
+    return {
+      deliveryId,
+      source,
+      ...(tier ? { tier } : {}),
+      ...(typeof label === 'string' ? { label } : {}),
+    };
+  }
+  return undefined;
+}
+
 export interface BuildRunSummaryInput {
   readonly runId: string;
   readonly finishedAt: string;
@@ -162,6 +216,7 @@ export function buildRunSummary(input: BuildRunSummaryInput): RunSummary {
   const epoch = Math.trunc(input.epoch ?? 0);
   const headSha = input.headSha ?? null;
   const events = input.events ?? [];
+  const trigger = triggerFromEvents(events);
   const nodes: Record<string, RunSummaryNode> = {};
   for (const id of Object.keys(input.nodes).sort()) {
     const node = input.nodes[id]!;
@@ -189,5 +244,6 @@ export function buildRunSummary(input: BuildRunSummaryInput): RunSummary {
       counts: gateCounts([{ name: input.runId, events: [...events] }]),
       perNode: lastGateByNode(events),
     },
+    ...(trigger ? { trigger } : {}),
   };
 }
