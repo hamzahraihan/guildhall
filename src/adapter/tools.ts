@@ -72,6 +72,7 @@ import {
 } from '../core/types.ts';
 import { buildRunSummary, SUMMARY_SCHEMA_VERSION } from '../core/artifact.ts';
 import { isVariantRejection, stripVariantSuffix } from './model-variants.ts';
+import type { RunSummaryTrigger } from '../core/artifact.ts';
 import { mergeBranchOrder, resolveHeadSha, type GitWorkspace } from './workspace.ts';
 
 /** Minimal context a tool needs; the host passes a superset. */
@@ -155,6 +156,12 @@ export interface GuildToolDeps {
   modelForSession?: (sessionID: string) => string | undefined;
   /** Changed paths in the workspace. Defaults to `git status --porcelain`. */
   changedPaths?: () => Promise<string[]>;
+  /**
+   * External-trigger provenance for one session (backlog #2 remainder): the
+   * delivery values the envelope requested, recorded at seed time on
+   * `run_started` when present. Absent means no provenance anywhere.
+   */
+  readonly triggerOriginFor?: (sessionID: string | undefined) => RunSummaryTrigger | undefined;
   /** True when the workspace gives each node an isolated tree. */
   isolated?: boolean;
   /**
@@ -745,8 +752,10 @@ function graphTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
           };
         }
         const plan = loadPlan(deps, sessionQuest || peekQuestRun(deps, state), state);
+        const trigger = deps.triggerOriginFor?.(ctx.sessionID);
         const { store, run, readOnly } = openRun(deps, plan, sessionQuest, state, {
           startsExecution: action === 'next',
+          ...(trigger ? { trigger } : {}),
         });
         if (action === 'status') return { output: formatStatus(deps, run) };
         if (readOnly) throw readOnlyError(deps, state);
@@ -2546,7 +2555,11 @@ function openRun(
   plan: Plan,
   quest = false,
   state?: ToolsState,
-  options: { startsExecution?: boolean } = {},
+  options: {
+    startsExecution?: boolean;
+    /** Trigger provenance to stamp on `run_started` at seed time (per-enum keys only). */
+    trigger?: RunSummaryTrigger;
+  } = {},
 ): { store: LedgerStore; run: RunState; readOnly: boolean } {
   const store = openStore(deps);
   let run = state ? cachedRun(deps, state, store) : store.fold();
@@ -2561,7 +2574,20 @@ function openRun(
   }
   if (readOnly) return { store, run, readOnly };
   if (Object.keys(run.nodes).length === 0) {
-    store.append('run_started', { planPath: deps.planPath, ...(quest ? { quest: true } : {}) });
+    store.append('run_started', {
+      planPath: deps.planPath,
+      ...(quest ? { quest: true } : {}),
+      ...(options.trigger
+        ? {
+            trigger: {
+              deliveryId: options.trigger.deliveryId,
+              source: options.trigger.source,
+              ...(options.trigger.tier ? { tier: options.trigger.tier } : {}),
+              ...(options.trigger.label !== undefined ? { label: options.trigger.label } : {}),
+            },
+          }
+        : {}),
+    });
     for (const spec of plan.nodes) {
       store.append('node_added', { spec, fingerprint: fingerprintNode(spec, readBriefFile) });
     }

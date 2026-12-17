@@ -19,6 +19,7 @@ import { InjectionGate } from '../core/gate.ts';
 import { DATA_BLOCK_WARNING } from '../core/brief.ts';
 import { redactValue } from '../core/redact.ts';
 import { questPrompt } from '../core/quest.ts';
+import type { RunSummaryTrigger } from '../core/artifact.ts';
 import {
   TRIGGER_MAX_FILE_BYTES,
   validateTrigger,
@@ -668,7 +669,7 @@ export interface TriggerIntakeDeps {
     delivery: 'queue' | 'steer',
     mode: 'skip' | 'wait',
   ) => Promise<unknown>;
-  readonly markQuest: (sessionID: string) => void;
+  readonly markQuest: (sessionID: string, triggerOrigin?: RunSummaryTrigger) => void;
   /** True while a run is active: the poll defers without journaling (file stays in inbox). */
   readonly isRunActive: () => boolean;
   readonly planPath: string;
@@ -676,6 +677,50 @@ export interface TriggerIntakeDeps {
   readonly now?: () => Date;
   /** Env used only to deep-redact journal lines; defaults to process.env. */
   readonly env?: Record<string, string | undefined>;
+}
+
+/**
+ * Per-session trigger provenance for trigger-launched quests (backlog #2
+ * remainder): the delivery values the envelope requested, recorded at intake
+ * and stamped on `run_started` when the quest seeds its run. Bounded like
+ * `QuestSessions`: re-recording refreshes position, cap-pressure evicts the
+ * oldest, `session.deleted` releases. No entry means no provenance anywhere.
+ */
+export class TriggerOrigins {
+  readonly #map = new Map<string, RunSummaryTrigger>();
+  readonly #max: number;
+
+  constructor(maxSessions: number = 32) {
+    this.#max = maxSessions > 0 ? Math.floor(maxSessions) : 32;
+  }
+
+  record(sessionID: string, origin: RunSummaryTrigger): void {
+    this.#map.delete(sessionID);
+    this.#map.set(sessionID, origin);
+    while (this.#map.size > this.#max) {
+      const oldest = this.#map.keys().next().value;
+      if (oldest === undefined) break;
+      this.#map.delete(oldest);
+    }
+  }
+
+  /** Drop one session's origin (the `session.deleted` handler). */
+  release(sessionID: string): void {
+    this.#map.delete(sessionID);
+  }
+
+  /** Drop every origin (host/process teardown paths have no per-session signal). */
+  clear(): void {
+    this.#map.clear();
+  }
+
+  get size(): number {
+    return this.#map.size;
+  }
+
+  originFor(sessionID: string | undefined): RunSummaryTrigger | undefined {
+    return sessionID === undefined ? undefined : this.#map.get(sessionID);
+  }
 }
 
 type TriggerOutcome = 'claimed' | 'dispatched' | 'duplicate' | 'rejected' | 'conflict';
@@ -909,7 +954,12 @@ export async function pollTriggerInbox(deps: TriggerIntakeDeps): Promise<void> {
       let sessionID: string;
       try {
         sessionID = await deps.createSession('guildmaster');
-        deps.markQuest(sessionID);
+        deps.markQuest(sessionID, {
+          deliveryId: payload.deliveryId,
+          source: payload.source,
+          ...(payload.tier !== undefined ? { tier: payload.tier } : {}),
+          ...(payload.label !== undefined ? { label: payload.label } : {}),
+        });
         const request = [
           `External trigger ${payload.deliveryId} (source "${payload.source}", issued ${payload.issuedAt}).`,
           `<data source="trigger:${payload.deliveryId}" kind="external">`,
@@ -988,6 +1038,7 @@ export default Plugin.define({
     const planPath = options.planPath ?? join(plansDir, `${runId}.md`);
     const cue = options.cue ?? config.cue;
     const questSessions = new QuestSessions();
+    const triggerOrigins = new TriggerOrigins();
     // One serializer guards every ledger append, tool calls and the
     // tier-dispatch failure marks alike (issue #7).
     const serialize = createSerializer();
@@ -1217,6 +1268,10 @@ export default Plugin.define({
       sandboxed: sandboxedFlag,
       ...(agentboxSandbox ? { sandbox: agentboxSandbox, sandboxName: 'agentbox' } : {}),
       quest: (sessionID) => (options.quest ?? false) || questSessions.isQuest(sessionID),
+      // Trigger provenance (backlog #2 remainder): a trigger-launched quest
+      // session resolves its recorded delivery origin here, so the run seed
+      // stamps it on `run_started`. No entry = no provenance anywhere.
+      triggerOriginFor: (sessionID) => triggerOrigins.originFor(sessionID),
       // Stall nudges ride the host session prompt (steer delivery) through
       // the injection gate in skip mode; the ledger `nudge_sent` event
       // stays the durable record (issues #6/#11).
@@ -1569,7 +1624,10 @@ export default Plugin.define({
             return false;
           }
         },
-        markQuest: (sessionID) => questSessions.mark(sessionID),
+        markQuest: (sessionID, triggerOrigin) => {
+          questSessions.mark(sessionID);
+          if (triggerOrigin) triggerOrigins.record(sessionID, triggerOrigin);
+        },
         inject: async (sessionID, text, delivery, mode) => injector(sessionID, text, delivery, mode),
         ...(triggerCreate
           ? {
@@ -2066,6 +2124,7 @@ export default Plugin.define({
             if (typeof sessionID !== 'string' || sessionID === '') continue;
             compactedSessions.delete(sessionID);
             questSessions.release(sessionID);
+            triggerOrigins.release(sessionID);
             retryTriedModels.delete(sessionID);
             retryRestoreModels.delete(sessionID);
           }
