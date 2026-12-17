@@ -10,11 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createGuildTools, type GuildToolDeps } from '../src/adapter/tools.ts';
-import {
-  resolveGuildhallConfig,
-  type GuildhallConfig,
-  type TrustConfig,
-} from '../src/core/config.ts';
+import { resolveGuildhallConfig, type GuildhallConfig, type TrustConfig } from '../src/core/config.ts';
 import type {
   LedgerEvent,
   LedgerEventType,
@@ -251,8 +247,8 @@ function fold(deps: GuildToolDeps) {
 
 /**
  * Resolved config with `trust` attached directly: on this merged tree the
- * resolver still omits `trust` for an empty config file, so fixtures inject
- * the TrustConfig value (including `graduation`) by reference.
+ * resolver omits `trust` for an empty config file, so fixtures inject the
+ * TrustConfig value (including `graduation`) by reference.
  */
 function trustConfig(trust: TrustConfig): GuildhallConfig {
   const { config } = resolveGuildhallConfig([{ source: 'c.jsonc', text: '{}' }]);
