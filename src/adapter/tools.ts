@@ -45,11 +45,17 @@ import {
   DEFAULT_TRUST_MIN_SAMPLES,
   deriveTrustPlanName,
   evaluateTrustGate,
+  formatSourceTrustLine,
   formatTrustLine,
+  graduatedTriggerSources,
   oneShotRates,
   planNameFromPath,
+  triggerSourceOf,
+  triggerSourceRates,
   trustBucketKey,
   type OneShotRate,
+  type TrustGateConfig,
+  type TrustGraduationConfig,
   type TrustRun,
 } from '../core/trust.ts';
 import {
@@ -1115,6 +1121,15 @@ async function baselineProbe(
 }
 
 /**
+ * `trust.graduation` (backlog #3 remainder). TrustConfig in core/config.ts
+ * does not declare it yet, so the adapter reads it structurally: an absent
+ * key is undefined and graduation stays off.
+ */
+function trustGraduation(cfg: TrustGateConfig | undefined): TrustGraduationConfig | undefined {
+  return (cfg as (TrustGateConfig & { graduation?: TrustGraduationConfig }) | undefined)?.graduation;
+}
+
+/**
  * Opt-in trust gate (backlog #3): when `trust.minOneShotRate` is configured
  * (> 0) and the node's bucket rate breaches it at >= minSamples settlements,
  * withhold the brief — the node stays ready, no attempt is consumed, and no
@@ -1124,6 +1139,11 @@ async function baselineProbe(
  * 0 threshold returns undefined before any scan, preserving report-only
  * behavior exactly. Scouts/no-done nodes have no eligible settlements, so
  * they are never gated.
+ *
+ * Per-source graduation (backlog #3 remainder) exempts only this gate: when
+ * the current run's trigger source has graduated (`trust.graduation`), the
+ * brief is issued with no ledger note and the node is unaffected. One run
+ * scan feeds both the graduation set and the bucket rates.
  */
 function trustGateRefusal(
   deps: GuildToolDeps,
@@ -1136,6 +1156,12 @@ function trustGateRefusal(
   const cfg = deps.guildhallConfig?.trust;
   if (!cfg?.minOneShotRate) return undefined;
   if (spec.role === 'scout' || !spec.done) return undefined;
+  const runs = collectRunStreams(deps);
+  const graduation = trustGraduation(cfg);
+  if (graduation?.minRuns !== undefined) {
+    const source = triggerSourceOf(store.readAll());
+    if (source !== undefined && graduatedTriggerSources(runs, graduation).has(source)) return undefined;
+  }
   const fingerprint = run.nodes[nodeId]?.state.fingerprint ?? '';
   const plan = planNameFromPath(deps.planPath) ?? deps.runId ?? basename(deps.runDir);
   const key = trustBucketKey({
@@ -1146,7 +1172,7 @@ function trustGateRefusal(
     tier: spec.tier,
     risk: spec.risk,
   });
-  const rate = collectTrustRates(deps).get(key);
+  const rate = collectTrustRates(deps, runs).get(key);
   if (evaluateTrustGate(rate, cfg) !== 'breach' || rate === undefined) return undefined;
   if (!state.trustGateRefusals) state.trustGateRefusals = new Map();
   const minSamples = cfg.minSamples ?? DEFAULT_TRUST_MIN_SAMPLES;
@@ -3033,7 +3059,7 @@ function collectTrustRates(deps: GuildToolDeps, runs?: readonly TrustRun[]): Map
   return oneShotRates(runs ?? collectRunStreams(deps));
 }
 
-/** One `trust <nodeId>: …` line per eligible current-plan node (done present, not scout). */
+/** One `trust <nodeId>: …` line per eligible current-plan node (done present, not scout), then per-source graduation lines. */
 function trustLinesForStatus(deps: GuildToolDeps, run: RunState, runs?: readonly TrustRun[]): string[] {
   const eligible = Object.keys(run.nodes)
     .sort()
@@ -3041,10 +3067,12 @@ function trustLinesForStatus(deps: GuildToolDeps, run: RunState, runs?: readonly
       const { spec } = run.nodes[id]!;
       return spec.role !== 'scout' && spec.done !== undefined && spec.done !== '';
     });
-  if (eligible.length === 0) return [];
+  const graduation = trustGraduation(deps.guildhallConfig?.trust);
+  if (eligible.length === 0 && graduation?.minRuns === undefined) return [];
+  const streams = runs ?? collectRunStreams(deps);
   const plan = planNameFromPath(deps.planPath) ?? deps.runId ?? basename(deps.runDir);
-  const rates = collectTrustRates(deps, runs);
-  return eligible.map((id) => {
+  const rates = collectTrustRates(deps, streams);
+  const lines = eligible.map((id) => {
     const record = run.nodes[id]!;
     const key = trustBucketKey({
       plan,
@@ -3059,6 +3087,18 @@ function trustLinesForStatus(deps: GuildToolDeps, run: RunState, runs?: readonly
     const suffix = evaluateTrustGate(rate, deps.guildhallConfig?.trust) === 'breach' ? ' gate=breach' : '';
     return `${formatTrustLine(id, rate)}${suffix}`;
   });
+  // Per-source graduation lines appear only when graduation is configured;
+  // unset keeps the status output exactly as before.
+  if (graduation?.minRuns !== undefined) {
+    const sourceRates = triggerSourceRates(streams);
+    const graduated = graduatedTriggerSources(streams, graduation);
+    for (const source of [...sourceRates.keys()].sort()) {
+      const rate = sourceRates.get(source)!;
+      if (rate.settled === 0) continue;
+      lines.push(formatSourceTrustLine(source, rate, graduated.has(source)));
+    }
+  }
+  return lines;
 }
 
 /** One aggregate `gates: …` line over every sibling run, when any gate exists (backlog #7). */
