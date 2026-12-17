@@ -29,6 +29,7 @@
  * Pure and host-free, like tiers.ts `providerFailureCounts`.
  */
 import type { LedgerEvent, NodeDoneProvenance } from './ledger/events.ts';
+import type { TriggerSource } from './trigger.ts';
 import type { NodeSpec, Risk, Role, Tier } from './types.ts';
 
 export interface TrustBucketFields {
@@ -89,6 +90,138 @@ export function evaluateTrustGate(
 export function formatTrustLine(nodeId: string, rate: OneShotRate | undefined): string {
   if (!rate || rate.settled === 0) return `trust ${nodeId}: one-shot - (n=0)`;
   return `trust ${nodeId}: one-shot ${rate.oneShot}/${rate.settled} (n=${rate.settled})`;
+}
+
+/** Per-source graduation tally: settled runs and how many of them were successful. */
+export interface TriggerSourceRate {
+  readonly successful: number;
+  readonly settled: number;
+}
+
+/** Opt-in per-source graduation config (config `trust.graduation`). */
+export interface TrustGraduationConfig {
+  /** Settled trigger-launched runs a source needs before it can graduate. */
+  readonly minRuns?: number;
+  /** Required successful/settled ratio (0-1, default 1: every settled run successful). */
+  readonly minSuccessRate?: number;
+}
+
+/** The trigger sources a `run_started` payload may carry (mirrors trigger.ts). */
+const TRIGGER_SOURCES: readonly string[] = ['webhook', 'cron', 'issue'];
+
+function storedTriggerSource(value: unknown): TriggerSource | undefined {
+  return typeof value === 'string' && TRIGGER_SOURCES.includes(value)
+    ? (value as TriggerSource)
+    : undefined;
+}
+
+/**
+ * Trigger source of a run stream: the first `run_started` carrying a usable
+ * `trigger.source`, in seq order - the same defensive convention as
+ * artifact.ts `triggerFromEvents` (absent/malformed values are skipped, the
+ * next `run_started` is tried). Undefined for non-trigger runs.
+ */
+export function triggerSourceOf(events: readonly LedgerEvent[]): TriggerSource | undefined {
+  for (const event of [...events].sort((a, b) => a.seq - b.seq)) {
+    if (event.type !== 'run_started') continue;
+    const source = storedTriggerSource(recordOf(recordOf(event.payload)['trigger'])['source']);
+    if (source !== undefined) return source;
+  }
+  return undefined;
+}
+
+/** Events of the original execution segment: everything before the first `run_epoch` (all when none). */
+function sourceSegment(events: readonly LedgerEvent[]): LedgerEvent[] {
+  const firstEpoch = events.findIndex((event) => event.type === 'run_epoch');
+  return firstEpoch === -1 ? [...events] : events.slice(0, firstEpoch);
+}
+
+/** Events of the current execution: everything after the last `run_epoch` (all when none). */
+function executionTail(events: readonly LedgerEvent[]): LedgerEvent[] {
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    if (events[index]!.type === 'run_epoch') return events.slice(index + 1);
+  }
+  return [...events];
+}
+
+/**
+ * Fail-closed success for one execution tail. `/stop` appends `run_stopped`
+ * before `run_finished`, so a finished tail alone is not success: any stop,
+ * failed or skipped node, or failed/tampered gate disqualifies it.
+ */
+function cleanTail(tail: readonly LedgerEvent[]): boolean {
+  for (const event of tail) {
+    switch (event.type) {
+      case 'run_stopped':
+      case 'node_failed':
+      case 'node_skipped':
+        return false;
+      case 'gate_result': {
+        const payload = recordOf(event.payload);
+        if (payload.exitCode !== 0 || payload.tampered === true) return false;
+        break;
+      }
+      default:
+        break;
+    }
+  }
+  return true;
+}
+
+/**
+ * Aggregate per-trigger-source rates over every run stream. Only
+ * trigger-launched runs count (a source in `run_started` provenance). The
+ * source is attributed to the segment before the first `run_epoch` - where
+ * `run_started` lives - while settlement is judged on the current execution
+ * tail (after the last `run_epoch`): settled when it contains `run_finished`,
+ * successful when settled and the tail is clean. Sibling run directories
+ * aggregate per source exactly like trust buckets.
+ */
+export function triggerSourceRates(runs: readonly TrustRun[]): Map<TriggerSource, TriggerSourceRate> {
+  const rates = new Map<TriggerSource, TriggerSourceRate>();
+  for (const run of runs) {
+    const events = [...run.events].sort((a, b) => a.seq - b.seq);
+    const source = triggerSourceOf(sourceSegment(events));
+    if (source === undefined) continue;
+    const tail = executionTail(events);
+    const settled = tail.some((event) => event.type === 'run_finished');
+    const successful = settled && cleanTail(tail);
+    const rate = rates.get(source) ?? { successful: 0, settled: 0 };
+    rates.set(source, {
+      successful: rate.successful + (successful ? 1 : 0),
+      settled: rate.settled + (settled ? 1 : 0),
+    });
+  }
+  return rates;
+}
+
+/**
+ * Sources whose settled history has graduated: settled >= `minRuns` and
+ * successful/settled >= `minSuccessRate` (equality passes; default rate 1).
+ * An unset (or non-positive) `minRuns` means no graduation and no scan.
+ */
+export function graduatedTriggerSources(
+  runs: readonly TrustRun[],
+  cfg: TrustGraduationConfig | undefined,
+): ReadonlySet<TriggerSource> {
+  const graduated = new Set<TriggerSource>();
+  const minRuns = cfg?.minRuns;
+  if (minRuns === undefined || minRuns <= 0) return graduated;
+  const minRate = cfg?.minSuccessRate ?? 1;
+  for (const [source, rate] of triggerSourceRates(runs)) {
+    if (rate.settled >= minRuns && rate.successful / rate.settled >= minRate) graduated.add(source);
+  }
+  return graduated;
+}
+
+/** One status line for a source: `trust source <s>: successful <k>/<n> (n=<n>)` plus ` graduated`. */
+export function formatSourceTrustLine(
+  source: TriggerSource,
+  rate: TriggerSourceRate,
+  graduated: boolean,
+): string {
+  const line = `trust source ${source}: successful ${rate.successful}/${rate.settled} (n=${rate.settled})`;
+  return graduated ? `${line} graduated` : line;
 }
 
 /**

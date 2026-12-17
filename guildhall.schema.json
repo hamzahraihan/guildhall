@@ -273,6 +273,24 @@
           "type": "integer",
           "minimum": 1,
           "description": "Settlements required before the gate decides. Defaults to 5."
+        },
+        "graduation": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Per-source graduation thresholds for trigger-launched runs: once a source has minRuns settled runs it graduates when its success rate is at least minSuccessRate. Omitted = no graduation.",
+          "properties": {
+            "minRuns": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Settled trigger-launched runs a source needs before it graduates."
+            },
+            "minSuccessRate": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1,
+              "description": "Minimum share of successful runs in [0, 1]; defaults to 1 (fail-closed)."
+            }
+          }
         }
       }
     },

@@ -85,10 +85,24 @@ export interface CustomAgentDefinition {
   readonly enabled: boolean;
 }
 
+/**
+ * Graduation thresholds under `trust.graduation`: a trigger source graduates
+ * once it has `minRuns` settled runs at a successful share of at least
+ * `minSuccessRate`. Absent keys keep the consuming default.
+ */
+export interface TrustGraduationConfig {
+  /** Settled trigger-launched runs a source needs (a positive integer). */
+  readonly minRuns?: number;
+  /** Minimum share of successful runs, 0..1; defaults to 1 (fail-closed). */
+  readonly minSuccessRate?: number;
+}
+
 /** Opt-in trust gate (config `trust`): see `GuildhallConfig.trust`. */
 export interface TrustConfig {
   readonly minOneShotRate?: number;
   readonly minSamples?: number;
+  /** Per-source graduation thresholds (config `trust.graduation`). */
+  readonly graduation?: TrustGraduationConfig;
 }
 
 /** Prompt overrides for a built-in agent: `prompt` replaces its system prompt, `promptAppend` is appended after it. */
@@ -1005,7 +1019,13 @@ function validateConfigBody(
 
   const trust = expectSection(value, 'trust', p('trust'), issues);
   if (trust) {
-    warnUnknownKeys(trust, new Set(['minOneShotRate', 'minSamples']), p('trust'), source, warnings);
+    warnUnknownKeys(
+      trust,
+      new Set(['minOneShotRate', 'minSamples', 'graduation']),
+      p('trust'),
+      source,
+      warnings,
+    );
     const cleanTrust: Raw = {};
     if (trust['minOneShotRate'] !== undefined) {
       const rate = trust['minOneShotRate'];
@@ -1019,6 +1039,30 @@ function validateConfigBody(
     }
     const minSamples = positiveInt(trust, 'minSamples', `${p('trust')}.minSamples`, issues);
     if (minSamples !== undefined) cleanTrust['minSamples'] = minSamples;
+    const graduation = expectSection(trust, 'graduation', `${p('trust')}.graduation`, issues);
+    if (graduation) {
+      warnUnknownKeys(
+        graduation,
+        new Set(['minRuns', 'minSuccessRate']),
+        `${p('trust')}.graduation`,
+        source,
+        warnings,
+      );
+      const cleanGraduation: Raw = {};
+      const minRuns = positiveInt(graduation, 'minRuns', `${p('trust')}.graduation.minRuns`, issues);
+      if (minRuns !== undefined) cleanGraduation['minRuns'] = minRuns;
+      if (graduation['minSuccessRate'] !== undefined) {
+        const rate = graduation['minSuccessRate'];
+        if (typeof rate === 'number' && Number.isFinite(rate) && rate >= 0 && rate <= 1) {
+          cleanGraduation['minSuccessRate'] = rate;
+        } else {
+          issues.push(
+            `${p('trust')}.graduation.minSuccessRate: expected a number between 0 and 1, got ${JSON.stringify(rate)}`,
+          );
+        }
+      }
+      cleanTrust['graduation'] = cleanGraduation;
+    }
     raw['trust'] = cleanTrust;
   }
 
@@ -1402,9 +1446,22 @@ function resolve(
     presets: [...presetMeta.presetNames],
   };
   if (trustRaw !== undefined) {
-    const trust: { minOneShotRate?: number; minSamples?: number } = {};
+    const trust: {
+      minOneShotRate?: number;
+      minSamples?: number;
+      graduation?: { minRuns?: number; minSuccessRate?: number };
+    } = {};
     if (typeof trustRaw['minOneShotRate'] === 'number') trust.minOneShotRate = trustRaw['minOneShotRate'];
     if (typeof trustRaw['minSamples'] === 'number') trust.minSamples = trustRaw['minSamples'];
+    if (isRecord(trustRaw['graduation'])) {
+      const graduationRaw = trustRaw['graduation'];
+      const graduation: { minRuns?: number; minSuccessRate?: number } = {};
+      if (typeof graduationRaw['minRuns'] === 'number') graduation.minRuns = graduationRaw['minRuns'];
+      if (typeof graduationRaw['minSuccessRate'] === 'number') {
+        graduation.minSuccessRate = graduationRaw['minSuccessRate'];
+      }
+      trust.graduation = graduation;
+    }
     config.trust = trust;
   }
   if (typeof merged['shell'] === 'string') config.shell = merged['shell'];
