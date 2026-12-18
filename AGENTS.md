@@ -75,6 +75,16 @@ Skills are original text. Principles come from pstack, Matt Pocock (type-first d
 | M6a | Token-budget CI check, pruning | CI fails when over budget (no Gauntlet needed) |
 | M6b | Quality evaluation | A config change yields a comparable score via Gauntlet or any ledger-based comparison |
 
+## Operating rules (learned)
+
+- Never amend a plan after its run has started: the ledger seeds node specs at dispatch, so edits never reach the gates. Write a new plan file and start a new run.
+- Run only the exact done command verbatim in-session: no `-t`, no extra files, no chained commands, no `node -e`.
+- Pin `provider/model` exactly; pass a variant only when that model is verified to support it.
+- Fix nodes also run `npm run typecheck` and report it as evidence; `done` stays the single allowlisted command.
+- Plan `done` commands must fail on the untouched baseline: point each fix node at a test file it creates or extends, never an existing green test.
+- On pwsh, quote git refs like `"@{upstream}..HEAD"`, and pass script args after a `--` separator.
+- When a gate contradicts a brief, reconcile against the ledger spec and stop; never re-dispatch the same node blindly.
+
 ## Anti-patterns
 
 - Importing `@opencode/*` in `core/`.

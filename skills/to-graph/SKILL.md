@@ -15,6 +15,7 @@ Node rules:
 - `role: integrate` merges the branches of its direct dependencies. Use it only when the plan created branches.
 - `dependsOn` only for real data dependencies (the later node needs the earlier node's output), never just to order work.
 - `done` must be a command the allowlist accepts: a package script (`npm run test`), `vitest`, `tsc`, `eslint`, `pytest`, `go test`, `cargo test`, and so on. Prefer the narrowest check that proves the node.
+- `done` must fail on the untouched baseline: point each fix node at a test file it creates or extends, never an existing green test, or the baseline probe withholds its brief.
 - List the specs and contracts a node must not change under `protected`.
 - When a node has a number that matters, set the advisory measurable goal: `metric` (what is measured), plus optional `target` and an operator-prefixed `threshold` such as `>= 90%` (both require `metric`). These are shown to the worker and reviewer but never judged; `done` still decides.
 - Ids are stable: dependents and ledger history refer to them, and they are never reused.
