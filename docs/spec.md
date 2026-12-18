@@ -183,7 +183,7 @@ Guildhall runs with none of agentbox, Antakarsa or Gauntlet installed. Core depe
 - The null `Sandbox` runs the command in place with all flags false. The null `Workspace` returns the shared repo root with `isolated: false`.
 - Core branches on capability flags, never on tool names.
 - Each degradation is recorded once per run, and the active mode is shown in the `graph status` header.
-- **Default:** core ships only the null implementations. The adapter ships a plain `git worktree` provider for `Workspace` (enabled automatically in a git repo when `integrations.workspace` is `auto`), keeping core free of a git dependency.
+- **Default:** core ships only the null implementations. The adapter ships a plain `git worktree` provider for `Workspace` (enabled automatically in a git repo when `integrations.workspace` is `auto`) and prefers the Antakarsa provider there when its CLI is detected; under `auto` an absent CLI is normal and falls back silently to plain git. Core stays free of a git dependency.
 
 ### Shared-tree scheduling (`Workspace.isolated` is false)
 

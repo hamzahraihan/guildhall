@@ -306,7 +306,7 @@
         "workspace": {
           "type": "string",
           "minLength": 1,
-          "description": "\"auto\", \"off\", or a workspace provider name."
+          "description": "\"auto\" (prefer Antakarsa when detected, else plain git), \"off\", or a workspace provider name (e.g. \"antakarsa\")."
         }
       }
     },
