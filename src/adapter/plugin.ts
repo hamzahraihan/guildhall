@@ -1054,7 +1054,7 @@ export default Plugin.define({
     // gets its own worktree unless the config or plugin options say
     // otherwise; non-git workspaces keep shared-tree scheduling. This is
     // the plain-git provider's usability (and the Antakarsa fallback); the
-    // explicit `antakarsa` selection below replaces it only when detected.
+    // Antakarsa selection below replaces it only when detected.
     const gitWorkspace =
       config.integrations.workspace !== 'off' &&
       options.isolated !== false &&
@@ -1078,17 +1078,22 @@ export default Plugin.define({
     const agentboxSandbox =
       agentbox?.confinesFs ? createAgentboxSandbox({ detection: agentbox }) : undefined;
     const sandboxedFlag = options.sandboxed ?? (agentboxSandbox?.confinesFs ?? false);
-    // Antakarsa workspace (opt-in): an explicit `antakarsa` value swaps the
-    // plain-git provider for the Antakarsa-backed one when the CLI probe
-    // passes in a usable (non-git out, HEAD attached) repo. `auto` keeps
-    // today's plain-git detection unchanged, `off` unchanged. Absent,
-    // broken, detached-HEAD or non-git detection falls back to the
-    // plain-git provider and records `antakarsa_workspace_unavailable` at
-    // run seed (tools.ts); unknown provider names warn like the sandbox
-    // branch above and still resolve to plain git.
+    // Antakarsa workspace: preferred under `auto` when the CLI probe passes
+    // in a usable (non-git out, HEAD attached) repo, and always selected for
+    // an explicit `antakarsa` value there; otherwise the plain-git provider
+    // runs. Under `auto`, an absent/broken probe, detached HEAD or non-git
+    // repo is normal and falls back silently to plain git (or the shared
+    // tree, with no flag and no warning); only an explicit `antakarsa`
+    // records `antakarsa_workspace_unavailable` at run seed (tools.ts) and
+    // warns. `off` is unchanged; unknown provider names warn like the
+    // sandbox branch above and still resolve to plain git.
     let useAntakarsaWorkspace = false;
     let antakarsaWorkspaceUnavailable = false;
-    if (config.integrations.workspace === 'antakarsa' && options.isolated !== false) {
+    const antakarsaExplicit = config.integrations.workspace === 'antakarsa';
+    if (
+      (antakarsaExplicit || config.integrations.workspace === 'auto') &&
+      options.isolated !== false
+    ) {
       const warnUnavailable = (reason: string): void => {
         antakarsaWorkspaceUnavailable = true;
         console.warn(
@@ -1096,12 +1101,12 @@ export default Plugin.define({
         );
       };
       if (!gitWorkspace) {
-        warnUnavailable('not a git repository with a HEAD');
+        if (antakarsaExplicit) warnUnavailable('not a git repository with a HEAD');
       } else if (await isDetachedHead(workspaceRoot)) {
-        warnUnavailable('repository is in detached HEAD');
+        if (antakarsaExplicit) warnUnavailable('repository is in detached HEAD');
       } else if (await detectAntakarsa()) {
         useAntakarsaWorkspace = true;
-      } else {
+      } else if (antakarsaExplicit) {
         warnUnavailable('antakarsa CLI not found or create-task unsupported');
       }
     } else if (

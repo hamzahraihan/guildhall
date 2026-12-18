@@ -1,6 +1,7 @@
 /**
- * Antakarsa-backed Workspace provider (opt-in via
- * `integrations.workspace: "antakarsa"`; docs/spec.md s15).
+ * Antakarsa-backed Workspace provider (preferred under
+ * `integrations.workspace: "auto"` when detected, forced by "antakarsa";
+ * docs/spec.md s15).
  *
  * Runtime channel: the adapter spawns the Antakarsa CLI in `attach` mode —
  * never `launch` (that would start an agent), never in-process MCP (the
