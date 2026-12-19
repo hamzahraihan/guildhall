@@ -342,7 +342,12 @@ v1.2.0, in the order the brief raises them:
    terminates webhook/cron/issue because the host API has no inbound
    HTTP surface (`src/core/trigger.ts:5-7`).
 2. Versioned typed artifact and/or PR creation from
-   `guild/<runId>/result` — Shipped-partial (backlog #2 v1):
+   `guild/<runId>/result` — Shipped-partial (backlog #2): the
+   trigger-linkage follow-up is now shipped: `run_started` and
+   `summary.json` carry optional trigger provenance
+   `{deliveryId, source, tier?, label?}` (`RunSummary.trigger`,
+   `src/core/artifact.ts`; `run_started.trigger`,
+   `src/core/ledger/events.ts`), recorded, never applied.
    `summary.json` is versioned by `src/core/artifact.ts`
    (`SUMMARY_SCHEMA_VERSION = 1` at `:22`; `schemaVersion`,
    `artifactId`, `epoch`, `headSha`, `gates`) and `run_finished` stamps
@@ -351,7 +356,12 @@ v1.2.0, in the order the brief raises them:
    absent at `src/core/artifact.ts:13-15,61-62`), a human merges the
    result branch.
 3. Trust gate: a one-shot-rate threshold that promotes loops to
-   unattended execution — Implemented opt-in (backlog #3):
+   unattended execution — Implemented opt-in (backlog #3): per-source
+   trust graduation is now shipped: additive config
+   `trust.graduation { minRuns?, minSuccessRate? }` (`src/core/config.ts`,
+   `guildhall.schema.json`); when a trigger source's settled-run success
+   history meets the threshold, the advisory trust gate's brief
+   withholding is skipped for that source, never weakening hard gates.
    `trust.minOneShotRate` withholds a brief below the rate at
    `trust.minSamples` (`evaluateTrustGate`, `src/core/trust.ts:77-86`);
    unset or 0 keeps the gate off (reporting when unset), and promotion
@@ -380,11 +390,15 @@ v1.2.0, in the order the brief raises them:
    checker + Gauntlet suite, no rubric).
 8. The five rules as written text — absent from the repo; to be
    assessed only once the text is supplied.
-9. Enforcement of free-models-only — Implemented (warn-only, backlog
-   #9): configured refs are classified against host pricing
-   (`src/core/free-models.ts:38-61,103-138`); paid still dispatches and
-   nothing is mutated (`src/core/free-models.ts:2-8`). Hard-blocking is
-   a later backlog item only (decision F below).
+9. Enforcement of free-models-only — Shipped-partial (backlog #9):
+   the hard block is shipped for trigger-launched quests: a trigger is
+   refused before it claims if would-be-used models include a paid or
+   unknown-priced model (journal reasons `paid-model-refused` /
+   `unknown-model-refused`, `src/adapter/plugin.ts`). Interactive
+   sessions remain warn-only: configured refs are classified against
+   host pricing (`src/core/free-models.ts:38-61,103-138`), paid still
+   dispatches there and nothing is mutated
+   (`src/core/free-models.ts:2-8`).
 
 ## Decisions A–G and the explicit NOT-do list
 
@@ -393,12 +407,17 @@ each later item needs ledger/A-B evidence first:
 
 - **A. Output contract:** no PR creation in v1 — no push/remote surface;
   the result stays on `guild/<runId>/result` and a human merges it
-  (`src/core/artifact.ts:13-15,61-62`). Later backlog: additive trigger
-  linkage fields (`deliveryId`, `source`, `label`) in artifact v1.
-- **B. Trust graduation:** later backlog item — a per-source/task-type
-  bucket, fail-closed for unattended triggers until rate and
-  `minSamples` clear (`evaluateTrustGate`, `src/core/trust.ts:77-86`);
-  interactive quests unchanged. Nothing graduates to unattended status.
+  (`src/core/artifact.ts:13-15,61-62`). Trigger linkage now shipped:
+  additive optional (`deliveryId`, `source`, `tier?`, `label?`)
+  provenance in `run_started` and artifact v1; PR creation stays absent.
+- **B. Trust graduation:** per-source graduation now shipped
+  (`trust.graduation { minRuns?, minSuccessRate? }`,
+  `src/core/config.ts`; a graduated trigger source skips the advisory
+  gate's brief withholding, hard gates never weakened) — promotion to
+  unattended status still later: a per-source/task-type bucket,
+  fail-closed for unattended triggers until rate and `minSamples` clear
+  (`evaluateTrustGate`, `src/core/trust.ts:77-86`); interactive quests
+  unchanged. Nothing graduates to unattended status.
 - **C. Measurable goals:** stay advisory in the engine; measurement is
   encoded inside the `done` command/script, and the `done` exit code
   remains the only gate (`src/core/report.ts:53-91`).
@@ -409,9 +428,11 @@ each later item needs ledger/A-B evidence first:
   on evidence only; no runtime layer-based scheduling and no
   layer-ordering enforcement (`src/core/done-policy.ts` stamps the
   `layer` only).
-- **F. Free models:** warn-only pricing classification stays global
-  (`src/core/free-models.ts:2-8,38-61`); hard-blocking paid/unknown is a
-  later backlog item for trigger-launched quests only.
+- **F. Free models:** warn-only pricing classification stays global for
+  interactive sessions (`src/core/free-models.ts:2-8,38-61`);
+  hard-blocking paid/unknown has shipped for trigger-launched quests
+  (pre-claim refusal, journal reasons `paid-model-refused` /
+  `unknown-model-refused`).
 - **G. Codebase verifiability:** Scout may report it and the planner may
   add explicit nodes; no automatic graph mutation.
 
