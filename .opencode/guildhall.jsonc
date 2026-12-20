@@ -1,0 +1,10 @@
+{
+  "agents": {
+    "arbiter": true,
+    "cartographer": true,
+    "construct": true
+  },
+  "integrations": {
+    "sandbox": "off"
+  }
+}
