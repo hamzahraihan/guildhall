@@ -1,9 +1,10 @@
 /**
  * Bundled-skill registration with the host skill domain.
  *
- * The plugin ships six skills (`skills/<name>/SKILL.md` in a local
- * checkout: interview, to-graph, handoff, tdd, verify, debug) and registers
- * them through `context.skill.transform` so agents can load them on demand.
+ * The plugin ships seven skills (`skills/<name>/SKILL.md` in a local
+ * checkout: interview, to-graph, handoff, tdd, verify, debug, craft) and
+ * registers them through `context.skill.transform` so agents can load them
+ * on demand.
  * Two overrides keep user skills in charge:
  *
  * - Shadowing: a skill already known to the host editor, or found in a user
@@ -17,8 +18,9 @@
  *   enabled agent is not registered. User-dir skills are discovered by the
  *   host itself and are not governed by these grants. With the core/config
  *   defaults that means interview/to-graph/handoff (Guildmaster), tdd/verify
- *   (Construct) and verify (Arbiter) register, while `debug` is granted to
- *   no agent by default and so stays unregistered until a user grants it
+ *   (Construct), craft (Journeyman) and verify (Arbiter) register, while
+ *   `debug` is granted to no agent by default and so stays unregistered
+ *   until a user grants it
  *   (e.g. `"skills": { "construct": ["tdd", "verify", "debug"] }` in
  *   guildhall.jsonc) — an opt-in, documented choice: no existing default
  *   grants debug, and registering an ungranted skill would charge its
@@ -38,7 +40,7 @@ import { SKILL_GRANT_AGENTS, type SkillGrantAgent, type SkillGrants } from '../c
 import { COLDSTART_BUDGET_TOKENS, measureColdstart, type ColdstartBreakdown } from './coldstart.ts';
 
 /** Bundled skill names, in registration order. */
-export const BUNDLED_SKILL_NAMES = ['interview', 'to-graph', 'handoff', 'tdd', 'verify', 'debug'] as const;
+export const BUNDLED_SKILL_NAMES = ['interview', 'to-graph', 'handoff', 'tdd', 'verify', 'debug', 'craft'] as const;
 export type BundledSkillName = (typeof BUNDLED_SKILL_NAMES)[number];
 
 /** A skill as the host's Skill.Info sees it (branded ids cast at the seam). */
@@ -212,6 +214,49 @@ const EMBEDDED_SKILLS: Record<BundledSkillName, { description: string; content: 
       '3. Form one hypothesis from the evidence, then test it with the smallest probe that can prove it wrong. Read the code on the failing path before changing it.',
       '4. Fix the cause with the smallest diff that addresses it. Keep the reproduction as a regression test when the area has a harness.',
       '5. Re-run the reproduction (now passing) and the surrounding tests. If you could not reproduce it, say that plainly, report what you ruled out, and do not ship a speculative fix.',
+      '',
+    ].join('\n'),
+  },
+  craft: {
+    description:
+      'Fuse type-first design, measured performance and ruthless simplicity into one working method.',
+    content: [
+      '---',
+      'name: craft',
+      'description: Fuse type-first design, measured performance and ruthless simplicity into one working method.',
+      '---',
+      '',
+      '# Craft',
+      '',
+      'One loop: frame the goal, model it in types, slice it end to end, keep it small, measure what you touch, verify before claiming.',
+      '',
+      '## Frame the goal',
+      '- Restate the request in one sentence and name the check that proves it done before writing code. A goal you cannot verify is a wish.',
+      '- Say what you will not do; scope creep starts silently.',
+      '- Read the code and the error message literally. Do not guess and rerun.',
+      '',
+      '## Model it in types',
+      '- Write the data shape first: narrow unions, no bare string or boolean standing in for a domain concept.',
+      '- Make illegal states unrepresentable: if two fields must agree, derive one from the other instead of validating at runtime.',
+      '- Name things for what they mean, not how they are stored.',
+      '',
+      '## Slice it end to end',
+      '- Take the smallest behaviour a caller can observe, write one failing test at that public seam, make it pass with the smallest change, refactor while green, repeat.',
+      '- Never write the whole test suite up front: each slice chooses the next.',
+      '',
+      '## Keep it small',
+      '- The smallest diff that satisfies the goal. Delete speculative generality: a parameter or hook no caller uses is debt.',
+      '- Prefer explicit and boring over clever. If you cannot explain a line in one breath, simplify it.',
+      '- Touch only the files the change needs; unrelated cleanup belongs in its own change.',
+      '',
+      '## Measure before optimizing',
+      '- Profile first. Optimize the bottleneck the numbers show, never the one you imagine.',
+      '- Judge by the user-visible metric (latency, jank, bundle size), not the proxy.',
+      '- Keep an optimization only while the measurement justifies it; delete the rest.',
+      '',
+      '## Verify and report',
+      '- Run the check you named up front, plus the surrounding tests. Report the exact command, the result, and what you did not check.',
+      '- A claim without a run behind it is not evidence.',
       '',
     ].join('\n'),
   },

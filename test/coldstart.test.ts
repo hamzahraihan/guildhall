@@ -28,6 +28,7 @@ describe('cold-start token budget', () => {
       'chronicler',
       'construct',
       'guildmaster',
+      'journeyman',
       'scout',
     ]);
     expect(Object.keys(breakdown.tools).sort()).toEqual(['guild_graph', 'guild_report']);
@@ -46,12 +47,13 @@ describe('cold-start token budget', () => {
     expect(breakdown.total).toBeLessThanOrEqual(COLDSTART_BUDGET_TOKENS);
   });
 
-  it('charges all six bundled skill descriptions (incl. tdd/verify/debug) within budget', async () => {
+  it('charges all seven bundled skill descriptions (incl. tdd/verify/debug/craft) within budget', async () => {
     // measureColdstart() still charges skills 0 by design; the honest
     // gate is measureColdstartWithSkills(), which adds name+description
     // tokens for exactly the bundled skills that would register.
     const bundled = loadBundledSkills();
     expect(bundled.map((skill) => skill.name).sort()).toEqual([
+      'craft',
       'debug',
       'handoff',
       'interview',
@@ -61,6 +63,7 @@ describe('cold-start token budget', () => {
     ]);
     const withSkills = await measureColdstartWithSkills();
     expect(Object.keys(withSkills.skills).sort()).toEqual([
+      'craft',
       'debug',
       'handoff',
       'interview',
@@ -79,11 +82,12 @@ describe('cold-start token budget', () => {
     expect(withSkills.withinBudget).toBe(true);
 
     // Under the default per-agent grants, `debug` is granted to no agent
-    // and is not charged; the five granted skills still fit the budget.
+    // and is not charged; the six granted skills still fit the budget.
     const defaultGranted = await measureColdstartWithSkills({
       grantedSkillNames: grantedSkillNames(resolveGuildhallConfig([]).config.skills),
     });
     expect(Object.keys(defaultGranted.skills).sort()).toEqual([
+      'craft',
       'handoff',
       'interview',
       'tdd',

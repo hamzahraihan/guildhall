@@ -270,21 +270,22 @@ Standing constraints, as they stand today:
 ## Roster correction
 
 The brief names Cartographer, Arbiter, Ranger, and Lorekeeper. The
-repo registers exactly seven built-ins (`GUILD_AGENTS`,
-`src/adapter/agents.ts:49-245`, asserted in
-`test/coldstart.test.ts:24-32`):
+repo registers exactly eight built-ins (`GUILD_AGENTS`,
+`src/adapter/agents.ts:49-268`, asserted in
+`test/coldstart.test.ts:24-33`):
 
 | Agent | Where | Default |
 | --- | --- | --- |
 | Guildmaster | `src/adapter/agents.ts:50` | on |
-| Cartographer | `src/adapter/agents.ts:84` | **off (opt-in)** — `agents.cartographer` defaults false (`src/core/config.ts:93,1080`); Guildmaster covers `/plan` while off (`src/adapter/agents.ts:5-7`) |
-| Scout | `src/adapter/agents.ts:111` | on |
-| Construct | `src/adapter/agents.ts:144` | on |
-| Artificer | `src/adapter/agents.ts:171` | on (specialist; renamed from `designer` in 1.1.0, `CHANGELOG.md:42-44`) |
-| Chronicler | `src/adapter/agents.ts:191` | on (specialist; renamed from `observer`, same CHANGELOG entry) |
-| Arbiter | `src/adapter/agents.ts:213` | on — **sole default-on reviewer** (`src/adapter/agents.ts:2-4`; the old `reviewer` agent was removed in 1.1.0 and `agents.reviewer` aliases to `arbiter`, `CHANGELOG.md:45-47`) |
+| Cartographer | `src/adapter/agents.ts:87` | **off (opt-in)** — `agents.cartographer` defaults false (`src/core/config.ts:93,1080`); Guildmaster covers `/plan` while off (`src/adapter/agents.ts:5-7`) |
+| Scout | `src/adapter/agents.ts:114` | on |
+| Construct | `src/adapter/agents.ts:147` | on |
+| Journeyman | `src/adapter/agents.ts:174` | on (general-purpose worker, `craft` skill) |
+| Artificer | `src/adapter/agents.ts:194` | on (specialist; renamed from `designer` in 1.1.0, `CHANGELOG.md:42-44`) |
+| Chronicler | `src/adapter/agents.ts:214` | on (specialist; renamed from `observer`, same CHANGELOG entry) |
+| Arbiter | `src/adapter/agents.ts:236` | on — **sole default-on reviewer** (`src/adapter/agents.ts:2-4`; the old `reviewer` agent was removed in 1.1.0 and `agents.reviewer` aliases to `arbiter`, `CHANGELOG.md:45-47`) |
 
-Defaults: all on except Cartographer (`src/core/config.ts:1074-1080`).
+Defaults: all on except Cartographer (`src/core/config.ts:1422-1431`).
 
 - **Ranger / Lorekeeper — Not present.** Grep of `src/`, `skills/`,
   and config for `Ranger|Lorekeeper` returns no matches; there is no
@@ -321,8 +322,8 @@ contents are defined") is obsolete. At v1.2.0, **M0–M6 are done**
 Post-1.0 work already shipped (not milestone work): 1.1.0 added the
 interactive TUI sidebar, live agent toggles and per-agent model pins
 via the ~2 s config poll (`README.md:254-268`), custom agents and
-prompt overrides, `/preset` plus named presets, six bundled skills
-wired (`interview`, `to-graph`, `handoff`, `tdd`, `verify`, `debug`),
+prompt overrides, `/preset` plus named presets, seven bundled skills
+wired (`interview`, `to-graph`, `handoff`, `tdd`, `verify`, `debug`, `craft`),
 lifecycle toasts, and `guild_task` (`CHANGELOG.md:15-50`); the config
 JSON Schema mirrors the core validator with a parity test
 (`README.md:238-252`; `test/config.test.ts`). 1.1.1 is a packaging fix

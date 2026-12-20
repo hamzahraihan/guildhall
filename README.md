@@ -25,7 +25,7 @@ Vocabulary: [`GLOSSARY.md`](GLOSSARY.md).
 src/core/     graph engine, ledger, fingerprints, briefs, tiers, cue, ports, scheduler
 src/adapter/  OpenCode v2 plugin entry, tools, agent definitions, quest hook
 src/sim/      CLI simulator that runs a plan without model calls
-skills/       interview, to-graph, handoff, tdd, verify, debug
+skills/       interview, to-graph, handoff, tdd, verify, debug, craft
 test/         vitest suites
 docs/         spec, host contract, ADRs
 ```
@@ -60,11 +60,13 @@ The plugin registers two tools, `guild_graph` (next/status/brief) and
 `/execute`, `/stop`, `/stop-all`, `/quest` and (when presets are defined)
 `/preset` commands. It also
 registers the Guildmaster, Scout and Construct agents itself through the
-agent editor (v2 has no agent markdown directory), and defines two
-specialist subagents in the same registry: Artificer (UI/UX lane,
-edit-scoped within a node's write set, `subagent` denied) and Chronicler
-(read-only vision lane for images and UI screenshots, `subagent` denied;
-its model is chosen with the per-agent `agents.chronicler.model` pin).
+agent editor (v2 has no agent markdown directory), and defines the
+specialist subagents in the same registry: Journeyman (general-purpose
+worker guided by the `craft` skill, broad edit/shell access, `subagent`
+denied), Artificer (UI/UX lane, edit-scoped within a node's write set,
+`subagent` denied) and Chronicler (read-only vision lane for images and UI
+screenshots, `subagent` denied; its model is chosen with the per-agent
+`agents.chronicler.model` pin).
 
 ### Install
 
@@ -161,21 +163,22 @@ state, never the system prompt).
 
 ### Bundled skills
 
-The plugin registers six bundled skills with the host skill domain
+The plugin registers seven bundled skills with the host skill domain
 (`skills/<name>/SKILL.md`, loaded on demand; from a packaged install the
 embedded copies in `src/adapter/skills.ts` are used): `interview`,
-`to-graph`, `handoff`, `tdd`, `verify` and `debug`. A user skill of the
+`to-graph`, `handoff`, `tdd`, `verify`, `debug` and `craft`. A user skill of the
 same name (host registry, `~/.config/opencode/skills` or
 `<root>/.opencode/skills`) shadows the bundled copy. Registration is
 gated by the per-agent `skills` grants in `guildhall.jsonc`
 (core defaults: Guildmaster `interview`/`to-graph`/`handoff`, Construct
-`tdd`/`verify`, Arbiter `verify`, Cartographer `interview`/`to-graph`;
-a bundled skill granted to no enabled agent is not registered).
+`tdd`/`verify`, Journeyman `craft`, Arbiter `verify`, Cartographer
+`interview`/`to-graph`; a bundled skill granted to no enabled agent is
+not registered).
 `debug` is granted to no agent by default — no existing default grants
 it — so it stays unregistered until you opt in, e.g.
 `"skills": { "construct": ["tdd", "verify", "debug"] }`. Only each
 skill's name + description enter cold start; the counter charges all
-six and the total stays within the 3,000-token budget
+seven and the total stays within the 3,000-token budget
 (`test/coldstart.test.ts`, `test/skills.test.ts`).
 
 ### Custom agents and prompt overrides
@@ -238,7 +241,7 @@ the file. Keys: `tiers` (model fallback chains per tier), `shell`, `cue`,
 curated toolchain-location allowlist; secret/hook names stay denied —
 see `docs/spec.md` section 5 and ADR 0004), `agents`
 (`cartographer` (default off), `arbiter` (the default-on reviewer),
-`artificer`, `chronicler` toggles and per-agent
+`journeyman`, `artificer`, `chronicler` toggles and per-agent
 `{enabled, model, variant}` pins (a scalar model pin or a fallback chain — see
 "Per-agent model chains" below), plus `{prompt, promptAppend}` prompt overrides on
 built-ins and full custom-agent definitions under any other id — see
@@ -515,8 +518,7 @@ The plugin ships a second, TUI-only entry (`./tui` export, id
 `guildhall:tui`) that appends a compact block to the host sidebar's
 `sidebar.content` slot — the same mechanism oh-my-opencode-slim uses for its
 preset row. It shows the newest run's folded state (active/finished/stopped,
-done progress, degradations, result branch), an AGENTS section listing all
-six agents with live per-agent session counts — click an agent to expand its sessions, then click
+done progress, degradations, result branch), an AGENTS section listing every built-in agent with live per-agent session counts — click an agent to expand its sessions, then click
 a session to open that subagent's view — and the resolved `guildhall.jsonc`
 (active preset name while one is selected, tier chains, caps,
 sandbox/workspace modes, arbiter/cartographer toggles,

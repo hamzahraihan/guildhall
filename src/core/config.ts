@@ -54,6 +54,7 @@ export type BuiltInAgentId =
   | 'guildmaster'
   | 'scout'
   | 'construct'
+  | 'journeyman'
   | 'artificer'
   | 'chronicler'
   | 'cartographer'
@@ -124,11 +125,12 @@ export interface GuildhallConfig {
   readonly doneAllowlist: readonly string[];
   /** Extra env names passed through to done commands (config `envPassthrough`); defaults to []. Hard-denied secret/loader names still never pass (src/core/done-policy.ts). */
   readonly envPassthrough: readonly string[];
-  /** Agent toggles. guildmaster/scout/construct/artificer/chronicler/arbiter default on; cartographer defaults off (spec section 9). */
+  /** Agent toggles. guildmaster/scout/construct/journeyman/artificer/chronicler/arbiter default on; cartographer defaults off (spec section 9). */
   readonly agents: {
     readonly guildmaster: boolean;
     readonly scout: boolean;
     readonly construct: boolean;
+    readonly journeyman: boolean;
     readonly artificer: boolean;
     readonly chronicler: boolean;
     readonly arbiter: boolean;
@@ -185,6 +187,7 @@ export type SkillGrantAgent =
   | 'guildmaster'
   | 'scout'
   | 'construct'
+  | 'journeyman'
   | 'arbiter'
   | 'cartographer';
 
@@ -192,6 +195,7 @@ export const SKILL_GRANT_AGENTS: readonly SkillGrantAgent[] = [
   'guildmaster',
   'scout',
   'construct',
+  'journeyman',
   'arbiter',
   'cartographer',
 ];
@@ -201,6 +205,7 @@ export interface SkillGrants {
   readonly guildmaster: readonly string[];
   readonly scout: readonly string[];
   readonly construct: readonly string[];
+  readonly journeyman: readonly string[];
   readonly arbiter: readonly string[];
   readonly cartographer: readonly string[];
 }
@@ -208,13 +213,14 @@ export interface SkillGrants {
 /**
  * Defaults matching the agent skill table (AGENTS.md): the Guildmaster gets
  * the bundled interview/to-graph/handoff skills, the opt-in Cartographer
- * interview/to-graph, Construct keeps tdd/verify and the Arbiter verify;
- * Scout gets none.
+ * interview/to-graph, Construct keeps tdd/verify, Journeyman gets craft and
+ * the Arbiter verify; Scout gets none.
  */
 export const DEFAULT_SKILL_GRANTS: SkillGrants = {
   guildmaster: ['interview', 'to-graph', 'handoff'],
   scout: [],
   construct: ['tdd', 'verify'],
+  journeyman: ['craft'],
   arbiter: ['verify'],
   cartographer: ['interview', 'to-graph'],
 };
@@ -285,7 +291,7 @@ const PRESET_ENTRY_KEYS = new Set([
 ]);
 
 /** Built-in agent ids; any other `agents.<id>` defines a custom agent. */
-const BUILT_IN_AGENT_ID_SET = new Set(['guildmaster', 'scout', 'construct', 'artificer', 'chronicler', 'cartographer', 'arbiter']);
+const BUILT_IN_AGENT_ID_SET = new Set(['guildmaster', 'scout', 'construct', 'journeyman', 'artificer', 'chronicler', 'cartographer', 'arbiter']);
 
 /**
  * Deprecated pre-rename agent ids and their replacements. Back-compat rule
@@ -1286,7 +1292,7 @@ function resolve(
   };
   const agentModelPins = (): GuildhallConfig['agentModels'] => {
     const pins: Record<string, string> = {};
-    for (const key of ['guildmaster', 'scout', 'construct', 'artificer', 'chronicler', 'cartographer', 'arbiter']) {
+    for (const key of ['guildmaster', 'scout', 'construct', 'journeyman', 'artificer', 'chronicler', 'cartographer', 'arbiter']) {
       // agentModels stays the (variant-normalized) chain head.
       const chain = resolvedModelChainOf(effectiveAgentEntry(key));
       if (chain !== undefined) pins[key] = chain[0]!;
@@ -1295,7 +1301,7 @@ function resolve(
   };
   const agentModelChains = (): Readonly<Record<string, readonly string[]>> => {
     const chains: Record<string, readonly string[]> = {};
-    for (const key of ['guildmaster', 'scout', 'construct', 'artificer', 'chronicler', 'cartographer', 'arbiter']) {
+    for (const key of ['guildmaster', 'scout', 'construct', 'journeyman', 'artificer', 'chronicler', 'cartographer', 'arbiter']) {
       const chain = resolvedModelChainOf(effectiveAgentEntry(key));
       if (chain !== undefined) chains[key] = chain;
     }
@@ -1311,7 +1317,7 @@ function resolve(
   };
   const agentPromptOverrides = (): GuildhallConfig['agentPrompts'] => {
     const overrides: Partial<Record<string, BuiltInAgentPromptOverride>> = {};
-    for (const key of ['guildmaster', 'scout', 'construct', 'artificer', 'chronicler', 'cartographer', 'arbiter']) {
+    for (const key of ['guildmaster', 'scout', 'construct', 'journeyman', 'artificer', 'chronicler', 'cartographer', 'arbiter']) {
       const entry = effectiveAgentEntry(key);
       if (!isRecord(entry)) continue;
       const override: { prompt?: string; promptAppend?: string } = {};
@@ -1417,6 +1423,7 @@ function resolve(
       guildmaster: agentEnabled('guildmaster', true),
       scout: agentEnabled('scout', true),
       construct: agentEnabled('construct', true),
+      journeyman: agentEnabled('journeyman', true),
       artificer: agentEnabled('artificer', true),
       chronicler: agentEnabled('chronicler', true),
       arbiter: agentEnabled('arbiter', true),

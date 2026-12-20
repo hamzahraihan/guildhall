@@ -195,14 +195,15 @@ describe('adapter tools', () => {
       shell: { hook: () => ({ dispose() {} }) },
     };
     await plugin.setup(context as never);
-    // Artificer, Chronicler and the Arbiter default on like Scout and
-    // Construct; only the Cartographer stays opt-in.
+    // Artificer, Chronicler, Journeyman and the Arbiter default on like
+    // Scout and Construct; only the Cartographer stays opt-in.
     expect(updated.sort()).toEqual([
       'arbiter:subagent',
       'artificer:subagent',
       'chronicler:subagent',
       'construct:subagent',
       'guildmaster:primary',
+      'journeyman:subagent',
       'scout:subagent',
     ]);
   });
@@ -244,6 +245,7 @@ describe('adapter tools', () => {
       'chronicler:subagent',
       'construct:subagent',
       'guildmaster:primary',
+      'journeyman:subagent',
       'scout:subagent',
     ]);
   });
@@ -286,6 +288,26 @@ describe('adapter tools', () => {
     expect(chronicler.system).toContain('read-only');
     expect(chronicler.system).toContain('agents.chronicler.model');
     expect(chronicler.system).toContain('Never spawn subagents');
+  });
+
+  it('defines the journeyman general-purpose worker in GUILD_AGENTS', () => {
+    const journeyman = GUILD_AGENTS.journeyman!;
+    expect(journeyman.mode).toBe('subagent');
+    expect(journeyman.description).toContain('general-purpose worker');
+    // Broad general-agent lane: may edit and shell, never delegates.
+    // Host-default base first (last-match-wins keeps the deny below), so
+    // unmatched actions do not fall back to `ask` and flood prompts.
+    expect(journeyman.permissions).toEqual([
+      { action: '*', resource: '*', effect: 'allow' },
+      { action: 'external_directory', resource: '*', effect: 'ask' },
+      { action: 'read', resource: '*.env', effect: 'ask' },
+      { action: 'read', resource: '*.env.*', effect: 'ask' },
+      { action: 'read', resource: '*.env.example', effect: 'allow' },
+      { action: 'edit', resource: '*', effect: 'allow' },
+      { action: 'subagent', resource: '*', effect: 'deny' },
+    ]);
+    expect(journeyman.system).toContain('craft skill');
+    expect(journeyman.system).toContain('Never spawn subagents');
   });
 
   it('prepends host defaults to guildmaster (shell deny last) and scout (external_directory allow last)', () => {

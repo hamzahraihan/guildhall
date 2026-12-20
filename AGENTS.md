@@ -44,6 +44,7 @@ All built-ins except Cartographer are registered by default; Cartographer is opt
 | Guildmaster | Primary. Plans, dispatches `node:<id>`, reconciles. No edit tools. | `interview`, `to-graph`, `handoff` |
 | Scout | Read-only subagent for local code and external docs. | none |
 | Construct | Single-node worker. Smallest diff, strict types, states assumptions, runs `done` before `report`. `subagent` denied. | `tdd`, `verify` |
+| Journeyman | General-purpose worker across the guild trades. Broad edit/shell lane, guided by the craft method, `subagent` denied. | `craft` |
 | Cartographer (opt-in) | Dedicated `/plan` agent; default is a Guildmaster mode. | `interview`, `to-graph` |
 | Arbiter | Dedicated read-only reviewer (default on; the sole independent reviewer); default is gates plus a Scout review on `risk: high`. | `verify` |
 

@@ -207,6 +207,7 @@
         "guildmaster": { "$ref": "#/$defs/agentToggle" },
         "scout": { "$ref": "#/$defs/agentToggle" },
         "construct": { "$ref": "#/$defs/agentToggle" },
+        "journeyman": { "$ref": "#/$defs/agentToggle" },
         "artificer": { "$ref": "#/$defs/agentToggle" },
         "chronicler": { "$ref": "#/$defs/agentToggle" },
         "cartographer": { "$ref": "#/$defs/agentToggle" },
@@ -228,7 +229,7 @@
         }
       },
       "patternProperties": {
-        "^(?!guildmaster$|scout$|construct$|artificer$|chronicler$|designer$|observer$|reviewer$|cartographer$|arbiter$)[A-Za-z][A-Za-z0-9_-]*$": { "$ref": "#/$defs/customAgent" }
+        "^(?!guildmaster$|scout$|construct$|journeyman$|artificer$|chronicler$|designer$|observer$|reviewer$|cartographer$|arbiter$)[A-Za-z][A-Za-z0-9_-]*$": { "$ref": "#/$defs/customAgent" }
       }
     },
     "skills": {
@@ -239,6 +240,7 @@
         "guildmaster": { "type": "array", "items": { "type": "string", "minLength": 1 } },
         "scout": { "type": "array", "items": { "type": "string", "minLength": 1 } },
         "construct": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "journeyman": { "type": "array", "items": { "type": "string", "minLength": 1 } },
         "arbiter": { "type": "array", "items": { "type": "string", "minLength": 1 } },
         "cartographer": { "type": "array", "items": { "type": "string", "minLength": 1 } }
       }
