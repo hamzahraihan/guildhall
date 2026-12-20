@@ -17,6 +17,14 @@ on:
       - "gauntlet.yaml"
       - "suites/**"
       - "eval/**"
+      - "docs/**"
+      - "README.md"
+      - "AGENTS.md"
+      - "GLOSSARY.md"
+      - "CHANGELOG.md"
+      - "PRODUCT.md"
+      - "guildhall.schema.json"
+      - "guildhall.example.jsonc"
   pull_request:
     paths:
       - "src/**"
@@ -32,6 +40,14 @@ on:
       - "gauntlet.yaml"
       - "suites/**"
       - "eval/**"
+      - "docs/**"
+      - "README.md"
+      - "AGENTS.md"
+      - "GLOSSARY.md"
+      - "CHANGELOG.md"
+      - "PRODUCT.md"
+      - "guildhall.schema.json"
+      - "guildhall.example.jsonc"
 
 permissions:
   contents: read
