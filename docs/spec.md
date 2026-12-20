@@ -206,3 +206,26 @@ Guildhall runs with none of agentbox, Antakarsa or Gauntlet installed. Core depe
 ### Gauntlet boundary
 
 Gauntlet integration is offline and one-way: Gauntlet reads the ledger and the JSON run summary, and no Guildhall code imports from it. Nothing in the runtime or in milestones M1 through M4 requires it.
+
+## 16. Milestones
+
+| | Goal | Exit |
+| --- | --- | --- |
+| M0 | Verify host contract; measure cold-start baseline | Contract note with a decision per question; baseline numbers |
+| M1 | Graph core, ledger, fingerprints, `runWhen`, caps, CLI simulator | Diamond graph runs, survives kill and restart, skips failed dependents |
+| M2 | Thin adapter, 3 agents, `graph` and `report` tools | Diamond graph on live v2 within budget |
+| M3 | `/plan`, `/execute`, quest mode, skills | Plan to execute with restart; quest run within caps |
+| M4 | Server-side gates, tamper detection, tier chains, nudge, null ports, write-set scheduling | Forced failure falls through chain; protected edit is `tampered`; overlapping-writes nodes serialize; all with no integrations installed |
+| M5 | Optional integrations: Antakarsa worktrees, `integrate` merges, agentbox confinement | With each enabled, parallel nodes edit one repo in isolation and denials are logged; with each disabled, behavior matches M4 |
+| M6a | Token-budget CI check, pruning | CI fails when over budget (no Gauntlet needed) |
+| M6b | Quality evaluation | A config change yields a comparable score via Gauntlet or any ledger-based comparison |
+
+## 17. Launch hooks
+
+Five only:
+
+1. `node:<id>` expansion and child-session binding.
+2. The injection gate.
+3. Bounded stall nudge (at most 2 per session).
+4. Oversized tool-output truncation.
+5. One-line post-compaction pointer to `graph status`.
