@@ -46,6 +46,8 @@ bun run check       # typecheck + lint + knip + test
 bun run build       # tsc -p tsconfig.build.json
 ```
 
+`bun run hooks:install` points git at `.githooks/`, so `pre-commit` runs `bun run check` (bypass once with `git commit --no-verify`); on Unix run `chmod +x .githooks/pre-commit`.
+
 Simulate a plan (no model calls):
 
 ```sh

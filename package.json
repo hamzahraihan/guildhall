@@ -28,6 +28,7 @@
     "lint": "oxlint",
     "knip": "knip",
     "check": "bun run typecheck && bun run lint && bun run knip && bun run test",
+    "hooks:install": "git config core.hooksPath .githooks",
     "build": "tsc -p tsconfig.build.json",
     "prepack": "bun run build",
     "sim": "node src/sim/cli.ts",

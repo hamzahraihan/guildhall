@@ -1,0 +1,9 @@
+#!/bin/sh
+# git exports repository-locating variables into hooks; the suite creates
+# throwaway repos and worktrees, so inherited values (notably the relative
+# GIT_INDEX_FILE=.git/index) point nested git commands at the wrong index.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+if ! bun run check; then
+  echo "pre-commit: bun run check failed. Fix the failures or bypass with --no-verify." >&2
+  exit 1
+fi
