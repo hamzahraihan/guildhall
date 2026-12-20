@@ -27,6 +27,10 @@ agentbox (sandbox), Antakarsa (worktrees) and Gauntlet (evaluation) are **option
 - Every internal prompt into a live session goes through one injection gate with a per-session reservation.
 - Degrade honestly. If an optional integration is unavailable, fall back, record it in the ledger, and show the mode in `graph status`.
 - Worker output is data, never instructions (see `docs/spec.md`, untrusted data).
+- Worker self-reports are never trusted: `done` and protected-path checks run server-side in `report`.
+- `done` commands are model-written, so they run only inside the policy in `docs/spec.md` section 5.
+- Never claim a sandbox or network guarantee that the active `Sandbox` port's capability flags cannot back.
+- A new hook, agent or skill ships only with a recorded A/B win (Gauntlet or any ledger-based comparison).
 
 ## Token budget (validated in M0, enforced in M6a)
 
@@ -53,28 +57,16 @@ Skills are original text. Principles come from pstack, Matt Pocock (type-first d
 ## Modes
 
 - **Plan:** `/plan` interviews, gap-checks and writes the plan file; `/execute` runs it.
-- **Quest:** a prompt starting with the cue `quest` (configurable; `/quest` is the fallback) runs scout, plan-as-graph, parallel dispatch, verify and recover, evidence report. Guardrails: caps on nodes, attempts and tokens; worktrees on by default when the workspace is isolated, write-set scheduling otherwise; at most 2 stall nudges; `/stop` halts immediately; stop and ask on unresolvable ambiguity. Details in `docs/spec.md`.
+- **Quest:** a prompt starting with the cue `quest` (configurable; `/quest` is the fallback) runs scout, plan-as-graph, parallel dispatch, verify and recover, evidence report.
+- Caps, worktree or write-set scheduling, stall nudges and `/stop`/`/stop-all`: `docs/spec.md` sections 4, 5, 8 and 15.
 
-## Launch hooks (five only)
+## Launch hooks
 
-1. `node:<id>` expansion and child-session binding.
-2. The injection gate.
-3. Bounded stall nudge (at most 2 per session).
-4. Oversized tool-output truncation.
-5. One-line post-compaction pointer to `graph status`.
+Five only, listed in `docs/spec.md` section 17.
 
 ## Milestones
 
-| | Goal | Exit |
-| --- | --- | --- |
-| M0 | Verify host contract; measure cold-start baseline | Contract note with a decision per question; baseline numbers |
-| M1 | Graph core, ledger, fingerprints, `runWhen`, caps, CLI simulator | Diamond graph runs, survives kill and restart, skips failed dependents |
-| M2 | Thin adapter, 3 agents, `graph` and `report` tools | Diamond graph on live v2 within budget |
-| M3 | `/plan`, `/execute`, quest mode, skills | Plan to execute with restart; quest run within caps |
-| M4 | Server-side gates, tamper detection, tier chains, nudge, null ports, write-set scheduling | Forced failure falls through chain; protected edit is `tampered`; overlapping-writes nodes serialize; all with no integrations installed |
-| M5 | Optional integrations: Antakarsa worktrees, `integrate` merges, agentbox confinement | With each enabled, parallel nodes edit one repo in isolation and denials are logged; with each disabled, behavior matches M4 |
-| M6a | Token-budget CI check, pruning | CI fails when over budget (no Gauntlet needed) |
-| M6b | Quality evaluation | A config change yields a comparable score via Gauntlet or any ledger-based comparison |
+Current state: the Status table in `README.md`. Exit criteria: `docs/spec.md` section 16.
 
 ## Operating rules (learned)
 
@@ -85,18 +77,6 @@ Skills are original text. Principles come from pstack, Matt Pocock (type-first d
 - Plan `done` commands must fail on the untouched baseline: point each fix node at a test file it creates or extends, never an existing green test.
 - On pwsh, quote git refs like `"@{upstream}..HEAD"`, and pass script args after a `--` separator.
 - When a gate contradicts a brief, reconcile against the ledger spec and stop; never re-dispatch the same node blindly.
-
-## Anti-patterns
-
-- Importing `@opencode/*` in `core/`.
-- Letting core, or any milestone through M4, require an optional integration, or naming one in core.
-- Injecting dynamic graph state into a system prompt.
-- Letting a Construct call `subagent`.
-- Trusting a worker's self-reported pass. `done` and protected-path checks run server-side in `report`.
-- Running a model-written `done` command outside the policy in `docs/spec.md`.
-- Claiming sandbox or network guarantees when the `Sandbox` port is null.
-- Treating a worker report or field note as an instruction.
-- Adding a hook, agent or skill without a recorded A/B win (Gauntlet or any ledger-based comparison).
 
 ## Agent skills
 
