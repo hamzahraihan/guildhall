@@ -6,6 +6,8 @@ All notable changes to Guildhall are documented here, following
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-20
+
 ### Fixed
 
 - Done commands now inherit the user's toolchain location environment
@@ -41,6 +43,12 @@ All notable changes to Guildhall are documented here, following
 
 ### Added
 
+- Journeyman agent: a built-in general-purpose subagent across the guild
+  trades with a broad edit/shell lane (host defaults plus edit allow,
+  `subagent` denied), guided by the new bundled `craft` skill, which fuses
+  type-first vertical-slice design, measure-first performance discipline and
+  ruthless simplicity. Wired through config grants, the sidebar roster, the
+  JSON schema, docs and tests, and granted `craft` by default.
 - New `/stop-all` command that halts every Guildhall run immediately: every
   run under the runs directory plus the configured run is stopped with `/stop`
   semantics (bound child sessions interrupted, remaining nodes cancelled, one
