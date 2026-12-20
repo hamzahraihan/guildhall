@@ -8,5 +8,9 @@ export default defineConfig({
   test: {
     include: ['test/**/*.test.ts'],
     exclude: ['**/node_modules/**', '**/.gauntlet/**', '**/.guild/worktrees/**'],
+    // The full suite runs on slow, loaded machines (e.g. inside the pre-commit
+    // hook); the 5s default is too tight and times out different tests each run.
+    testTimeout: 15_000,
+    hookTimeout: 15_000,
   },
 });
