@@ -17,6 +17,10 @@ All notable changes to Guildhall are documented here, following
 
 ### Changed
 
+- Persisted user actions (sidebar agent toggles and `/preset` switches) now
+  write the global `~/.config/opencode/guildhall.jsonc` instead of the
+  project `.opencode/guildhall.jsonc`; the project file is never written and
+  still overrides global on reads.
 - Renamed the shipped example preset `omo-free` to `custom-free` in
   `guildhall.example.jsonc` (update any `"preset": "omo-free"` selector;
   no behavior change). The upstream oh-my-opencode-slim `omo-free`

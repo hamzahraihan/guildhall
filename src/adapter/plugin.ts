@@ -1588,6 +1588,7 @@ export default Plugin.define({
       stopAllRuns: async () => stopAllRuns(toolDeps, toolsState),
       inject: injector,
       workspaceRoot,
+      ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
       // /preset always registers now (the built-in `default` is always in
       // the list); its toast rides the same guarded host surface as the
       // lifecycle toasts (the command swallows any failure itself).

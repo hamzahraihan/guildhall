@@ -4,9 +4,9 @@
  */
 import './fixture-home.ts';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { GUILD_AGENTS } from '../src/adapter/agents.ts';
 import plugin, {
@@ -27,6 +27,7 @@ import {
   type SpawnTaskInput,
 } from '../src/adapter/tools.ts';
 import { loadGuildhallConfig } from '../src/adapter/config.ts';
+import { globalConfigPath } from '../src/adapter/agentState.ts';
 import { installGuildCommands } from '../src/adapter/commands.ts';
 import { resolveGuildhallConfig } from '../src/core/config.ts';
 import { agentModelChainFor } from '../src/core/tiers.ts';
@@ -1761,7 +1762,11 @@ describe('adapter tools', () => {
 
     async function presetHost(agentPollMs: number) {
       const { root } = fixture();
-      const configPath = join(root, '.opencode', 'guildhall.jsonc');
+      // Persisted /preset writes target the global config; fixture-home.ts
+      // points os.homedir() at a fresh temp dir, so this never touches the
+      // developer's real ~/.config. The config poll reads the same home.
+      const configPath = globalConfigPath();
+      mkdirSync(dirname(configPath), { recursive: true });
       writeFileSync(configPath, JSON.stringify(PRESET_CONFIG), 'utf8');
       const commands: CapturedPresetCommand[] = [];
       const prompts: Array<{ sessionID: string; text: string; delivery?: string }> = [];
@@ -1810,10 +1815,22 @@ describe('adapter tools', () => {
         ui: { toast: { show: (toast: GuildToast) => { toasts.push(toast); } } },
       };
       const cleanup = (await plugin.setup(context as never)) as (() => void) | undefined;
-      return { root, configPath, commands, prompts, toasts, drafts, reloads: () => reloads, cleanup };
+      return {
+        root,
+        configPath,
+        commands,
+        prompts,
+        toasts,
+        drafts,
+        reloads: () => reloads,
+        cleanup: () => {
+          cleanup?.();
+          rmSync(configPath, { force: true });
+        },
+      };
     }
 
-    it('switches the active preset in the project config and toasts success', async () => {
+    it('switches the active preset in the global config and toasts success', async () => {
       const host = await presetHost(0);
       try {
         const preset = host.commands.find((command) => command.name === 'preset');
@@ -1901,7 +1918,9 @@ describe('adapter tools', () => {
 
     it('never throws: a throwing toast cannot break the switch, and a malformed config fails soft', async () => {
       const { root } = fixture();
-      const configPath = join(root, '.opencode', 'guildhall.jsonc');
+      const home = join(root, 'home');
+      const configPath = globalConfigPath(home);
+      mkdirSync(dirname(configPath), { recursive: true });
       writeFileSync(configPath, JSON.stringify(PRESET_CONFIG), 'utf8');
       const commands: CapturedPresetCommand[] = [];
       const prompts: Array<{ sessionID: string; text: string }> = [];
@@ -1921,6 +1940,7 @@ describe('adapter tools', () => {
       installGuildCommands(context as never, {
         plansDir: join(root, '.guild', 'plans'),
         workspaceRoot: root,
+        homeDir: home,
         presets: ['cheap', 'deep-free'],
         notify: () => {
           throw new Error('toast is down');

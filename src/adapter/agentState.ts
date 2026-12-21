@@ -1,8 +1,10 @@
 /**
  * Agent toggle persistence (sidebar agent opt-in/out): the TUI writes the
- * project `.opencode/guildhall.jsonc`; the server-side pluginsetup polls that
- * file and re-applies agent registration live. This module is the write half
- * — read-modify-write of `agents.<id>` only, everything else preserved.
+ * global `~/.config/opencode/guildhall.jsonc`; the server-side pluginsetup
+ * polls that file and re-applies agent registration live. This module is the
+ * write half — read-modify-write of `agents.<id>` only, everything else
+ * preserved. The project `.opencode/guildhall.jsonc` is only ever read
+ * (it overrides global), never written.
  *
  * Honest limits: the file is rewritten from the parsed value, so JSONC
  * comments and formatting in it are lost on the first toggle (key order is
@@ -11,6 +13,7 @@
  * round-trip untouched.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { ConfigError, parseJsonc, type GuildhallConfig } from '../core/config.ts';
 import { loadGuildhallConfig } from './config.ts';
@@ -23,23 +26,29 @@ export function projectConfigPath(workspaceRoot: string): string {
   return join(workspaceRoot, '.opencode', 'guildhall.jsonc');
 }
 
+/** Global config path persisted writes target: `<home>/.config/opencode/guildhall.jsonc`. */
+export function globalConfigPath(homeDir?: string): string {
+  return join(homeDir ?? homedir(), '.config', 'opencode', 'guildhall.jsonc');
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /**
- * Set `agents.<id>` in the project config and return the re-resolved config
+ * Set `agents.<id>` in the global config and return the re-resolved config
  * (project over global over defaults). Creates the file/directory when
- * absent. Throws ConfigError (from parseJsonc) on malformed JSON, and a
- * plain Error when the top level or `agents` is not an object — the file is
- * left untouched in both cases.
+ * absent. The project file is never written. Throws ConfigError (from
+ * parseJsonc) on malformed JSON, and a plain Error when the top level or
+ * `agents` is not an object — the file is left untouched in both cases.
  */
 export async function writeAgentToggle(
   workspaceRoot: string,
   id: AgentToggleId,
   enabled: boolean,
+  options: { homeDir?: string } = {},
 ): Promise<GuildhallConfig> {
-  const path = projectConfigPath(workspaceRoot);
+  const path = globalConfigPath(options.homeDir);
   let parsed: Record<string, unknown> = {};
   if (existsSync(path)) {
     parsed = parseJsonc(readFileSync(path, 'utf8'), path) as Record<string, unknown>;
@@ -55,6 +64,9 @@ export async function writeAgentToggle(
   parsed['agents'] = agents;
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, `${JSON.stringify(parsed, null, 2)}\n`, 'utf8');
-  const { config } = await loadGuildhallConfig({ workspaceRoot });
+  const { config } = await loadGuildhallConfig({
+    workspaceRoot,
+    ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+  });
   return config;
 }

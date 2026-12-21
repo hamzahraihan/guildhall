@@ -74,6 +74,8 @@ export interface CollectSidebarOptions {
  */
 export interface SetupSidebarOptions {
   readonly pollFingerprint?: () => string | undefined;
+  /** Home directory for the global config reads/writes. Defaults to `os.homedir()`. */
+  readonly homeDir?: string;
 }
 
 export type SidebarConfigData =
@@ -1104,8 +1106,11 @@ export function setupSidebar(
   options?: SetupSidebarOptions,
 ): () => void {
   const workspaceRoot = ctx.location?.directory ?? process.cwd();
+  const homeDir = options?.homeDir;
+  const homeOption = { ...(homeDir !== undefined ? { homeDir } : {}) };
   const pollFingerprint =
-    options?.pollFingerprint ?? ((): string | undefined => sidebarPollFingerprint({ workspaceRoot }));
+    options?.pollFingerprint ??
+    ((): string | undefined => sidebarPollFingerprint({ workspaceRoot, ...homeOption }));
   // Re-resolved on every render, mirroring slim's per-render `adapter.theme()`:
   // capturing it once at setup can freeze a pre-theme hue (the pale chip).
   const palette = (): SidebarPalette => {
@@ -1116,7 +1121,9 @@ export function setupSidebar(
     }
   };
   const version = readPackageVersion();
-  const [data, setData] = createSignal<SidebarData>(collectSidebarData({ workspaceRoot }));
+  const [data, setData] = createSignal<SidebarData>(
+    collectSidebarData({ workspaceRoot, ...homeOption }),
+  );
   // Displayed AGENTS ids (built-ins, then customs in config order), read
   // from the polled payload. Invoked at event/poll time and inside JSX
   // accessor children only - never captured into a plain const snapshot.
@@ -1181,7 +1188,7 @@ export function setupSidebar(
       return;
     }
     try {
-      const next = collectSidebarData({ workspaceRoot });
+      const next = collectSidebarData({ workspaceRoot, ...homeOption });
       const now = Date.now();
       if (!sameSidebarData(data(), next) || now - lastDataSetAt > HEARTBEAT_MS) {
         setData(next);
@@ -1437,7 +1444,7 @@ export function setupSidebar(
 
   // Expanded-view State toggle (slim label/value pattern): muted `State`
   // label at the fixed 6-cell width, value `on`/`off`. Clicking writes the
-  // flipped toggle to the project config via `writeAgentToggle` and runs
+  // flipped toggle to the global config via `writeAgentToggle` and runs
   // the normal refresh so the row (and the agent's muted rendering) update
   // immediately; the 2s poll would catch up regardless. The flipped value
   // is read from the current signal at fire time, never captured.
@@ -1455,7 +1462,7 @@ export function setupSidebar(
         if (!displayedAgentIds().includes(props.agentId)) return;
         const agentId = props.agentId as AgentToggleId;
         const flipped = !enabled();
-        void writeAgentToggle(workspaceRoot, agentId, flipped)
+        void writeAgentToggle(workspaceRoot, agentId, flipped, homeOption)
           .then(() => refresh(true))
           .catch((error: unknown) => showWriteError(agentId, error));
       } catch (error) {
@@ -1514,7 +1521,7 @@ export function setupSidebar(
       const next = presets[(index + 1) % presets.length];
       if (next === undefined || next === active) return;
       setSwitching(true);
-      void writePreset(workspaceRoot, next)
+      void writePreset(workspaceRoot, next, homeOption)
         .then(() => {
           showToast(`Preset switched to "${next}"`, 'success');
           refresh(true);

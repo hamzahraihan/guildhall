@@ -223,14 +223,17 @@ run as the Guildmaster.
   `/preset <name>` switches to that preset. The command is always
   registered: the built-in `default` preset always exists, so there is
   always something to list and switch to.
-- A switch persists the top-level `preset` selector to the project
-  `.opencode/guildhall.jsonc` through the same read-modify-write path as
-  the sidebar agent toggles (only the selector changes; like a toggle
-  write, JSONC comments in the file are lost on the first switch). The
-  2s config poll then applies it live - holder refresh plus
-  `agent.reload()` - with no restart, and the sidebar's Preset row shows
-  the active name. A guarded toast reports success or failure; the
-  command never throws, and an unknown preset leaves the file untouched.
+- A switch persists the top-level `preset` selector to the global
+  `~/.config/opencode/guildhall.jsonc` (created on first write) through
+  the same read-modify-write path as the sidebar agent toggles (only the
+  selector changes; like a toggle write, JSONC comments in the file are
+  lost on the first switch). The project `.opencode/guildhall.jsonc` is
+  still read and still overrides global, so a project `preset` selector
+  shadows the written value. The 2s config poll then applies it live -
+  holder refresh plus `agent.reload()` - with no restart, and the
+  sidebar's Preset row shows the active name. A guarded toast reports
+  success or failure; the command never throws, and an unknown preset
+  leaves the file untouched.
 
 ### Quest mode
 
@@ -345,7 +348,11 @@ unknown `guild_task` role falls back to the construct agent.
 Guildhall reads its own config file: project `.opencode/guildhall.jsonc`
 wins over global `~/.config/opencode/guildhall.jsonc`, which wins over
 built-in defaults. Values set in `opencode.json` plugin options override
-the file. Keys: `tiers` (model fallback chains per tier), `shell`, `cue`,
+the file. Persisted writes (sidebar agent toggles and `/preset`) always go
+to the global `~/.config/opencode/guildhall.jsonc` (created on first
+write), never the project file; the project file is still read and still
+overrides global. Like any toggle or preset write, JSONC comments in the
+written file are lost on the first rewrite. Keys: `tiers` (model fallback chains per tier), `shell`, `cue`,
 `preset`/`presets` (named partial-config profiles with optional
 `extends`; the built-in `default` is auto-active when nothing is selected;
 switch live with `/preset <name>`), `notifications` (lifecycle toasts, default on),

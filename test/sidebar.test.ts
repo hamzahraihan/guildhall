@@ -1,7 +1,7 @@
 import './fixture-home.ts';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import { testRender, type JSX } from '@opentui/solid';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -17,6 +17,7 @@ vi.mock('solid-js', async () => {
 });
 import { GUILD_AGENTS } from '../src/adapter/agents.ts';
 import {
+  globalConfigPath,
   projectConfigPath,
   writeAgentToggle,
   type AgentToggleId,
@@ -539,19 +540,22 @@ describe('collectSidebarData', () => {
     expect(data.agents.scout).toBe(true);
   });
 
-  it('persists artificer/chronicler State toggles like scout/construct', async () => {
+  it('persists artificer/chronicler State toggles to the global config', async () => {
     const root = tempWorkspace();
+    const home = join(root, 'home');
     // Both specialists are toggleable sidebar agents (AgentToggleId is
     // derived from GUILD_AGENTS), so writeAgentToggle accepts them and
-    // round-trips agents.<id> in the project config.
+    // round-trips agents.<id> in the global config.
     expect(GUILD_AGENTS.artificer).toBeDefined();
     expect(GUILD_AGENTS.chronicler).toBeDefined();
-    await writeAgentToggle(root, 'artificer', false);
-    await writeAgentToggle(root, 'chronicler', false);
-    const parsed = JSON.parse(readFileSync(projectConfigPath(root), 'utf8')) as {
+    const projectBefore = projectConfigPath(root);
+    await writeAgentToggle(root, 'artificer', false, { homeDir: home });
+    await writeAgentToggle(root, 'chronicler', false, { homeDir: home });
+    const parsed = JSON.parse(readFileSync(globalConfigPath(home), 'utf8')) as {
       agents: Record<string, boolean>;
     };
     expect(parsed.agents).toEqual({ artificer: false, chronicler: false });
+    expect(existsSync(projectBefore)).toBe(false);
   });
 
   it('reports no customs and keeps built-in defaults when none are defined', () => {
@@ -653,9 +657,11 @@ describe('collectSidebarData', () => {
 
   it('toggle writes enabled:false preserving the full custom definition', async () => {
     const root = tempWorkspace();
-    mkdirSync(join(root, '.opencode'), { recursive: true });
+    const home = join(root, 'home');
+    const configPath = globalConfigPath(home);
+    mkdirSync(dirname(configPath), { recursive: true });
     writeFileSync(
-      projectConfigPath(root),
+      configPath,
       JSON.stringify({
         cue: 'gq',
         agents: {
@@ -671,8 +677,8 @@ describe('collectSidebarData', () => {
     );
     // `writeAgentToggle`'s id type covers registered agents; the sidebar
     // routes customs through it at runtime, as here.
-    await writeAgentToggle(root, 'myagent' as unknown as AgentToggleId, false);
-    const parsed = JSON.parse(readFileSync(projectConfigPath(root), 'utf8')) as {
+    await writeAgentToggle(root, 'myagent' as unknown as AgentToggleId, false, { homeDir: home });
+    const parsed = JSON.parse(readFileSync(configPath, 'utf8')) as {
       cue?: unknown;
       agents: Record<string, unknown>;
     };
@@ -686,18 +692,19 @@ describe('collectSidebarData', () => {
       enabled: false,
     });
     // And the re-resolved payload now reads the custom as disabled.
-    const data = collectSidebarData({ workspaceRoot: root, homeDir: join(root, 'home') });
+    const data = collectSidebarData({ workspaceRoot: root, homeDir: home });
     expect(data.customAgentIds).toEqual(['myagent']);
     expect(data.agents.myagent).toBe(false);
     // Re-enabling flips only `enabled` back, definition still intact.
-    await writeAgentToggle(root, 'myagent' as unknown as AgentToggleId, true);
-    const reparsed = JSON.parse(readFileSync(projectConfigPath(root), 'utf8')) as {
+    await writeAgentToggle(root, 'myagent' as unknown as AgentToggleId, true, { homeDir: home });
+    const reparsed = JSON.parse(readFileSync(configPath, 'utf8')) as {
       agents: Record<string, { enabled?: unknown; system?: unknown }>;
     };
     expect(reparsed.agents.myagent).toMatchObject({
       system: 'You do custom things.',
       enabled: true,
     });
+    expect(existsSync(projectConfigPath(root))).toBe(false);
   });
 
   it('shows the active preset row from the project config', () => {
@@ -1617,16 +1624,23 @@ describe('setupSidebar', () => {
   }, 30_000);
 
   // Agent State toggle: expanding an agent shows its `State on/off` row;
-  // clicking it read-modify-writes `.opencode/guildhall.jsonc` and the row
+  // clicking it read-modify-writes the global `guildhall.jsonc` and the row
   // updates immediately. Right-clicks never write. A disabled agent stays
   // listed and expandable so it can be re-enabled.
-  it('toggles agent state in the project config from the expanded view', async () => {
+  it('toggles agent state in the global config from the expanded view', async () => {
     const root = tempWorkspace();
-    const configPath = projectConfigPath(root);
+    const home = join(root, 'home');
+    const configPath = globalConfigPath(home);
     // Neutralize the auto-active built-in `default` preset: its construct
     // model entry would re-enable the agent and hide the toggle under test.
-    mkdirSync(join(root, '.opencode'), { recursive: true });
+    mkdirSync(dirname(configPath), { recursive: true });
     writeFileSync(configPath, JSON.stringify({ presets: { default: {} } }), 'utf8');
+    // An existing project config: the toggle writes only global, so this
+    // file must stay byte-identical (and project still overrides on reads).
+    const projectPath = projectConfigPath(root);
+    mkdirSync(dirname(projectPath), { recursive: true });
+    const projectText = '{\n  // project config is never written\n  "cue": "gq"\n}\n';
+    writeFileSync(projectPath, projectText, 'utf8');
     const readAgents = (): Record<string, unknown> | undefined => {
       try {
         const parsed: unknown = JSON.parse(readFileSync(configPath, 'utf8'));
@@ -1655,7 +1669,7 @@ describe('setupSidebar', () => {
     let cleanup: (() => void) | undefined;
     let setup: Awaited<ReturnType<typeof testRender>> | undefined;
     try {
-      cleanup = setupSidebar(ctx);
+      cleanup = setupSidebar(ctx, { homeDir: home });
       try {
         setup = await testRender(
           () => claim()!.render({ sessionID: 'ses_root' }) as JSX.Element,
@@ -1736,6 +1750,7 @@ describe('setupSidebar', () => {
       await setup.mockMouse.click(2, 8);
       await waitForAgents({ construct: true });
       expect(stateLine()).toContain('on');
+      expect(readFileSync(projectPath, 'utf8')).toBe(projectText);
     } finally {
       if (setup !== undefined) await setup.dispose().catch(() => undefined);
       cleanup?.();
@@ -1743,13 +1758,14 @@ describe('setupSidebar', () => {
   }, 30_000);
 
   // Preset row (config): clicking cycles to the next configured preset and
-  // persists it to `.opencode/guildhall.jsonc` through the same
+  // persists it to the global `guildhall.jsonc` through the same
   // read-modify-write path as `/preset`; the row updates immediately.
   // Right-clicks never write, and unrelated keys survive the rewrite.
   it('cycles and persists the preset from the config row', async () => {
     const root = tempWorkspace();
-    const configPath = projectConfigPath(root);
-    mkdirSync(join(root, '.opencode'), { recursive: true });
+    const home = join(root, 'home');
+    const configPath = globalConfigPath(home);
+    mkdirSync(dirname(configPath), { recursive: true });
     writeFileSync(
       configPath,
       JSON.stringify({ cue: 'gq', preset: 'cheap', presets: { cheap: {}, 'deep-free': {} } }),
@@ -1773,7 +1789,7 @@ describe('setupSidebar', () => {
     let cleanup: (() => void) | undefined;
     let setup: Awaited<ReturnType<typeof testRender>> | undefined;
     try {
-      cleanup = setupSidebar(ctx);
+      cleanup = setupSidebar(ctx, { homeDir: home });
       try {
         setup = await testRender(
           () => claim()!.render({ sessionID: 'ses_root' }) as JSX.Element,
@@ -1839,10 +1855,11 @@ describe('setupSidebar', () => {
 
   // Cartographer (opt-in, default off): still listed muted in AGENTS,
   // expandable, State row starts `off` and clicking it enables the agent
-  // in the project config.
+  // in the global config.
   it('lists cartographer disabled by default and enables it from its State row', async () => {
     const root = tempWorkspace();
-    const configPath = projectConfigPath(root);
+    const home = join(root, 'home');
+    const configPath = globalConfigPath(home);
     const { ctx, claim } = makeSessionCtx({
       sessions: [{ id: 'ses_root', agent: 'guildmaster', title: 'root' }],
       family: ['ses_root'],
@@ -1851,7 +1868,7 @@ describe('setupSidebar', () => {
     let cleanup: (() => void) | undefined;
     let setup: Awaited<ReturnType<typeof testRender>> | undefined;
     try {
-      cleanup = setupSidebar(ctx);
+      cleanup = setupSidebar(ctx, { homeDir: home });
       try {
         setup = await testRender(
           () => claim()!.render({ sessionID: 'ses_root' }) as JSX.Element,
@@ -1986,8 +2003,9 @@ describe('setupSidebar', () => {
   // stays expandable and re-enables from its State row.
   it('renders, navigates and toggles config custom agents like built-ins', async () => {
     const root = tempWorkspace();
-    mkdirSync(join(root, '.opencode'), { recursive: true });
-    const configPath = projectConfigPath(root);
+    const home = join(root, 'home');
+    const configPath = globalConfigPath(home);
+    mkdirSync(dirname(configPath), { recursive: true });
     writeFileSync(
       configPath,
       JSON.stringify({
@@ -2032,7 +2050,7 @@ describe('setupSidebar', () => {
     let cleanup: (() => void) | undefined;
     let setup: Awaited<ReturnType<typeof testRender>> | undefined;
     try {
-      cleanup = setupSidebar(ctx);
+      cleanup = setupSidebar(ctx, { homeDir: home });
       try {
         setup = await testRender(
           () => claim()!.render({ sessionID: 'ses_root' }) as JSX.Element,
@@ -2142,12 +2160,13 @@ describe('setupSidebar', () => {
     }
   }, 30_000);
 
-  // Write failure (workspace root is a file, so the config path cannot be
-  // created): the toggle click surfaces a guarded error toast, never
-  // throws, and the rendered row keeps its previous state.
+  // Write failure (the home dir sits under a file, so the global config path
+  // cannot be created): the toggle click surfaces a guarded error toast,
+  // never throws, and the rendered row keeps its previous state.
   it('surfaces a toast and keeps rendering when the agent toggle write fails', async () => {
     const root = tempWorkspace();
     const fileRoot = join(root, 'not-a-directory');
+    const home = join(fileRoot, 'home');
     writeFileSync(fileRoot, 'x');
     const { ctx, toasts, claim } = makeSessionCtx({
       sessions: [
@@ -2162,11 +2181,11 @@ describe('setupSidebar', () => {
       ],
       family: ['ses_root', 'ses_a'],
     });
-    (ctx as unknown as { location: unknown }).location = { directory: fileRoot };
+    (ctx as unknown as { location: unknown }).location = { directory: root };
     let cleanup: (() => void) | undefined;
     let setup: Awaited<ReturnType<typeof testRender>> | undefined;
     try {
-      cleanup = setupSidebar(ctx);
+      cleanup = setupSidebar(ctx, { homeDir: home });
       try {
         setup = await testRender(
           () => claim()!.render({ sessionID: 'ses_root' }) as JSX.Element,
