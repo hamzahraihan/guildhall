@@ -68,11 +68,17 @@ is still there - resumable, with its history intact.
 
 ## Quick start
 
-Add the plugin to your OpenCode config (project `opencode.jsonc` or the global one):
+Install the published plugin:
+
+```sh
+opencode plugin add @hamzahraihan/guildhall
+```
+
+or add it to `plugins` in `opencode.jsonc` (project or global):
 
 ```jsonc
 {
-  "plugins": [{ "package": "@hamzahraihan/guildhall", "options": {} }]
+  "plugins": ["@hamzahraihan/guildhall"]
 }
 ```
 
@@ -97,16 +103,6 @@ Optional integrations are never required: agentbox (sandbox) and Antakarsa (work
 Full specification: [`docs/spec.md`](docs/spec.md). Host contract:
 [`docs/m0-contract.md`](docs/m0-contract.md). Decisions: [`docs/adr/`](docs/adr).
 Vocabulary: [`GLOSSARY.md`](GLOSSARY.md).
-
-## Status
-
-| Milestone | State |
-| --- | --- |
-| M0 host contract | Verified against OpenCode v2.4.3 (`docs/m0-contract.md`); cold-start delta 1,092/3,000 measured and CI-gated |
-| M1 core, ledger, simulator | Done: graph engine, fingerprints, `runWhen`, caps, crash-safe ledger, CLI simulator |
-| M2 adapter, agents, tools | Done: tools and agents registered; live v2 diamond check passed (issue #1) |
-| M3 plan/execute, quest, skills | `/plan`, `/execute` and quest mode (cue or `/quest`) implemented and demoed live (issues #5, #6); run lifecycle (lease, resume, `/stop`) done (issue #9); independent review done (issue #10); launch hooks complete (issue #11) |
-| M4-M6 | Worktree workspace done (issue #12); agentbox sandbox done (issue #13); TUI sidebar widget done (issue #15); Gauntlet quality suite done (issue #14) |
 
 ## Layout
 
@@ -148,8 +144,7 @@ npm run sim -- path/to/plan.md [--isolated] [--fail ids] [--fail-once ids] \
 
 The plugin registers two tools, `guild_graph` (next/status/brief) and
 `guild_report`, a prompt hook that expands the quest cue, and the `/plan`,
-`/execute`, `/stop`, `/stop-all`, `/quest` and (when presets are defined)
-`/preset` commands. It also
+`/execute`, `/stop`, `/stop-all`, `/quest` and `/preset` commands. It also
 registers the Guildmaster, Scout and Construct agents itself through the
 agent editor (v2 has no agent markdown directory), and defines the
 specialist subagents in the same registry: Journeyman (general-purpose
@@ -161,21 +156,47 @@ screenshots, `subagent` denied; its model is chosen with the per-agent
 
 ### Install
 
-From npm, add the package to your OpenCode config (`opencode.jsonc` at
-your project root, or the global config):
+The package is published on npm as `@hamzahraihan/guildhall`. Install it
+with the OpenCode CLI:
+
+```sh
+opencode plugin add @hamzahraihan/guildhall
+```
+
+or add it to `plugins` in your OpenCode config (`opencode.jsonc` at your
+project root, or the global config):
 
 ```jsonc
 {
-  "plugins": [{ "package": "@hamzahraihan/guildhall", "options": {} }]
+  "plugins": ["@hamzahraihan/guildhall"]
 }
 ```
+
+A bare package name stays on the version it installed; append a version,
+tag or range (`@hamzahraihan/guildhall@latest`, `@^1.3.0`) to let OpenCode
+update it automatically, or run `opencode plugin update`.
+
+To override config from the entry itself, use the object form - plugin
+options win over `guildhall.jsonc`, which wins over defaults:
+
+```jsonc
+{
+  "plugins": [
+    { "package": "@hamzahraihan/guildhall", "options": { "cue": "quest" } }
+  ]
+}
+```
+
+Options (`GuildhallOptions`): `runId`, `planPath`, `sandboxed`, `quest`,
+`cue`, `isolated`, `agentPollMs`, `homeDir`, `notifications`,
+`fallbackDebugPath`. Most projects need none of them.
 
 For local development, point the package at a checkout instead (build
 first with `bun install && bun run build`):
 
 ```jsonc
 {
-  "plugins": [{ "package": "C:/path/to/guildhall", "options": {} }]
+  "plugins": ["C:/path/to/guildhall"]
 }
 ```
 
@@ -199,9 +220,9 @@ run as the Guildmaster.
 ### `/preset`
 
 - `/preset` lists the configured presets (the active one marked);
-  `/preset <name>` switches to that preset. The command registers only
-  when at least one preset is defined at plugin load - with none defined
-  there is nothing to switch to.
+  `/preset <name>` switches to that preset. The command is always
+  registered: the built-in `default` preset always exists, so there is
+  always something to list and switch to.
 - A switch persists the top-level `preset` selector to the project
   `.opencode/guildhall.jsonc` through the same read-modify-write path as
   the sidebar agent toggles (only the selector changes; like a toggle
@@ -326,7 +347,8 @@ wins over global `~/.config/opencode/guildhall.jsonc`, which wins over
 built-in defaults. Values set in `opencode.json` plugin options override
 the file. Keys: `tiers` (model fallback chains per tier), `shell`, `cue`,
 `preset`/`presets` (named partial-config profiles with optional
-`extends`; switch live with `/preset <name>`), `notifications` (lifecycle toasts, default on),
+`extends`; the built-in `default` is auto-active when nothing is selected;
+switch live with `/preset <name>`), `notifications` (lifecycle toasts, default on),
 `caps` (`maxNodes`, `maxAttempts`, `maxTokens`), `doneAllowlist`,
 `envPassthrough` (extra env names passed to done commands beyond the
 curated toolchain-location allowlist; secret/hook names stay denied —
@@ -374,9 +396,9 @@ preset. It is **not** auto-discovered: copy its contents to
 `~/.config/opencode/guildhall.jsonc` (global) or
 `.opencode/guildhall.jsonc` (project) to use it.
 
-#### The `omo-free` preset (example)
+#### The `custom-free` preset (example)
 
-`guildhall.example.jsonc` also carries an `omo-free` preset adapting
+`guildhall.example.jsonc` also carries a `custom-free` preset adapting
 oh-my-opencode-slim's `omo-free` preset (the user's local preset) — free-model
 fallback chains per agent, as array `agents.<id>.model` values whose first
 entry is the registered pin. Slim -> Guildhall mapping:
@@ -407,11 +429,20 @@ To activate it (instructions only — nothing here is auto-discovered):
 1. Copy `guildhall.example.jsonc` to `~/.config/opencode/guildhall.jsonc`
    (Windows: `C:\Users\<you>\.config\opencode\guildhall.jsonc`), or to a
    project's `.opencode/guildhall.jsonc`.
-2. Set the top-level selector to `"preset": "omo-free"`.
+2. Set the top-level selector to `"preset": "custom-free"`.
 3. Replace the placeholder tier model ids (`provider/free-fallback-model`):
    the file's base `tiers` example (big-pickle / placeholder) still applies
    as tier fallback after each agent chain when the preset is activated
    wholesale.
+
+**The built-in `default` preset.** Independently of this example, Guildhall
+ships a built-in `default` preset (`src/core/defaultPresets.ts`): it always
+appears in `presets` and in the `/preset` list, and it is active when nothing
+else is selected (no `preset` selector and no programmatic override), so a
+fresh install starts with free-model chains for every guild agent plus
+`caps.maxAttempts: 6`. An explicit selector or override wins. A user-defined
+preset of the same name replaces the built-in wholesale: define your own
+`default` to override it, or `"default": {}` to neutralize it.
 
 **Per-agent model chains.** `agents.<id>.model` — on a built-in or a custom
 agent — accepts a scalar string or a non-empty array of non-empty strings
@@ -445,7 +476,7 @@ that only some models define. There are two written forms, plus a string
 shorthand that counts as the per-entry form:
 
 - **Agent-level:** `"agents.<id>.variant"` next to `model`. Note the
-  `omo-free` example preset does NOT use this form (see the assignment
+  `custom-free` example preset does NOT use this form (see the assignment
   table below): normalization applies an agent-level variant to every
   entry lacking its own, fallbacks included.
 - **Per-entry:** a chain entry object `{ "id": "provider/model", "variant": "medium" }`.
@@ -472,7 +503,7 @@ and the construct to `opencode/muse-ember-1.1-free#medium` /
 without their own variant inherit the agent-level one too — use per-entry
 variants when fallbacks need different (or no) variants.
 
-**Assign a variant only where the model defines one.** In the `omo-free`
+**Assign a variant only where the model defines one.** In the `custom-free`
 example preset every head is `opencode/muse-ember-1.1-free`, which defines
 `minimal`/`low`/`medium`/`high`/`xhigh`/`max` (verified per-model
 inventory, variant-host-support scout), so the per-job assignments there
@@ -493,7 +524,7 @@ normalization would apply to fallbacks):
 | `arbiter` | `high` | bare strings |
 | `guildmaster` | `high` | bare strings |
 
-\* `cartographer` has no entry (and no head model) in the `omo-free`
+\* `cartographer` has no entry (and no head model) in the `custom-free`
 preset: no variant, pending a head model — never faked. Where a model
 defines no variants, omit the variant for that agent/entry instead of
 guessing one.
@@ -611,8 +642,9 @@ The plugin ships a second, TUI-only entry (`./tui` export, id
 preset row. It shows the newest run's folded state (active/finished/stopped,
 done progress, degradations, result branch), an AGENTS section listing every built-in agent with live per-agent session counts — click an agent to expand its sessions, then click
 a session to open that subagent's view — and the resolved `guildhall.jsonc`
-(active preset name while one is selected, tier chains, caps,
-sandbox/workspace modes, arbiter/cartographer toggles,
+(active preset name whenever a preset is active - now always, since the
+built-in `default` is auto-active when nothing else is selected - tier
+chains, caps, sandbox/workspace modes, arbiter/cartographer toggles,
 cue word), refreshed by a 2 s poll. A malformed config
 renders as an error line in the block instead of breaking the TUI. The entry
 registers no agents or tools, so the cold-start budget is unaffected.
