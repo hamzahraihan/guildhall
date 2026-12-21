@@ -17,12 +17,15 @@ function tempRoot(): string {
 describe('writeAgentToggle', () => {
   it('creates the project config with just the toggle when absent', async () => {
     const root = tempRoot();
-    const config = await writeAgentToggle(root, 'construct', false);
-    expect(config.agents.construct).toBe(false);
+    // Journeyman has no entry in the built-in `default` preset, so the toggle
+    // resolves as written (a mapped agent would be re-enabled by its preset
+    // model entry when the file has no `default` override).
+    const config = await writeAgentToggle(root, 'journeyman', false);
+    expect(config.agents.journeyman).toBe(false);
     expect(config.agents.scout).toBe(true);
     const path = projectConfigPath(root);
     expect(existsSync(path)).toBe(true);
-    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ agents: { construct: false } });
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ agents: { journeyman: false } });
   });
 
   it('preserves other config keys when flipping a toggle', async () => {
@@ -42,7 +45,13 @@ describe('writeAgentToggle', () => {
     const root = tempRoot();
     const path = projectConfigPath(root);
     mkdirSync(join(root, '.opencode'), { recursive: true });
-    writeFileSync(path, '{ "agents": { "construct": { "enabled": true, "model": "opencode/big-pickle" } } }', 'utf8');
+    // `"default": {}` neutralizes the auto-active built-in preset so the pin
+    // under test is the effective construct model.
+    writeFileSync(
+      path,
+      '{ "presets": { "default": {} }, "agents": { "construct": { "enabled": true, "model": "opencode/big-pickle" } } }',
+      'utf8',
+    );
     const config = await writeAgentToggle(root, 'construct', false);
     expect(config.agents.construct).toBe(false);
     expect(config.agentModels.construct).toBe('opencode/big-pickle');
@@ -54,9 +63,10 @@ describe('writeAgentToggle', () => {
     const root = tempRoot();
     const path = projectConfigPath(root);
     mkdirSync(join(root, '.opencode'), { recursive: true });
+    // Neutralize the auto-active built-in preset so the array head shows.
     writeFileSync(
       path,
-      '{ "agents": { "construct": { "enabled": true, "model": ["opencode/a-model", "opencode/b-model"] } } }',
+      '{ "presets": { "default": {} }, "agents": { "construct": { "enabled": true, "model": ["opencode/a-model", "opencode/b-model"] } } }',
       'utf8',
     );
     // writeAgentToggle spreads the existing entry, so the array survives in

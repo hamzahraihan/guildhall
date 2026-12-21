@@ -441,7 +441,10 @@ describe('combined agent ++ tier dispatch chains', () => {
     // one-element chain, picked at failures=0 ahead of the tier chain.
     const { deps: bareDeps } = fixture();
     const scalarConfig = resolveGuildhallConfig([
-      { source: 'test.jsonc', text: '{ "agents": { "construct": { "model": "free/default#high" } } }' },
+      {
+        source: 'test.jsonc',
+        text: '{ "agents": { "construct": { "model": "free/default#high" } }, "presets": { "default": {} } }',
+      },
     ]).config;
     const scalarDeps: GuildToolDeps = { ...bareDeps, guildhallConfig: scalarConfig };
     expect(agentModelChainFor(scalarConfig, 'construct')).toEqual(['free/default#high']);
@@ -484,7 +487,7 @@ describe('plugin tier-dispatch wiring', () => {
     mkdirSync(join(root, '.guild', 'plans'), { recursive: true });
     writeFileSync(
       join(root, '.opencode', 'guildhall.jsonc'),
-      '{ "tiers": { "standard": { "models": ["m1", "m2"], "backoffMs": [1] } }, "integrations": { "sandbox": "off" } }',
+      '{ "tiers": { "standard": { "models": ["m1", "m2"], "backoffMs": [1] } }, "integrations": { "sandbox": "off" }, "presets": { "default": {} } }',
       'utf8',
     );
     writeFileSync(join(root, '.guild', 'plans', 'current.md'), PLAN, 'utf8');
@@ -619,7 +622,7 @@ describe('plugin tier-dispatch wiring', () => {
     mkdirSync(join(root, '.guild', 'plans'), { recursive: true });
     writeFileSync(
       join(root, '.opencode', 'guildhall.jsonc'),
-      '{ "tiers": { "standard": { "models": ["m1", "m2"], "backoffMs": [1] } }, "integrations": { "sandbox": "off" } }',
+      '{ "tiers": { "standard": { "models": ["m1", "m2"], "backoffMs": [1] } }, "integrations": { "sandbox": "off" }, "presets": { "default": {} } }',
       'utf8',
     );
     writeFileSync(join(root, '.guild', 'plans', 'current.md'), PLAN, 'utf8');
@@ -754,7 +757,7 @@ describe('plugin tier-dispatch wiring', () => {
     mkdirSync(join(root, '.guild', 'plans'), { recursive: true });
     writeFileSync(
       join(root, '.opencode', 'guildhall.jsonc'),
-      '{ "tiers": { "standard": { "models": ["m1", "m2"], "backoffMs": [1] } }, "integrations": { "sandbox": "off" } }',
+      '{ "tiers": { "standard": { "models": ["m1", "m2"], "backoffMs": [1] } }, "integrations": { "sandbox": "off" }, "presets": { "default": {} } }',
       'utf8',
     );
     writeFileSync(join(root, '.guild', 'plans', 'current.md'), PLAN, 'utf8');
@@ -908,7 +911,7 @@ describe('plugin tier-dispatch wiring', () => {
 
 describe('fallback advance on provider failures (diagnose-fallback)', () => {
   const AGENT_CHAIN_CONFIG =
-    '{ "agents": { "construct": { "model": ["a1", "a2"] } }, "integrations": { "sandbox": "off" } }';
+    '{ "agents": { "construct": { "model": ["a1", "a2"] } }, "integrations": { "sandbox": "off" }, "presets": { "default": {} } }';
 
   /**
    * Mock host for the plugin hooks: the same context shape as the tier tests
@@ -1272,7 +1275,7 @@ describe('fallback advance on provider failures (diagnose-fallback)', () => {
     // No model.list in this harness: the catalog misses (fail-open keeps
     // `#high`), so only the reactive backstop can save the dispatch.
     const h = await hostHarness(
-      '{ "agents": { "construct": { "model": ["vtest/m1#high", "vtest/m2"] } }, "integrations": { "sandbox": "off" } }',
+      '{ "agents": { "construct": { "model": ["vtest/m1#high", "vtest/m2"] } }, "integrations": { "sandbox": "off" }, "presets": { "default": {} } }',
     );
     try {
       await h.graph.execute({ action: 'next' }, { sessionID: 'gm' });
@@ -1312,7 +1315,7 @@ describe('fallback advance on provider failures (diagnose-fallback)', () => {
 
   it('strips a host-rejected variant to bare on an async execution failure without advancing the chain', { timeout: 30_000 }, async () => {
     const h = await hostHarness(
-      '{ "agents": { "construct": { "model": ["vtest/am1#high", "vtest/am2"] } }, "integrations": { "sandbox": "off" } }',
+      '{ "agents": { "construct": { "model": ["vtest/am1#high", "vtest/am2"] } }, "integrations": { "sandbox": "off" }, "presets": { "default": {} } }',
     );
     try {
       await h.graph.execute({ action: 'next' }, { sessionID: 'gm' });

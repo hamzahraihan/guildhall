@@ -68,7 +68,13 @@ function fixture(plan = PLAN): Fixture {
   const planPath = join(root, 'plan.md');
   writeFileSync(planPath, plan, 'utf8');
   mkdirSync(join(root, '.opencode'), { recursive: true });
-  writeFileSync(join(root, '.opencode', 'guildhall.jsonc'), '{ "integrations": { "sandbox": "off" } }', 'utf8');
+  // `"default": {}` neutralizes the auto-active built-in preset so each test
+  // sees exactly the config it sets.
+  writeFileSync(
+    join(root, '.opencode', 'guildhall.jsonc'),
+    '{ "integrations": { "sandbox": "off" }, "presets": { "default": {} } }',
+    'utf8',
+  );
   const changed: string[] = [];
   let clock = 0;
   let spawnCount = 0;
@@ -395,7 +401,7 @@ describe('adapter tools', () => {
     try {
       expect(updates.some((u) => u === 'construct:hidden=false')).toBe(true);
       const configPath = join(root, '.opencode', 'guildhall.jsonc');
-      writeFileSync(configPath, '{ "integrations": { "sandbox": "off" }, "agents": { "construct": false } }', 'utf8');
+      writeFileSync(configPath, '{ "integrations": { "sandbox": "off" }, "presets": { "default": {} }, "agents": { "construct": false } }', 'utf8');
       const deadline = Date.now() + 3000;
       while (Date.now() < deadline && !updates.includes('construct:hidden=true')) {
         await new Promise((resolve) => setTimeout(resolve, 15));
@@ -442,7 +448,7 @@ describe('adapter tools', () => {
     const configPath = join(root, '.opencode', 'guildhall.jsonc');
     writeFileSync(
       configPath,
-      '{ "integrations": { "sandbox": "off" }, "agents": { "construct": { "model": "opencode/big-pickle" }, "scout": { "model": "anthropic/claude-x#high" } } }',
+      '{ "integrations": { "sandbox": "off" }, "presets": { "default": {} }, "agents": { "construct": { "model": "opencode/big-pickle" }, "scout": { "model": "anthropic/claude-x#high" } } }',
       'utf8',
     );
     const cleanup = (await plugin.setup(context as never)) as (() => void) | undefined;
@@ -453,7 +459,7 @@ describe('adapter tools', () => {
       // Remove the construct pin live: the poll must re-apply and clear it.
       writeFileSync(
         configPath,
-        '{ "integrations": { "sandbox": "off" }, "agents": { "construct": true, "scout": { "model": "anthropic/claude-x#high" } } }',
+        '{ "integrations": { "sandbox": "off" }, "presets": { "default": {} }, "agents": { "construct": true, "scout": { "model": "anthropic/claude-x#high" } } }',
         'utf8',
       );
       const deadline = Date.now() + 3000;
@@ -468,7 +474,7 @@ describe('adapter tools', () => {
       // and re-apply live to the registered agent's model.variant.
       writeFileSync(
         configPath,
-        '{ "integrations": { "sandbox": "off" }, "agents": { "construct": true, "scout": { "model": "anthropic/claude-x#low" } } }',
+        '{ "integrations": { "sandbox": "off" }, "presets": { "default": {} }, "agents": { "construct": true, "scout": { "model": "anthropic/claude-x#low" } } }',
         'utf8',
       );
       const variantDeadline = Date.now() + 3000;
@@ -543,6 +549,7 @@ describe('adapter tools', () => {
         JSON.stringify({
           integrations: { sandbox: 'off' },
           agents: { construct: { model: ['acme/expensive', 'acme/cheap'] } },
+          presets: { default: {} },
         }),
         'utf8',
       );
@@ -569,7 +576,11 @@ describe('adapter tools', () => {
       const { root } = fixture();
       writeFileSync(
         join(root, '.opencode', 'guildhall.jsonc'),
-        JSON.stringify({ integrations: { sandbox: 'off' }, agents: { construct: { model: 'acme/mystery' } } }),
+        JSON.stringify({
+          integrations: { sandbox: 'off' },
+          agents: { construct: { model: 'acme/mystery' } },
+          presets: { default: {} },
+        }),
         'utf8',
       );
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -594,7 +605,11 @@ describe('adapter tools', () => {
       const { root } = fixture();
       writeFileSync(
         join(root, '.opencode', 'guildhall.jsonc'),
-        JSON.stringify({ integrations: { sandbox: 'off' }, agents: { construct: { model: 'acme/mystery' } } }),
+        JSON.stringify({
+          integrations: { sandbox: 'off' },
+          agents: { construct: { model: 'acme/mystery' } },
+          presets: { default: {} },
+        }),
         'utf8',
       );
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -619,7 +634,11 @@ describe('adapter tools', () => {
       const { root } = fixture();
       writeFileSync(
         join(root, '.opencode', 'guildhall.jsonc'),
-        JSON.stringify({ integrations: { sandbox: 'off' }, agents: { construct: { model: 'acme/expensive' } } }),
+        JSON.stringify({
+          integrations: { sandbox: 'off' },
+          agents: { construct: { model: 'acme/expensive' } },
+          presets: { default: {} },
+        }),
         'utf8',
       );
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -656,6 +675,7 @@ describe('adapter tools', () => {
             arbiter: { model: 'acme/no-field#high' },
             guildmaster: { model: 'acme/mystery#high' },
           },
+          presets: { default: {} },
         }),
         'utf8',
       );
@@ -739,6 +759,9 @@ describe('adapter tools', () => {
                 models: ['acme/no-variants#high', 'acme/no-variants', 'acme/supports#high', 'acme/mystery#high'],
               },
             },
+            // Neutralize the auto-active built-in default: this test strips
+            // variants from exactly the surfaces configured here.
+            presets: { default: {} },
             agents: {
               // Agent-level variant normalized by core, then stripped here.
               construct: { model: 'acme/no-variants', variant: 'high' },
@@ -1091,14 +1114,17 @@ describe('adapter tools', () => {
     const AGENT_CHAIN_CONFIG = JSON.stringify({
       integrations: { sandbox: 'off' },
       agents: { construct: { model: ['opencode/a-model', 'opencode/b-model#high', 'opencode/c-model'] } },
+      presets: { default: {} },
     });
     const SINGLE_MODEL_CONFIG = JSON.stringify({
       integrations: { sandbox: 'off' },
       agents: { construct: { model: ['opencode/a-model'] } },
+      presets: { default: {} },
     });
     const TIER_ONLY_CONFIG = JSON.stringify({
       integrations: { sandbox: 'off' },
       tiers: { standard: { models: ['opencode/t1-model', 'opencode/t2-model'] } },
+      presets: { default: {} },
     });
     const providerError = { type: 'provider.rate_limit', message: '429 rate limited' };
 
@@ -1313,6 +1339,7 @@ describe('adapter tools', () => {
         JSON.stringify({
           integrations: { sandbox: 'off' },
           agents: { construct: { model: ['opencode/a-model#high', 'opencode/b-model#high', 'opencode/c-model'] } },
+          presets: { default: {} },
         }),
       );
       try {
@@ -2499,7 +2526,12 @@ describe('guild_task background tasks', () => {
       released.push(sessionID);
     };
     if (opts.tiers) {
-      deps.guildhallConfig = resolveGuildhallConfig([{ source: 'test.jsonc', text: opts.tiers }]).config;
+      // Neutralize the auto-active built-in default alongside the test's
+      // own config so tier/agent chains resolve exactly as written.
+      deps.guildhallConfig = resolveGuildhallConfig([
+        { source: 'test.jsonc', text: opts.tiers },
+        { source: 'no-default.jsonc', text: '{ "presets": { "default": {} } }' },
+      ]).config;
     }
     const state = createToolsState(deps);
     const task = createGuildTools(deps, state).find((entry) => entry.name === 'guild_task')!;
@@ -2839,7 +2871,7 @@ describe('guild_task background tasks', () => {
     const { root } = fixture();
     writeFileSync(
       join(root, '.opencode', 'guildhall.jsonc'),
-      '{ "tiers": { "standard": { "models": ["m1", "m2"], "backoffMs": [1] } }, "integrations": { "sandbox": "off" } }',
+      '{ "tiers": { "standard": { "models": ["m1", "m2"], "backoffMs": [1] } }, "integrations": { "sandbox": "off" }, "presets": { "default": {} } }',
       'utf8',
     );
     const creates: Array<Record<string, unknown>> = [];
@@ -2961,7 +2993,7 @@ describe('guild_task background tasks', () => {
     // the host model struct (no separate variant field on the chain step).
     writeFileSync(
       join(root, '.opencode', 'guildhall.jsonc'),
-      '{ "tiers": { "standard": { "models": ["opencode/big-pickle#high"] } }, "integrations": { "sandbox": "off" } }',
+      '{ "tiers": { "standard": { "models": ["opencode/big-pickle#high"] } }, "integrations": { "sandbox": "off" }, "presets": { "default": {} } }',
       'utf8',
     );
     const creates: Array<Record<string, unknown>> = [];
@@ -3736,7 +3768,11 @@ nodes:
     if (options.configNotifications !== undefined) {
       writeFileSync(
         join(root, '.opencode', 'guildhall.jsonc'),
-        JSON.stringify({ integrations: { sandbox: 'off' }, notifications: options.configNotifications }),
+        JSON.stringify({
+          integrations: { sandbox: 'off' },
+          notifications: options.configNotifications,
+          presets: { default: {} },
+        }),
         'utf8',
       );
     }

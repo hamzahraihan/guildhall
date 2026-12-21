@@ -1588,9 +1588,9 @@ export default Plugin.define({
       stopAllRuns: async () => stopAllRuns(toolDeps, toolsState),
       inject: injector,
       workspaceRoot,
-      // /preset registers only when presets were defined at load; its
-      // toast rides the same guarded host surface as the lifecycle
-      // toasts (the command swallows any failure itself).
+      // /preset always registers now (the built-in `default` is always in
+      // the list); its toast rides the same guarded host surface as the
+      // lifecycle toasts (the command swallows any failure itself).
       presets: config.presets,
       ...(toolDeps.notify ? { notify: toolDeps.notify } : {}),
     };

@@ -501,7 +501,8 @@ describe('plugin wiring', () => {
 
     // Guildmaster off: Construct's and Journeyman's default grants still resolve.
     const noGuildmaster = await setupWithSkills({
-      configText: '{ "integrations": { "sandbox": "off" }, "agents": { "guildmaster": false } }',
+      configText:
+        '{ "integrations": { "sandbox": "off" }, "agents": { "guildmaster": false }, "presets": { "default": {} } }',
     });
     expect(noGuildmaster.added.map((skill) => skill.name)).toEqual(['tdd', 'verify', 'craft']);
 
@@ -509,7 +510,7 @@ describe('plugin wiring', () => {
     // Journeyman's craft grant is all that stays, so only craft registers.
     const noGrantingAgent = await setupWithSkills({
       configText:
-        '{ "integrations": { "sandbox": "off" }, "agents": { "guildmaster": false, "construct": false, "arbiter": false, "journeyman": false } }',
+        '{ "integrations": { "sandbox": "off" }, "agents": { "guildmaster": false, "construct": false, "arbiter": false, "journeyman": false }, "presets": { "default": {} } }',
     });
     expect(noGrantingAgent.added).toEqual([]);
 

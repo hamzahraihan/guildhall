@@ -123,8 +123,14 @@ async function setupHost() {
   mkdirSync(join(root, '.guild', 'plans'), { recursive: true });
   // Pin the sandbox off: detection is machine-dependent (agentbox may be
   // installed) and these tests exercise the null-sandbox done path.
+  // `"default": {}` neutralizes the auto-active built-in preset so agent
+  // pins/chains stay exactly what each test configures.
   mkdirSync(join(root, '.opencode'), { recursive: true });
-  writeFileSync(join(root, '.opencode', 'guildhall.jsonc'), '{ "integrations": { "sandbox": "off" } }', 'utf8');
+  writeFileSync(
+    join(root, '.opencode', 'guildhall.jsonc'),
+    '{ "integrations": { "sandbox": "off" }, "presets": { "default": {} } }',
+    'utf8',
+  );
   writeFileSync(join(root, '.guild', 'plans', 'current.md'), PLAN, 'utf8');
   // Fails first (backlog #6 baseline probe); dispatchWorker rewrites it to
   // passing after the brief. Already in the tamper baseline, so exempt.

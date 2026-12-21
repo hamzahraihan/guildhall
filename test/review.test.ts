@@ -210,7 +210,10 @@ describe('independent review (issue #10)', () => {
 
   it('arbiter disabled settles done without review', async () => {
     const { config } = resolveGuildhallConfig([
-      { source: 'test.jsonc', text: '{ "agents": { "arbiter": false } }' },
+      {
+        source: 'test.jsonc',
+        text: '{ "agents": { "arbiter": false }, "presets": { "default": {} } }',
+      },
     ]);
     const { deps, changed } = fixture(PLAN, { guildhallConfig: config });
     const { outcome } = await flagNode(deps, changed);
@@ -357,7 +360,10 @@ nodes:
 
   it('the legacy agents.reviewer alias disables the arbiter and settles done without review', async () => {
     const { config } = resolveGuildhallConfig([
-      { source: 'test.jsonc', text: '{ "agents": { "reviewer": false } }' },
+      {
+        source: 'test.jsonc',
+        text: '{ "agents": { "reviewer": false }, "presets": { "default": {} } }',
+      },
     ]);
     expect(config.agents.arbiter).toBe(false);
     const { deps, changed } = fixture(PLAN, { guildhallConfig: config });

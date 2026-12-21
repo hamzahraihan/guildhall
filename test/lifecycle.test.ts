@@ -342,7 +342,7 @@ describe('/stop command through the mock host (issue #9)', () => {
     };
     await plugin.setup(context as never);
 
-    expect([...commands.keys()].sort()).toEqual(['execute', 'plan', 'quest', 'stop', 'stop-all']);
+    expect([...commands.keys()].sort()).toEqual(['execute', 'plan', 'preset', 'quest', 'stop', 'stop-all']);
     const graphTool = tools.get('guild_graph');
     expect(graphTool).toBeDefined();
     await graphTool!.execute({ action: 'next' }, { sessionID: 'gm' });

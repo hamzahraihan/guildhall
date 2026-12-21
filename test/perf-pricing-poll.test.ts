@@ -21,7 +21,7 @@ function fixture(): { root: string; configPath: string } {
   const root = mkdtempSync(join(tmpdir(), 'guildhall-pricing-poll-'));
   mkdirSync(join(root, '.opencode'), { recursive: true });
   const configPath = join(root, '.opencode', 'guildhall.jsonc');
-  writeFileSync(configPath, '{ "integrations": { "sandbox": "off" } }', 'utf8');
+  writeFileSync(configPath, '{ "integrations": { "sandbox": "off" }, "presets": { "default": {} } }', 'utf8');
   return { root, configPath };
 }
 
@@ -83,7 +83,11 @@ describe('pricing poll gating', () => {
     const { root, configPath } = fixture();
     writeFileSync(
       configPath,
-      JSON.stringify({ integrations: { sandbox: 'off' }, agents: { construct: { model: 'acme/cheap' } } }),
+      JSON.stringify({
+        integrations: { sandbox: 'off' },
+        agents: { construct: { model: 'acme/cheap' } },
+        presets: { default: {} },
+      }),
       'utf8',
     );
     let listCalls = 0;
@@ -121,7 +125,11 @@ describe('pricing poll gating', () => {
     const { root, configPath } = fixture();
     writeFileSync(
       configPath,
-      JSON.stringify({ integrations: { sandbox: 'off' }, agents: { construct: { model: 'acme/cheap' } } }),
+      JSON.stringify({
+        integrations: { sandbox: 'off' },
+        agents: { construct: { model: 'acme/cheap' } },
+        presets: { default: {} },
+      }),
       'utf8',
     );
     let listCalls = 0;
@@ -146,7 +154,11 @@ describe('pricing poll gating', () => {
       // the next tick must read the catalog again and report the paid head.
       writeFileSync(
         configPath,
-        JSON.stringify({ integrations: { sandbox: 'off' }, agents: { construct: { model: 'acme/expensive' } } }),
+        JSON.stringify({
+          integrations: { sandbox: 'off' },
+          agents: { construct: { model: 'acme/expensive' } },
+          presets: { default: {} },
+        }),
         'utf8',
       );
       const deadline = Date.now() + 3000;
