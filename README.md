@@ -370,9 +370,10 @@ built-ins and full custom-agent definitions under any other id — see
 `triggers` (`enabled` (default off), `tokenEnv`, `pollMs`; external trigger
 inbox — see "External triggers" above),
 `paths` (`plansDir`, `runsDir`), `ledger.snapshotEvery`, `preset` /
-`presets` (named config overlays), and `integrations` (`sandbox`,
-`workspace`: `auto`, `off`, or a provider name). Unknown keys warn; invalid
-values fail plugin load with the file and key named. See
+`presets` (named config overlays), and `integrations` (`sandbox` (`auto`
+default, `on`/`agentbox`, `off`; falls back to off when agentbox is
+unavailable), `workspace` (`auto`, `off`, or a provider name)). Unknown
+keys warn; invalid values fail plugin load with the file and key named. See
 `docs/spec.md` section 9. The pre-rename `agents.designer`/`agents.observer`
 keys still work with a deprecation warning: boolean and
 `{enabled, model, prompt, promptAppend}` entries map onto

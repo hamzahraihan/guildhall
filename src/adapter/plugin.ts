@@ -73,7 +73,12 @@ import { QuestSessions, installQuestCommand, installQuestHook, type QuestHookOpt
 import { createInjector } from './inject.ts';
 import { createGitWorkspace, hasHead, isGitRepository } from './workspace.ts';
 import { createAntakarsaWorkspace, detectAntakarsa, isDetachedHead } from './antakarsa-workspace.ts';
-import { createAgentboxSandbox, detectAgentbox, type AgentboxDetection } from './sandbox.ts';
+import {
+  createAgentboxSandbox,
+  detectAgentbox,
+  resolveSandboxSetting,
+  type AgentboxDetection,
+} from './sandbox.ts';
 import { totalTokensOf } from './usage.ts';
 import {
   applyCreatePolicy,
@@ -1064,11 +1069,14 @@ export default Plugin.define({
     // provider; the capability flags come from the detection, never from
     // the option alone. An explicit `sandboxed: false` (config 'off' or
     // plugin option) skips detection entirely — the null sandbox then runs
-    // and the run records `degradation(no_sandbox)` as before.
+    // and the run records `degradation(no_sandbox)` as before. `on` is an
+    // explicit alias for trying agentbox; an unavailable provider falls back
+    // to the same null sandbox instead of failing the run.
+    const sandboxSetting = resolveSandboxSetting(config.integrations.sandbox);
     let agentbox: AgentboxDetection | undefined;
-    if (config.integrations.sandbox === 'off' || options.sandboxed === false) {
+    if (sandboxSetting === 'off' || options.sandboxed === false) {
       agentbox = undefined;
-    } else if (config.integrations.sandbox !== 'auto' && config.integrations.sandbox !== 'agentbox') {
+    } else if (sandboxSetting === 'unknown') {
       console.warn(
         `[guildhall] unknown sandbox provider "${config.integrations.sandbox}"; using the null sandbox`,
       );

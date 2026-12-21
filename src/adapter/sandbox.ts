@@ -189,6 +189,13 @@ async function detectAgentboxUncached(options: { probe?: AgentboxProbe; platform
   }
 }
 
+/** Map `integrations.sandbox` to startup behavior: off, try agentbox, or warn+null. `on` is an explicit alias for trying agentbox; when it is unavailable the null sandbox runs and the run records `no_sandbox` (fallback off, never an error). */
+export function resolveSandboxSetting(setting: string): 'off' | 'detect' | 'unknown' {
+  if (setting === 'off') return 'off';
+  if (setting === 'auto' || setting === 'agentbox' || setting === 'on') return 'detect';
+  return 'unknown';
+}
+
 /** Windows drive path -> WSL `/mnt/<drive>/...` path; undefined when unmappable. */
 export function toWslPath(windowsPath: string): string | undefined {
   const match = /^([A-Za-z]):[\\/](.*)$/.exec(windowsPath) ?? /^([A-Za-z]):$/.exec(windowsPath);

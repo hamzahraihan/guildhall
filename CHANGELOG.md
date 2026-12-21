@@ -14,6 +14,9 @@ All notable changes to Guildhall are documented here, following
   `/preset` list; an explicit selector or programmatic override wins, a
   user-defined `default` replaces it wholesale, and `"default": {}`
   neutralizes it.
+- `integrations.sandbox: "on"` as an explicit alias for trying agentbox; an
+  unavailable provider falls back to the null sandbox (`off`) with the
+  existing `no_sandbox` degradation.
 
 ### Changed
 

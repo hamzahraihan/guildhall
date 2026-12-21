@@ -13,6 +13,7 @@ import {
   createAgentboxSandbox,
   detectAgentbox,
   parseAgentboxDoctor,
+  resolveSandboxSetting,
   toWslPath,
   type AgentboxProbe,
   type AgentboxRunner,
@@ -102,6 +103,16 @@ describe('toWslPath', () => {
     expect(toWslPath('C:')).toBe('/mnt/c');
     expect(toWslPath('relative/path')).toBeUndefined();
     expect(toWslPath('\\\\server\\share')).toBeUndefined();
+  });
+});
+
+describe('sandbox setting', () => {
+  it('maps off, provider values and on to startup behavior', () => {
+    expect(resolveSandboxSetting('off')).toBe('off');
+    expect(resolveSandboxSetting('auto')).toBe('detect');
+    expect(resolveSandboxSetting('agentbox')).toBe('detect');
+    expect(resolveSandboxSetting('on')).toBe('detect');
+    expect(resolveSandboxSetting('bogus')).toBe('unknown');
   });
 });
 

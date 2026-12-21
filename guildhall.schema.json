@@ -303,7 +303,7 @@
         "sandbox": {
           "type": "string",
           "minLength": 1,
-          "description": "\"auto\", \"off\", or a sandbox provider name (e.g. \"agentbox\")."
+          "description": "\"auto\" (default), \"on\" (explicitly try agentbox), \"off\", or a sandbox provider name (e.g. \"agentbox\"). An unavailable provider falls back to off (null sandbox)."
         },
         "workspace": {
           "type": "string",
