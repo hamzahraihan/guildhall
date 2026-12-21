@@ -1,9 +1,98 @@
 # Guildhall
 
-A TypeScript-only OpenCode v2 plugin that plans work as a dependency graph (DAG),
-runs nodes in parallel through the host's native background `subagent` tool,
-verifies each node deterministically, and keeps an append-only ledger so a run
-survives a dead session.
+**A guild of AI workers for OpenCode v2: plan as a graph, run in parallel, verify everything, keep the ledger.**
+
+[![npm](https://img.shields.io/npm/v/@hamzahraihan/guildhall)](https://www.npmjs.com/package/@hamzahraihan/guildhall)
+[![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
+[![CI](https://github.com/hamzahraihan/guildhall/actions/workflows/ci.yml/badge.svg)](https://github.com/hamzahraihan/guildhall/actions/workflows/ci.yml)
+
+Most agent setups answer one prompt with one model. Guildhall runs a crew:
+it turns a request into a dependency graph (a DAG), hands each ready node to a
+background subagent in parallel, checks each result against a real command, and
+writes everything to an append-only ledger. Kill the session mid-run and the run
+is still there - resumable, with its history intact.
+
+```
+            request
+               │
+               ▼
+   ┌─────────────────────────┐
+   │ plan as a DAG           │  scout reads the repo
+   └────────────┬────────────┘
+                ▼
+   ┌─────────────────────────┐
+   │ dispatch ready nodes    │  construct / journeyman /
+   │ in parallel             │  artificer workers
+   └────────────┬────────────┘
+                ▼
+   ┌─────────────────────────┐
+   │ verify each node        │  worker says "done"?
+   │ with its `done` command │  the gate decides, not the worker
+   └────────────┬────────────┘
+                ▼
+   ┌─────────────────────────┐
+   │ append to the ledger    │──▶ survives a dead session
+   └────────────┬────────────┘
+                ▼
+        summary.json + evidence report
+```
+
+## Why it's different
+
+- **The worker never grades its own homework.** A node is done only when its `done` command passes server-side, inside the done policy (allowlist, sandbox capabilities, quest flag) - and flagged nodes (high risk, no `done` command, no sandbox) additionally need an independent Arbiter review.
+- **Crash-safe by construction.** An append-only ledger plus a run lease:
+  resume exactly where the last session died.
+- **Parallel where it is safe.** Write-set scheduling serializes only
+  overlapping writes; inside a git repo every write node gets its own worktree
+  and branch, and an `integrate` node merges them deterministically.
+- **Honest degradation.** Without a sandbox or workspace integration it says
+  so in `graph status` and records it in the ledger - it never claims a
+  guarantee it cannot back.
+- **A core with no host dependency.** `core/` imports zero `@opencode/*`, so
+  the whole engine also runs in the CLI simulator with no model calls.
+- **Budget-aware model chains.** Model fallback chains per tier and per agent,
+  with token ceilings per run and per node.
+
+## Meet the guild
+
+| Agent | Trade |
+| --- | --- |
+| Guildmaster | Primary. Interviews, plans the graph, dispatches nodes, reconciles reports. |
+| Scout | Read-only recon over local code and external docs. |
+| Construct | Single-node worker: smallest correct diff, then the `done` gate. |
+| Journeyman | General-purpose worker across the guild trades (the `craft` method). |
+| Artificer | UI/UX lane: interfaces, layouts, interaction design. |
+| Chronicler | Read-only vision lane for images and UI screenshots. |
+| Arbiter | Independent reviewer for flagged nodes: approve or reject. |
+| Cartographer | Opt-in `/plan` specialist. |
+
+## Quick start
+
+Add the plugin to your OpenCode config (project `opencode.jsonc` or the global one):
+
+```jsonc
+{
+  "plugins": [{ "package": "@hamzahraihan/guildhall", "options": {} }]
+}
+```
+
+Then, in any session:
+
+```
+/quest add retry logic to the flaky checkout test
+```
+
+or plan and run it as separate steps:
+
+```
+/plan checkout-retry add retry logic to the flaky checkout test
+/execute checkout-retry
+```
+
+Requires OpenCode >= 2.4.3; the plugin refuses to load on older hosts.
+Optional integrations are never required: agentbox (sandbox) and Antakarsa (worktrees) are detected at startup, and Gauntlet runs offline against the ledger and run summary.
+
+## Reference
 
 Full specification: [`docs/spec.md`](docs/spec.md). Host contract:
 [`docs/m0-contract.md`](docs/m0-contract.md). Decisions: [`docs/adr/`](docs/adr).
