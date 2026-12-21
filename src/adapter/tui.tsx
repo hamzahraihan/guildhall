@@ -57,6 +57,7 @@ import {
   type SidebarTone,
 } from '../core/sidebar.ts';
 import { writeAgentToggle, type AgentToggleId } from './agentState.ts';
+import { writePreset } from './commands.ts';
 import { loadGuildhallConfig } from './config.ts';
 
 export interface CollectSidebarOptions {
@@ -110,6 +111,14 @@ export interface SidebarData {
    * config defines none or failed to load.
    */
   readonly customAgentIds: readonly string[];
+  /**
+   * Defined preset names from the same resolved config, sorted (always
+   * includes the built-in `default`). Empty when the config failed to load.
+   * The clickable preset row cycles through these.
+   */
+  readonly presets: readonly string[];
+  /** Active preset name, when one is selected (absent otherwise). */
+  readonly preset?: string;
 }
 
 /**
@@ -383,14 +392,34 @@ export function collectSidebarData(options: CollectSidebarOptions): SidebarData 
     const pin = customs.get(id)?.model;
     if (pin !== undefined && pin.length > 0) agentModels[id] = pin;
   }
+  // Preset cycle inputs for the clickable preset row, from the same
+  // resolved config as the rows above (empty/absent when it failed to load).
+  const presets = config?.presets ?? [];
+  const presetMeta = config?.preset !== undefined ? { preset: config.preset } : {};
   const runDir = newestRunDir(runsDir);
   if (runDir === undefined) {
-    return { config: configData, run: { kind: 'none' }, agents, agentModels, customAgentIds };
+    return {
+      config: configData,
+      run: { kind: 'none' },
+      agents,
+      agentModels,
+      customAgentIds,
+      presets,
+      ...presetMeta,
+    };
   }
   try {
     const run = LedgerStore.open({ dir: runDir, runId: basename(runDir) }).fold();
     if (Object.keys(run.nodes).length === 0) {
-      return { config: configData, run: { kind: 'none' }, agents, agentModels, customAgentIds };
+      return {
+        config: configData,
+        run: { kind: 'none' },
+        agents,
+        agentModels,
+        customAgentIds,
+        presets,
+        ...presetMeta,
+      };
     }
     return {
       config: configData,
@@ -398,9 +427,19 @@ export function collectSidebarData(options: CollectSidebarOptions): SidebarData 
       agents,
       agentModels,
       customAgentIds,
+      presets,
+      ...presetMeta,
     };
   } catch {
-    return { config: configData, run: { kind: 'unreadable' }, agents, agentModels, customAgentIds };
+    return {
+      config: configData,
+      run: { kind: 'unreadable' },
+      agents,
+      agentModels,
+      customAgentIds,
+      presets,
+      ...presetMeta,
+    };
   }
 }
 
@@ -1211,19 +1250,20 @@ export function setupSidebar(
     if (hovered() === key) setHovered(undefined);
   };
 
-  // Agent-toggle write failures surface as a toast when the host offers
-  // one; otherwise they are swallowed. Either way rendering never breaks.
-  const showToggleError = (agentId: string, error: unknown): void => {
+  // Host toasts are best-effort: the surface may be absent, and a throwing
+  // toast must never take the sidebar down with it. Errors from interactive
+  // writes (agent toggles, preset switches) surface here; otherwise they are
+  // swallowed and rendering stays intact.
+  const showToast = (message: string, variant: 'success' | 'error'): void => {
     try {
-      const detail = error instanceof Error ? error.message : String(error);
-      ctx.ui.toast?.show?.({
-        title: 'Guildhall',
-        message: `Could not update ${agentId}: ${detail}`,
-        variant: 'error',
-      });
+      ctx.ui.toast?.show?.({ title: 'Guildhall', message, variant });
     } catch {
       // A failing toast must never take the sidebar down with it.
     }
+  };
+  const showWriteError = (subject: string, error: unknown): void => {
+    const detail = error instanceof Error ? error.message : String(error);
+    showToast(`Could not update ${subject}: ${detail}`, 'error');
   };
 
   // Slim's preset-row pattern: the muted label keeps a fixed width and never
@@ -1417,9 +1457,9 @@ export function setupSidebar(
         const flipped = !enabled();
         void writeAgentToggle(workspaceRoot, agentId, flipped)
           .then(() => refresh(true))
-          .catch((error: unknown) => showToggleError(agentId, error));
+          .catch((error: unknown) => showWriteError(agentId, error));
       } catch (error) {
-        showToggleError(props.agentId, error);
+        showWriteError(props.agentId, error);
       }
     };
     return (
@@ -1447,6 +1487,61 @@ export function setupSidebar(
               flexShrink={1}
             >
               {enabled() ? 'on' : 'off'}
+            </text>
+          </box>
+        )}
+      </box>
+    );
+  };
+
+  // Preset row (config): clicking cycles to the next configured preset and
+  // persists it through `writePreset` - the same read-modify-write path as
+  // `/preset` and the agent toggles - then refreshes so the row updates
+  // immediately; the 2s poll would catch up regardless. The cycle inputs are
+  // read from the polled payload at fire time, never captured, and an
+  // in-flight guard stops a double click from computing (and writing) the
+  // same next preset twice while the first write runs.
+  const PresetRow = () => {
+    const hoverKey = 'preset';
+    const isHovered = (): boolean => hovered() === hoverKey;
+    const [switching, setSwitching] = createSignal(false);
+    const cycle = (): void => {
+      if (switching()) return;
+      const presets = data().presets;
+      const active = data().preset;
+      if (presets.length < 2) return;
+      const index = active === undefined ? -1 : presets.indexOf(active);
+      const next = presets[(index + 1) % presets.length];
+      if (next === undefined || next === active) return;
+      setSwitching(true);
+      void writePreset(workspaceRoot, next)
+        .then(() => {
+          showToast(`Preset switched to "${next}"`, 'success');
+          refresh(true);
+        })
+        .catch((error: unknown) => showWriteError('preset', error))
+        .finally(() => setSwitching(false));
+    };
+    return (
+      <box flexDirection="column">
+        {() => (
+          <box
+            width="100%"
+            flexDirection="row"
+            columnGap={1}
+            {...hoverPaint(isHovered())}
+            onMouseOver={() => enterHover(hoverKey)}
+            onMouseOut={() => leaveHover(hoverKey)}
+            onMouseUp={(event: unknown) => {
+              if (!isPrimaryActivation(event)) return;
+              cycle();
+            }}
+          >
+            <text {...fgProp('muted')} width={6} flexShrink={0} wrapMode="none">
+              {'Preset'}
+            </text>
+            <text {...fgProp('accent')} wrapMode="word" flexShrink={1}>
+              {data().preset ?? ''}
             </text>
           </box>
         )}
@@ -1599,9 +1694,13 @@ export function setupSidebar(
             <LabelValueRow label="Config" value={configMessage()} tone="error" />
           ) : (
             <For each={configRows()}>
-              {(row) => (
-                <LabelValueRow label={capitalized(row.label)} value={row.value} tone={row.tone} />
-              )}
+              {(row) =>
+                row.label === 'preset' ? (
+                  <PresetRow />
+                ) : (
+                  <LabelValueRow label={capitalized(row.label)} value={row.value} tone={row.tone} />
+                )
+              }
             </For>
           )
         }

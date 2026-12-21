@@ -95,7 +95,9 @@ describe('formatConfigSidebarLines', () => {
     // No tier chain configured: one short word, not three dashed stubs.
     expect(lines.join('\n')).toContain('tiers: default');
     expect(lines.join('\n')).not.toContain('fast -');
-    expect(lines.join('\n')).toContain('caps: 24 nodes · 2 attempts');
+    // The auto-active built-in `default` preset supplies maxAttempts 6.
+    expect(lines.join('\n')).toContain('preset: default');
+    expect(lines.join('\n')).toContain('caps: 24 nodes · 6 attempts');
     // Shared state shares its suffix, so the env row fits beside the label.
     expect(lines.join('\n')).toContain('sandbox · workspace auto');
     // Agent on/off state belongs to the interactive AGENTS section, not config rows.
@@ -113,6 +115,9 @@ describe('formatConfigSidebarLines', () => {
           integrations: { sandbox: 'off' },
           agents: { arbiter: true },
           cue: 'gq',
+          // Neutralize the auto-active built-in default so the configured
+          // values below are what renders.
+          presets: { default: {} },
         }),
       },
     ]);
@@ -236,10 +241,12 @@ describe('structured sidebar rows', () => {
   it('exposes config label/value rows with tones and legacy lines', () => {
     const { config } = resolveGuildhallConfig([]);
     const rows = formatConfigSidebarRows(config);
-    expect(rows.map((row) => row.label)).toEqual(['tiers', 'caps', 'env', 'cue']);
-    expect(rows.every((row) => row.tone === 'default')).toBe(true);
+    // The auto-active built-in `default` leads with an accent preset row.
+    expect(rows.map((row) => row.label)).toEqual(['preset', 'tiers', 'caps', 'env', 'cue']);
+    expect(rows[0]).toMatchObject({ label: 'preset', value: 'default', tone: 'accent' });
+    expect(rows.slice(1).every((row) => row.tone === 'default')).toBe(true);
     expect(rows.map((row) => row.line)).toEqual(formatConfigSidebarLines(config).slice(1));
-    expect(rows[2]?.line).toBe('sandbox · workspace auto');
+    expect(rows.find((row) => row.label === 'env')?.line).toBe('sandbox · workspace auto');
   });
 
   it('shares the suffix only when a pair shares its state', () => {
@@ -257,7 +264,7 @@ describe('structured sidebar rows', () => {
     expect(rows.find((row) => row.label === 'agents')).toBeUndefined();
   });
 
-  it('leads with a preset row naming the active preset, and only then', () => {
+  it('leads with a preset row naming the active preset, defaulting to the built-in', () => {
     const { config } = resolveGuildhallConfig([
       {
         source: 'x.jsonc',
@@ -275,11 +282,16 @@ describe('structured sidebar rows', () => {
       line: 'preset: deep-free',
     });
     expect(formatConfigSidebarLines(config).join('\n')).toContain('preset: deep-free');
-    // No preset selected: no preset row (the default block is unchanged).
+    // No selector: the auto-active built-in `default` is named.
     const none = resolveGuildhallConfig([
       { source: 'x.jsonc', text: JSON.stringify({ presets: { cheap: {} } }) },
     ]).config;
-    expect(formatConfigSidebarRows(none).find((row) => row.label === 'preset')).toBeUndefined();
+    expect(formatConfigSidebarRows(none).find((row) => row.label === 'preset')).toEqual({
+      label: 'preset',
+      value: 'default',
+      tone: 'accent',
+      line: 'preset: default',
+    });
   });
 
   it('summarizes a run with state, counts, progress, degradations and branch', () => {
@@ -513,7 +525,12 @@ describe('collectSidebarData', () => {
     mkdirSync(join(root, '.opencode'), { recursive: true });
     writeFileSync(
       join(root, '.opencode', 'guildhall.jsonc'),
-      JSON.stringify({ agents: { construct: false, arbiter: true, cartographer: true } }),
+      JSON.stringify({
+        agents: { construct: false, arbiter: true, cartographer: true },
+        // Neutralize the auto-active built-in default, whose construct entry
+        // would otherwise re-enable the agent.
+        presets: { default: {} },
+      }),
     );
     const data = collectSidebarData({ workspaceRoot: root, homeDir: join(root, 'home') });
     expect(data.agents.construct).toBe(false);
@@ -611,6 +628,9 @@ describe('collectSidebarData', () => {
             model: ['opencode/custom-head', 'opencode/custom-second'],
           },
         },
+        // Neutralize the auto-active built-in default, whose construct entry
+        // would otherwise replace the configured head below.
+        presets: { default: {} },
       }),
     );
     const data = collectSidebarData({ workspaceRoot: root, homeDir: join(root, 'home') });
@@ -696,6 +716,10 @@ describe('collectSidebarData', () => {
       const preset = data.config.rows.find((row) => row.label === 'preset');
       expect(preset).toMatchObject({ value: 'deep-free', line: 'preset: deep-free' });
     }
+    // The clickable row's cycle inputs: every defined preset (sorted, the
+    // built-in default included) and the active one.
+    expect(data.presets).toEqual(['cheap', 'deep-free', 'default']);
+    expect(data.preset).toBe('deep-free');
     expect(collectSidebarLines({ workspaceRoot: root, homeDir: join(root, 'home') })).toContain(
       'preset: deep-free',
     );
@@ -708,6 +732,9 @@ describe('collectSidebarData', () => {
     const data = collectSidebarData({ workspaceRoot: root, homeDir: join(root, 'home') });
     expect(data.config.kind).toBe('error');
     if (data.config.kind === 'error') expect(data.config.message).toBeTruthy();
+    // No resolved config means no preset cycle inputs either.
+    expect(data.presets).toEqual([]);
+    expect(data.preset).toBeUndefined();
   });
 
   it('folds the newest run into the structured summary', { timeout: 30_000 }, () => {
@@ -872,6 +899,8 @@ describe('sameSidebarData', () => {
     agents: { construct: true, scout: true },
     agentModels: { construct: 'opencode/big-pickle' },
     customAgentIds: ['myagent'],
+    presets: ['cheap', 'default'],
+    preset: 'default',
     ...overrides,
   });
 
@@ -917,6 +946,11 @@ describe('sameSidebarData', () => {
 
   it('detects differing custom agent ids', () => {
     expect(sameSidebarData(fixture(), fixture({ customAgentIds: [] }))).toBe(false);
+  });
+
+  it('detects a differing preset or preset list', () => {
+    expect(sameSidebarData(fixture(), fixture({ preset: 'cheap' }))).toBe(false);
+    expect(sameSidebarData(fixture(), fixture({ presets: ['default'] }))).toBe(false);
   });
 });
 
@@ -1566,8 +1600,9 @@ describe('setupSidebar', () => {
       await settle();
       expect(paintedLines()).toEqual([4]);
 
-      // Mouse-out to a non-interactive config row (Tiers, line 14) clears.
-      await setup.mockMouse.moveTo(2, 14);
+      // Mouse-out to a non-interactive config row (Tiers, line 15 - the
+      // clickable Preset row above it is line 14) clears.
+      await setup.mockMouse.moveTo(2, 15);
       await settle();
       expect(paintedLines()).toEqual([]);
 
@@ -1588,6 +1623,10 @@ describe('setupSidebar', () => {
   it('toggles agent state in the project config from the expanded view', async () => {
     const root = tempWorkspace();
     const configPath = projectConfigPath(root);
+    // Neutralize the auto-active built-in `default` preset: its construct
+    // model entry would re-enable the agent and hide the toggle under test.
+    mkdirSync(join(root, '.opencode'), { recursive: true });
+    writeFileSync(configPath, JSON.stringify({ presets: { default: {} } }), 'utf8');
     const readAgents = (): Record<string, unknown> | undefined => {
       try {
         const parsed: unknown = JSON.parse(readFileSync(configPath, 'utf8'));
@@ -1661,12 +1700,12 @@ describe('setupSidebar', () => {
       await settle();
       expect(setup.captureCharFrame()).toContain('build the thing');
       expect(stateLine()).toContain('on');
-      expect(existsSync(configPath)).toBe(false);
+      expect(readAgents()).toBeUndefined(); // nothing written yet
 
       // Right-click on State: no write.
       await setup.mockMouse.click(2, 8, 2);
       await settle();
-      expect(existsSync(configPath)).toBe(false);
+      expect(readAgents()).toBeUndefined();
 
       // Primary click: writes agents.construct=false, row shows off.
       await setup.mockMouse.click(2, 8);
@@ -1697,6 +1736,101 @@ describe('setupSidebar', () => {
       await setup.mockMouse.click(2, 8);
       await waitForAgents({ construct: true });
       expect(stateLine()).toContain('on');
+    } finally {
+      if (setup !== undefined) await setup.dispose().catch(() => undefined);
+      cleanup?.();
+    }
+  }, 30_000);
+
+  // Preset row (config): clicking cycles to the next configured preset and
+  // persists it to `.opencode/guildhall.jsonc` through the same
+  // read-modify-write path as `/preset`; the row updates immediately.
+  // Right-clicks never write, and unrelated keys survive the rewrite.
+  it('cycles and persists the preset from the config row', async () => {
+    const root = tempWorkspace();
+    const configPath = projectConfigPath(root);
+    mkdirSync(join(root, '.opencode'), { recursive: true });
+    writeFileSync(
+      configPath,
+      JSON.stringify({ cue: 'gq', preset: 'cheap', presets: { cheap: {}, 'deep-free': {} } }),
+      'utf8',
+    );
+    const readConfig = (): Record<string, unknown> | undefined => {
+      try {
+        const parsed: unknown = JSON.parse(readFileSync(configPath, 'utf8'));
+        return typeof parsed === 'object' && parsed !== null
+          ? (parsed as Record<string, unknown>)
+          : undefined;
+      } catch {
+        return undefined;
+      }
+    };
+    const { ctx, claim } = makeSessionCtx({
+      sessions: [{ id: 'ses_root', agent: 'guildmaster', title: 'root' }],
+      family: ['ses_root'],
+    });
+    (ctx as unknown as { location: unknown }).location = { directory: root };
+    let cleanup: (() => void) | undefined;
+    let setup: Awaited<ReturnType<typeof testRender>> | undefined;
+    try {
+      cleanup = setupSidebar(ctx);
+      try {
+        setup = await testRender(
+          () => claim()!.render({ sessionID: 'ses_root' }) as JSX.Element,
+          { width: 40, height: 40 },
+        );
+      } catch (error) {
+        if (/ffi|native|zig|dlopen|shared library/i.test(String(error))) {
+          console.warn('preset cycle test skipped: native renderer unavailable', error);
+          return;
+        }
+        throw error;
+      }
+      const settle = async (): Promise<void> => {
+        await setup!.flush();
+        await setup!.renderOnce();
+        await setup!.flush();
+      };
+      // The preset row's current frame line (0-based, matching the click y).
+      const presetLine = (): { index: number; text: string } => {
+        const lines = setup!.captureCharFrame().split('\n');
+        const index = lines.findIndex((line) => line.includes('Preset'));
+        return { index, text: index >= 0 ? lines[index]! : '' };
+      };
+      // Wait for the persisted selector, then let the row repaint from the
+      // refresh the click handler runs. The predicate reads only the file:
+      // capturing the frame while the renderer holds its buffer lease would
+      // fail with OutputBusy.
+      const waitForPreset = async (expected: string): Promise<void> => {
+        await setup!.waitFor(() => readConfig()?.['preset'] === expected, { maxPasses: 50 });
+        await settle();
+        expect(presetLine().text).toContain(expected);
+      };
+
+      await settle();
+      expect(presetLine().text).toContain('cheap');
+
+      // Right-click on the row: ignored, nothing written.
+      await setup.mockMouse.click(2, presetLine().index, 2);
+      await settle();
+      expect(readConfig()?.['preset']).toBe('cheap');
+
+      // Primary click: cycles cheap -> deep-free (sorted order) and persists.
+      await setup.mockMouse.click(2, presetLine().index);
+      await waitForPreset('deep-free');
+      // Read-modify-write: the preset selector changes, everything else stays.
+      expect(readConfig()).toMatchObject({
+        cue: 'gq',
+        presets: { cheap: {}, 'deep-free': {} },
+      });
+
+      // The built-in default is in the cycle too: deep-free -> default.
+      await setup.mockMouse.click(2, presetLine().index);
+      await waitForPreset('default');
+
+      // And the cycle wraps: default -> cheap.
+      await setup.mockMouse.click(2, presetLine().index);
+      await waitForPreset('cheap');
     } finally {
       if (setup !== undefined) await setup.dispose().catch(() => undefined);
       cleanup?.();
@@ -1787,6 +1921,9 @@ describe('setupSidebar', () => {
           construct: { model: 'opencode/big-pickle' },
           scout: { model: 'anthropic/claude-sonnet-4' },
         },
+        // Neutralize the auto-active built-in default so the configured pins
+        // below are the ones shown.
+        presets: { default: {} },
       }),
     );
     const { ctx, claim } = makeSessionCtx({
