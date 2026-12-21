@@ -1,6 +1,6 @@
 {
   "name": "@hamzahraihan/guildhall",
-  "version": "1.3.0",
+  "version": "1.3.5",
   "type": "module",
   "main": "./dist/adapter/plugin.js",
   "types": "./dist/adapter/plugin.d.ts",

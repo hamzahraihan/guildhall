@@ -6,6 +6,8 @@ All notable changes to Guildhall are documented here, following
 
 ## [Unreleased]
 
+## [1.3.5] - 2026-12-21
+
 ### Added
 
 - Built-in `default` preset (`src/core/defaultPresets.ts`), auto-active
