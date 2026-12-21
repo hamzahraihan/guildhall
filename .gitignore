@@ -7,3 +7,5 @@ dist/
 .guild/worktrees/agent-model-fallbacks/agent-model-chains-config/
 .ak/
 .guild/worktrees/
+.agents/
+.hermes/
