@@ -13,9 +13,10 @@
  * The chains below mirror the `custom-free` preset in guildhall.example.jsonc
  * (itself adapted from oh-my-opencode-slim's omo-free preset): the head entry
  * carries the job variant as `{id, variant}` only on the verified head model,
- * every fallback is a bare string with no variant, and cartographer (no slim
- * equivalent) is omitted. Keep this in sync with that example by choice, not
- * by reference: this module must stay importable from `core/`.
+ * every fallback is written as a bare string (resolution gives it the head's
+ * variant by inheritance), and cartographer (no slim equivalent) is omitted.
+ * Keep this in sync with that example by choice, not by reference: this module
+ * must stay importable from `core/`.
  */
 export type BuiltInPresetBody = Readonly<Record<string, unknown>>;
 

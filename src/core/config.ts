@@ -37,10 +37,12 @@
  * well as a string. Resolution normalizes every entry to
  * `"provider/model#variant"` when a variant applies, with precedence
  * entry variant (`{id, variant}` variant, else a `#suffix` already in the
- * id) over the agent-level `variant`, deduping after normalization. The
- * normalized strings ride in `agentModelChains`/`agentModels` (and a custom
- * definition's `model` head), which the adapter already parses; a custom
- * definition also exposes the agent-level `variant` itself.
+ * id) over the agent-level `variant`; a fallback entry still without a
+ * variant then inherits the chain head's variant. Dedupe runs after all of
+ * that. The normalized strings ride in `agentModelChains`/`agentModels`
+ * (and a custom definition's `model` head), which the adapter already
+ * parses; a custom definition also exposes the agent-level `variant`
+ * itself.
  */
 import { DEFAULT_CAPS, type Caps } from './caps.ts';
 import { BUILT_IN_PRESETS } from './defaultPresets.ts';
@@ -676,10 +678,34 @@ function normalizeModelEntry(
 }
 
 /**
+ * Non-empty `#variant` suffix of a resolved ref, if any. Split at the first
+ * `#` as the adapter parses it (`splitVariantRef`): an empty suffix counts
+ * as no variant.
+ */
+function variantSuffixOf(ref: string): string | undefined {
+  const hash = ref.indexOf('#');
+  if (hash < 0) return undefined;
+  const suffix = ref.slice(hash + 1);
+  return suffix === '' ? undefined : suffix;
+}
+
+/**
+ * `ref` carrying `variant` when it has no non-empty `#variant` suffix of its
+ * own; an empty suffix is dropped rather than doubled (`p/b#` -> `p/b#high`).
+ */
+function inheritVariant(ref: string, variant: string): string {
+  if (variantSuffixOf(ref) !== undefined) return ref;
+  const hash = ref.indexOf('#');
+  return `${hash >= 0 ? ref.slice(0, hash) : ref}#${variant}`;
+}
+
+/**
  * Resolved chain for a validated model value under the entry's agent-level
- * `variant`: every entry normalized (see normalizeModelEntry), then deduped
- * after normalization — identical `provider/model#variant` strings collapse
- * (first wins) while the same model with different variants stays distinct.
+ * `variant`: every entry normalized (see normalizeModelEntry), then every
+ * entry after the head that is still bare inherits the head's variant, then
+ * deduped. Dedupe is last, so `["p/a#high", "p/a"]` collapses to
+ * `["p/a#high"]` while the same model with different variants stays
+ * distinct. A scalar is a one-element chain, so inheritance never applies.
  */
 function modelChain(value: unknown, agentVariant?: string): readonly string[] | undefined {
   if (typeof value === 'string') {
@@ -692,7 +718,12 @@ function modelChain(value: unknown, agentVariant?: string): readonly string[] | 
       if (parts !== undefined) out.push(normalizeModelEntry(parts, agentVariant));
       // Shapes validation rejected are dropped here; validation already named them.
     }
-    return out.length === 0 ? undefined : [...new Set(out)];
+    const head = out[0];
+    if (head === undefined) return undefined;
+    const headVariant = variantSuffixOf(head);
+    const inherited =
+      headVariant === undefined ? out : out.map((ref, index) => (index === 0 ? ref : inheritVariant(ref, headVariant)));
+    return [...new Set(inherited)];
   }
   return undefined;
 }

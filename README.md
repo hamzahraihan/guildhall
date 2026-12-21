@@ -423,10 +423,13 @@ entry is the registered pin. Slim -> Guildhall mapping:
 Slim `{id, variant}` model variants are carried over in per-entry form on
 the head model only (see "Model variants" below): the preset assigns each
 agent its job variant on its verified head (`opencode/muse-ember-1.1-free`),
-and every fallback entry is a bare plain string with no `#variant` suffix —
-the preset deliberately uses no agent-level `variant`, since config
-normalization would apply one onto the fallbacks too. Slim's
-`council` agent has no Guildhall equivalent and is omitted, as is
+and every fallback entry is written as a bare plain string with no
+`#variant` suffix. Config resolution gives each bare fallback the head's
+variant by inheritance, so the fallbacks dispatch with it too (unsupported
+ones are dropped to the host default by the adapter's catalog strip); the
+preset deliberately uses no agent-level `variant`, since inheritance already
+covers the fallbacks and the head form says where the variant comes from.
+Slim's `council` agent has no Guildhall equivalent and is omitted, as is
 `cartographer` (no slim equivalent, and no head model chosen yet). Slim
 `fallback.maxRetries: 6` maps to `caps.maxAttempts: 6`. Slim per-agent
 skills are not mapped: Guildhall skill grants stay at their defaults, and
@@ -500,37 +503,46 @@ shorthand that counts as the per-entry form:
 }
 ```
 
-**Precedence: entry > agent-level.** A per-entry variant (object form or
-`#suffix`) wins over the agent-level `variant`; the agent-level variant
-applies to every chain entry lacking its own. Resolution normalizes each
-entry to a `"provider/model#variant"` string (the chain head likewise in
-`agentModels`), so the dispatch chain above resolves the scout to
+**Precedence: entry > agent-level > inherited head variant.** A per-entry
+variant (object form or `#suffix`) wins over the agent-level `variant`; the
+agent-level variant applies to every chain entry lacking its own. Then
+every later entry still without a variant inherits the **chain head's**
+variant (the first resolved entry only; a middle entry's variant is never
+propagated, and an empty `#` suffix counts as no variant). Resolution
+normalizes each entry to a `"provider/model#variant"` string (the chain
+head likewise in `agentModels`), inherits, then dedupes. The dispatch chain
+above resolves the scout to
 `opencode/muse-ember-1.1-free#low` / `opencode/deepseek-v4.1-flash-free#low`
 and the construct to `opencode/muse-ember-1.1-free#medium` /
-`provider/free-fallback-model#low`. Note the inheritance: fallback entries
-without their own variant inherit the agent-level one too — use per-entry
-variants when fallbacks need different (or no) variants.
+`provider/free-fallback-model#low` (its own suffix wins). A head with a
+variant and bare fallbacks inherits it: `[{ "id": "p/a", "variant": "high" }, "p/b"]`
+resolves to `p/a#high` / `p/b#high`. Dedupe runs after inheritance, so
+`["p/a#high", "p/a"]` collapses to `["p/a#high"]`. A scalar is a one-element
+chain, so nothing is inherited; a head with no variant propagates nothing.
+Use per-entry variants when fallbacks need different variants.
 
 **Assign a variant only where the model defines one.** In the `custom-free`
 example preset every head is `opencode/muse-ember-1.1-free`, which defines
 `minimal`/`low`/`medium`/`high`/`xhigh`/`max` (verified per-model
 inventory, variant-host-support scout), so the per-job assignments there
 are verified **for the heads only**, expressed with the per-entry
-`{id, variant}` form on the first entry. Every fallback entry is a bare
-plain string with no `#variant` suffix — the fallback models' variant
-support is unverified (several define none), so no variant is transferred
-onto them, and the preset uses no agent-level `variant` (which
-normalization would apply to fallbacks):
+`{id, variant}` form on the first entry. Every fallback entry is written as
+a bare plain string with no `#variant` suffix — the fallback models'
+variant support is unverified (several define none) — and resolution gives
+each of them the head's variant by inheritance; the adapter's catalog strip
+then drops an unsupported one to the host default. The preset uses no
+agent-level `variant` (inheritance already covers the fallbacks, and the
+head form states where the variant comes from):
 
 | Agent | Head variant (entry form) | Fallbacks |
 | --- | --- | --- |
-| `scout` | `low` | bare strings |
-| `chronicler` | `low` | bare strings |
-| `artificer` | `medium` | bare strings |
+| `scout` | `low` | written bare, inherit `low` |
+| `chronicler` | `low` | written bare, inherit `low` |
+| `artificer` | `medium` | written bare, inherit `medium` |
 | `cartographer` | — omitted \* | — |
-| `construct` | `high` | bare strings |
-| `arbiter` | `high` | bare strings |
-| `guildmaster` | `high` | bare strings |
+| `construct` | `high` | written bare, inherit `high` |
+| `arbiter` | `high` | written bare, inherit `high` |
+| `guildmaster` | `high` | written bare, inherit `high` |
 
 \* `cartographer` has no entry (and no head model) in the `custom-free`
 preset: no variant, pending a head model — never faked. Where a model

@@ -20,6 +20,13 @@ All notable changes to Guildhall are documented here, following
 
 ### Changed
 
+- Agent model fallback chains now inherit the chain head's variant: a
+  fallback entry with no variant of its own resolves to
+  `provider/model#<head variant>` (precedence: entry variant, then
+  agent-level `variant`, then inherited head variant), with dedupe after
+  inheritance. A bare fallback in a preset or config therefore dispatches
+  with the head's variant; the adapter's catalog strip still drops it to the
+  host default when the model does not define it.
 - Cartographer is registered by default (previously opt-in); set
   `agents.cartographer: false` (boolean or `{enabled: false}`) to disable it
   as with any other built-in agent.

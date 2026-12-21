@@ -93,15 +93,18 @@
     // opencode/muse-ember-1.1-free, verified (variant-host-support scout,
     // agent-variants run) to define minimal/low/medium/high/xhigh/max, so
     // each assigned variant is verified for its head. Every FALLBACK
-    // entry is a bare plain string with NO "#variant" suffix: the
-    // fallback models' variant support is unverified (several define
-    // none — see the scout's per-model inventory), so no variant is
-    // transferred onto them. That is why this preset does NOT use the
-    // agent-level "variant" form: config normalization applies an
-    // agent-level variant to every entry lacking its own, which would
-    // suffix the fallbacks too. (Normalization semantics are unchanged;
-    // this is only the preset's assignment policy: assign a variant
-    // only where the model defines one, leave fallbacks bare.)
+    // entry is written as a bare plain string with NO "#variant" suffix:
+    // the fallback models' variant support is unverified (several define
+    // none — see the scout's per-model inventory). Config resolution gives
+    // each bare fallback the HEAD's variant by inheritance (never a
+    // middle entry's), so the fallbacks dispatch with the head variant
+    // too; an unsupported one is dropped to the host default by the
+    // adapter's catalog strip. That is why this preset does NOT use the
+    // agent-level "variant" form: it would apply to every entry lacking
+    // its own, which is the same outcome but less explicit about where
+    // the variant comes from. (This is only the preset's assignment
+    // policy: assign a variant only where the model defines one, on the
+    // head.)
     //
     // Slim per-agent skills are NOT mapped — Guildhall skill grants stay
     // at their defaults (construct already gets tdd by default); this

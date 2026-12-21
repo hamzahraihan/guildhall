@@ -149,7 +149,7 @@ describe('analyzeConfiguredModels', () => {
     expect(report.paid).toEqual([
       { path: 'tiers.fast.models[0]', model: 'p/tier-model' },
       { path: 'agents.construct.model[0]', model: 'p/head#high' },
-      { path: 'agents.construct.model[1]', model: 'p/tail' },
+      { path: 'agents.construct.model[1]', model: 'p/tail#high' },
       { path: 'agents.helper.model[0]', model: 'p/custom' },
       { path: 'agents.helper.model', model: 'p/custom' },
     ]);

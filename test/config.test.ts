@@ -709,6 +709,72 @@ describe('agent model variants', () => {
     expect(distinct.agentModelChains).toEqual({ construct: ['p/a#low', 'p/a#high', 'p/a#minimal'] });
   });
 
+  it('inherits the head variant onto bare fallbacks; explicit entry variants stay; a bare head changes nothing', () => {
+    const inherited = resolveGuildhallConfig([
+      {
+        source: 'c.jsonc',
+        text: '{ "agents": { "construct": { "model": [{ "id": "p/a", "variant": "high" }, "p/b", "p/c#minimal", { "id": "p/d" }] } } }',
+      },
+    ]).config;
+    expect(inherited.agentModelChains).toEqual({ construct: ['p/a#high', 'p/b#high', 'p/c#minimal', 'p/d#high'] });
+    expect(inherited.agentModels).toEqual({ construct: 'p/a#high' });
+
+    const bareHead = resolveGuildhallConfig([
+      {
+        source: 'c.jsonc',
+        text: '{ "agents": { "construct": { "model": ["p/a", "p/b#low", "p/c"] } } }',
+      },
+    ]).config;
+    expect(bareHead.agentModelChains).toEqual({ construct: ['p/a', 'p/b#low', 'p/c'] });
+
+    // An empty head suffix counts as no variant, like the adapter's splitVariantRef.
+    const emptyHead = resolveGuildhallConfig([
+      {
+        source: 'c.jsonc',
+        text: '{ "agents": { "construct": { "model": ["p/a#", "p/b"] } } }',
+      },
+    ]).config;
+    expect(emptyHead.agentModelChains).toEqual({ construct: ['p/a#', 'p/b'] });
+  });
+
+  it('never propagates a middle entry variant; the agent-level variant fills bare entries before inheritance', () => {
+    const middle = resolveGuildhallConfig([
+      {
+        source: 'c.jsonc',
+        text: '{ "agents": { "construct": { "model": [{ "id": "p/a", "variant": "high" }, "p/b#low", "p/c"] } } }',
+      },
+    ]).config;
+    expect(middle.agentModelChains).toEqual({ construct: ['p/a#high', 'p/b#low', 'p/c#high'] });
+
+    const agentLevel = resolveGuildhallConfig([
+      {
+        source: 'c.jsonc',
+        text: '{ "agents": { "construct": { "model": [{ "id": "p/a", "variant": "high" }, "p/b"], "variant": "low" } } }',
+      },
+    ]).config;
+    expect(agentLevel.agentModelChains).toEqual({ construct: ['p/a#high', 'p/b#low'] });
+  });
+
+  it('dedupes after inheritance and resolves custom-agent inheritance', () => {
+    const collapsed = resolveGuildhallConfig([
+      {
+        source: 'c.jsonc',
+        text: '{ "agents": { "construct": { "model": ["p/a#high", "p/a"] } } }',
+      },
+    ]).config;
+    expect(collapsed.agentModelChains).toEqual({ construct: ['p/a#high'] });
+    expect(collapsed.agentModels).toEqual({ construct: 'p/a#high' });
+
+    const custom = resolveGuildhallConfig([
+      {
+        source: 'c.jsonc',
+        text: '{ "agents": { "proofreader": { "description": "d", "system": "s", "model": [{ "id": "p/a", "variant": "high" }, "p/b"] } } }',
+      },
+    ]).config;
+    expect(custom.customAgents['proofreader']?.model).toBe('p/a#high');
+    expect(custom.agentModelChains).toEqual({ proofreader: ['p/a#high', 'p/b#high'] });
+  });
+
   it('resolves custom-agent variants: definition.variant mirrors the agent level and the model head is normalized', () => {
     const { config } = resolveGuildhallConfig([
       {

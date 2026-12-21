@@ -1,9 +1,9 @@
 /**
  * Built-in presets (src/core/defaultPresets.ts): the shipped `default` preset
  * must resolve through the core config path with zero errors and warnings,
- * and its chains mirror guildhall.example.jsonc's `omo-free` preset (head
- * variants on the verified head model, bare-string fallbacks, cartographer
- * omitted).
+ * and its chains mirror guildhall.example.jsonc's `custom-free` preset (head
+ * variants on the verified head model, bare-string fallbacks that inherit the
+ * head variant at resolution, cartographer omitted).
  */
 import { describe, expect, it } from 'vitest';
 import { BUILT_IN_PRESETS } from '../src/core/defaultPresets.ts';
@@ -45,68 +45,73 @@ describe('built-in presets', () => {
     expect(chainsOf(config)?.journeyman).toBeUndefined();
   });
 
-  it('carries the example omo-free chains verbatim: variant head, bare fallbacks', () => {
+  it('carries the example omo-free chains: variant head, inherited by every fallback', () => {
     const { config } = resolveGuildhallConfig([]);
     const chains = chainsOf(config);
     expect(chains?.guildmaster).toEqual([
       'opencode/muse-ember-1.1-free#high',
-      'sandbase/deepseek/deepseek-v4.1-flash:free',
-      '100millionseek/deepseek-v4.1-flash-free',
-      'opencode/deepseek-v4.1-flash-free',
-      'opencode/mimo-v2.6-flash-free',
-      'agnes/agnes-3.0-flash',
-      'opencode/seaglass-alpha',
+      'sandbase/deepseek/deepseek-v4.1-flash:free#high',
+      '100millionseek/deepseek-v4.1-flash-free#high',
+      'opencode/deepseek-v4.1-flash-free#high',
+      'opencode/mimo-v2.6-flash-free#high',
+      'agnes/agnes-3.0-flash#high',
+      'opencode/seaglass-alpha#high',
     ]);
     expect(chains?.arbiter).toEqual([
       'opencode/muse-ember-1.1-free#high',
-      'sandbase/deepseek/deepseek-v4.1-flash:free',
-      '100millionseek/deepseek-v4.1-flash-free',
-      'opencode/mimo-v2.6-flash-free',
-      'opencode/hy4-flash-free',
-      'agnes/agnes-3.0-flash',
-      'opencode/seaglass-alpha',
+      'sandbase/deepseek/deepseek-v4.1-flash:free#high',
+      '100millionseek/deepseek-v4.1-flash-free#high',
+      'opencode/mimo-v2.6-flash-free#high',
+      'opencode/hy4-flash-free#high',
+      'agnes/agnes-3.0-flash#high',
+      'opencode/seaglass-alpha#high',
     ]);
     expect(chains?.scout).toEqual([
       'opencode/muse-ember-1.1-free#low',
-      'opencode/deepseek-v4.1-flash-free',
-      'sandbase/deepseek/deepseek-v4.1-flash:free',
-      'opencode/hy4-flash-free',
-      '100millionseek/deepseek-v4.1-flash-free',
-      'opencode/mimo-v2.6-flash-free',
-      'agnes/agnes-3.0-flash',
-      'opencode/seaglass-alpha',
+      'opencode/deepseek-v4.1-flash-free#low',
+      'sandbase/deepseek/deepseek-v4.1-flash:free#low',
+      'opencode/hy4-flash-free#low',
+      '100millionseek/deepseek-v4.1-flash-free#low',
+      'opencode/mimo-v2.6-flash-free#low',
+      'agnes/agnes-3.0-flash#low',
+      'opencode/seaglass-alpha#low',
     ]);
     expect(chains?.artificer).toEqual([
       'opencode/muse-ember-1.1-free#medium',
-      'opencode/mimo-v2.6-flash-free',
-      'opencode/hy4-flash-free',
-      'opencode/deepseek-v4.1-flash-free',
-      'sandbase/deepseek/deepseek-v4.1-flash:free',
-      '100millionseek/deepseek-v4.1-flash-free',
-      'agnes/agnes-3.0-flash',
-      'opencode/seaglass-alpha',
+      'opencode/mimo-v2.6-flash-free#medium',
+      'opencode/hy4-flash-free#medium',
+      'opencode/deepseek-v4.1-flash-free#medium',
+      'sandbase/deepseek/deepseek-v4.1-flash:free#medium',
+      '100millionseek/deepseek-v4.1-flash-free#medium',
+      'agnes/agnes-3.0-flash#medium',
+      'opencode/seaglass-alpha#medium',
     ]);
     expect(chains?.construct).toEqual([
       'opencode/muse-ember-1.1-free#high',
-      '100millionseek/deepseek-v4.1-flash-free',
-      'opencode/mimo-v2.6-flash-free',
-      'opencode/hy4-flash-free',
-      'sandbase/deepseek/deepseek-v4.1-flash:free',
-      'agnes/agnes-3.0-flash',
-      'opencode/seaglass-alpha',
+      '100millionseek/deepseek-v4.1-flash-free#high',
+      'opencode/mimo-v2.6-flash-free#high',
+      'opencode/hy4-flash-free#high',
+      'sandbase/deepseek/deepseek-v4.1-flash:free#high',
+      'agnes/agnes-3.0-flash#high',
+      'opencode/seaglass-alpha#high',
     ]);
     expect(chains?.chronicler).toEqual([
       'opencode/muse-ember-1.1-free#low',
-      'opencode/deepseek-v4.1-flash-free',
-      'sandbase/deepseek/deepseek-v4.1-flash:free',
-      'agnes/agnes-3.0-flash',
-      'opencode/seaglass-alpha',
-      'opencode/nemotron-3.5-super-vl-free',
-      'kilo/nvidia/nemotron-3.5-super-vl:free',
+      'opencode/deepseek-v4.1-flash-free#low',
+      'sandbase/deepseek/deepseek-v4.1-flash:free#low',
+      'agnes/agnes-3.0-flash#low',
+      'opencode/seaglass-alpha#low',
+      'opencode/nemotron-3.5-super-vl-free#low',
+      'kilo/nvidia/nemotron-3.5-super-vl:free#low',
     ]);
-    // No fallback carries a '#' suffix: only the head has a verified variant.
+    // The preset writes every fallback bare; resolution gives each the head's
+    // variant by inheritance, so only the head's variant is ever assigned.
     for (const chain of Object.values(chains ?? {})) {
-      for (const fallback of chain.slice(1)) expect(fallback).not.toContain('#');
+      const head = chain[0] ?? '';
+      const hash = head.indexOf('#');
+      const headVariant = hash >= 0 ? head.slice(hash + 1) : '';
+      expect(headVariant).not.toBe('');
+      for (const fallback of chain.slice(1)) expect(fallback.endsWith(`#${headVariant}`)).toBe(true);
     }
   });
 });
