@@ -20,6 +20,9 @@ All notable changes to Guildhall are documented here, following
 
 ### Changed
 
+- Cartographer is registered by default (previously opt-in); set
+  `agents.cartographer: false` (boolean or `{enabled: false}`) to disable it
+  as with any other built-in agent.
 - Persisted user actions (sidebar agent toggles and `/preset` switches) now
   write the global `~/.config/opencode/guildhall.jsonc` instead of the
   project `.opencode/guildhall.jsonc`; the project file is never written and

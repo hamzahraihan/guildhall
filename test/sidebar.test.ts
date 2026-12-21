@@ -507,11 +507,10 @@ describe('collectSidebarData', () => {
     const data = collectSidebarData({ workspaceRoot: root, homeDir: join(root, 'home') });
     expect(data.run).toEqual({ kind: 'none' });
     expect(data.config.kind).toBe('ready');
-    // Agent enabled state: guildmaster/scout/construct/journeyman/artificer/
-    // chronicler/arbiter default on, cartographer off.
+    // Agent enabled state: all built-ins default on.
     expect(data.agents).toEqual({
       guildmaster: true,
-      cartographer: false,
+      cartographer: true,
       scout: true,
       construct: true,
       journeyman: true,
@@ -1853,10 +1852,9 @@ describe('setupSidebar', () => {
     }
   }, 30_000);
 
-  // Cartographer (opt-in, default off): still listed muted in AGENTS,
-  // expandable, State row starts `off` and clicking it enables the agent
-  // in the global config.
-  it('lists cartographer disabled by default and enables it from its State row', async () => {
+  // Cartographer (default on): still listed in AGENTS, expandable, State row
+  // starts `on` and clicking it disables the agent in the global config.
+  it('lists cartographer enabled by default and disables it from its State row', async () => {
     const root = tempWorkspace();
     const home = join(root, 'home');
     const configPath = globalConfigPath(home);
@@ -1898,8 +1896,8 @@ describe('setupSidebar', () => {
       await settle();
       await setup.mockMouse.click(2, 5);
       await settle();
-      // Disabled by default: expandable, State row reads off (line 6).
-      expect(stateLine()).toContain('off');
+      // Enabled by default: expandable, State row reads on (line 6).
+      expect(stateLine()).toContain('on');
       expect(existsSync(configPath)).toBe(false);
 
       await setup.mockMouse.moveTo(2, 6);
@@ -1909,7 +1907,7 @@ describe('setupSidebar', () => {
         () => {
           try {
             const parsed: unknown = JSON.parse(readFileSync(configPath, 'utf8'));
-            return (parsed as { agents?: { cartographer?: unknown } }).agents?.cartographer === true;
+            return (parsed as { agents?: { cartographer?: unknown } }).agents?.cartographer === false;
           } catch {
             return false;
           }
@@ -1917,7 +1915,7 @@ describe('setupSidebar', () => {
         { maxPasses: 50 },
       );
       await settle();
-      expect(stateLine()).toContain('on');
+      expect(stateLine()).toContain('off');
     } finally {
       if (setup !== undefined) await setup.dispose().catch(() => undefined);
       cleanup?.();

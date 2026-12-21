@@ -129,7 +129,7 @@ export interface GuildhallConfig {
   readonly doneAllowlist: readonly string[];
   /** Extra env names passed through to done commands (config `envPassthrough`); defaults to []. Hard-denied secret/loader names still never pass (src/core/done-policy.ts). */
   readonly envPassthrough: readonly string[];
-  /** Agent toggles. guildmaster/scout/construct/journeyman/artificer/chronicler/arbiter default on; cartographer defaults off (spec section 9). */
+  /** Agent toggles. All built-ins (guildmaster/scout/construct/journeyman/artificer/chronicler/arbiter/cartographer) default on (spec section 9). */
   readonly agents: {
     readonly guildmaster: boolean;
     readonly scout: boolean;
@@ -216,7 +216,7 @@ export interface SkillGrants {
 
 /**
  * Defaults matching the agent skill table (AGENTS.md): the Guildmaster gets
- * the bundled interview/to-graph/handoff skills, the opt-in Cartographer
+ * the bundled interview/to-graph/handoff skills, the Cartographer
  * interview/to-graph, Construct keeps tdd/verify, Journeyman gets craft and
  * the Arbiter verify; Scout gets none.
  */
@@ -1437,7 +1437,7 @@ function resolve(
       artificer: agentEnabled('artificer', true),
       chronicler: agentEnabled('chronicler', true),
       arbiter: agentEnabled('arbiter', true),
-      cartographer: agentEnabled('cartographer', false),
+      cartographer: agentEnabled('cartographer', true),
     },
     agentModels: agentModelPins(),
     agentModelChains: agentModelChains(),

@@ -1,10 +1,9 @@
 /**
- * The default Guildhall agents, plus the opt-in Cartographer, the
- * Journeyman general-purpose worker and the Artificer/Chronicler
- * specialists. The Arbiter is the sole, default-on independent reviewer.
- * Cartographer is opt-in (`agents.cartographer` in guildhall.jsonc):
- * until then it stays unregistered and the Guildmaster acts as the
- * /plan interviewer.
+ * The default Guildhall agents: the Guildmaster planner, the Cartographer
+ * /plan interviewer, Scout, Construct/Journeyman and the Artificer/
+ * Chronicler specialists, plus the Arbiter, the sole independent reviewer.
+ * All are registered by default; any can be disabled with `agents.<id>` in
+ * guildhall.jsonc (for Cartographer, the Guildmaster then covers /plan).
  *
  * OpenCode v2 has no agent markdown directory. The plugin registers these
  * through the agent editor's update(), which creates the agent when the id
@@ -85,9 +84,10 @@ export const GUILD_AGENTS: Readonly<Record<string, GuildAgentConfig>> = {
     ],
   },
   cartographer: {
-    // Opt-in (agents.cartographer in guildhall.jsonc): the dedicated /plan
-    // interviewer; the Guildmaster covers /plan while this is off.
-    description: 'Cartographer: opt-in /plan interviewer who writes validated Guildhall plans.',
+    // Registered by default (disable with agents.cartographer in
+    // guildhall.jsonc): the dedicated /plan interviewer; the Guildmaster
+    // covers /plan while this is off.
+    description: 'Cartographer: /plan interviewer who writes validated Guildhall plans.',
     mode: 'primary',
     system: [
       'You are the Cartographer, the /plan interview agent.',

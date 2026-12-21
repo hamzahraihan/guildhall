@@ -5,7 +5,7 @@ The vocabulary of planned work: the agents that run it, the nodes that make it u
 ## Language
 
 **Agent**:
-A registered OpenCode agent (Guildmaster, Scout, Construct, Artificer, Chronicler, Arbiter; Cartographer opt-in) with its own session and model.
+A registered OpenCode agent (Guildmaster, Scout, Construct, Artificer, Chronicler, Arbiter, Cartographer) with its own session and model.
 _Avoid_: Subagent, assistant
 
 **Node**:

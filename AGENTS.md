@@ -41,7 +41,7 @@ agentbox (sandbox), Antakarsa (worktrees) and Gauntlet (evaluation) are **option
 
 ## Agents
 
-All built-ins except Cartographer are registered by default; Cartographer is opt-in through config and needs a recorded A/B win.
+All built-ins, including Cartographer, are registered by default; `agents.cartographer: false` disables it.
 
 | Agent | Role | Skills |
 | --- | --- | --- |
@@ -49,7 +49,7 @@ All built-ins except Cartographer are registered by default; Cartographer is opt
 | Scout | Read-only subagent for local code and external docs. | none |
 | Construct | Single-node worker. Smallest diff, strict types, states assumptions, runs `done` before `report`. `subagent` denied. | `tdd`, `verify` |
 | Journeyman | General-purpose worker across the guild trades. Broad edit/shell lane, guided by the craft method, `subagent` denied. | `craft` |
-| Cartographer (opt-in) | Dedicated `/plan` agent; default is a Guildmaster mode. | `interview`, `to-graph` |
+| Cartographer | Dedicated `/plan` interviewer; writes validated Guildhall plans. | `interview`, `to-graph` |
 | Arbiter | Dedicated read-only reviewer (default on; the sole independent reviewer); default is gates plus a Scout review on `risk: high`. | `verify` |
 
 Skills are original text. Principles come from pstack, Matt Pocock (type-first design, vertical-slice TDD) and Karpathy (think first, simplicity, surgical diffs, verifiable goals). Check licenses before reusing any third-party skill text.

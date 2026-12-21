@@ -328,7 +328,7 @@ describe('skills grants config', () => {
     for (const agent of ['guildmaster', 'scout', 'construct', 'journeyman', 'arbiter', 'cartographer']) {
       expect(skillsForAgent(grants, agent)).not.toContain('debug');
     }
-    // Guildmaster, Arbiter and Cartographer off: only Construct's grants remain.
+    // Guildmaster, Arbiter and Cartographer excluded: only Construct's grants remain.
     expect([...grantedSkillNames(grants, ['scout', 'construct'])].sort()).toEqual([
       'tdd',
       'verify',
@@ -451,7 +451,8 @@ describe('plugin wiring', () => {
   it('registers the bundled skills with the host skill domain at setup', async () => {
     const { added, store } = await setupWithSkills({});
     // Default grants for the agents enabled by default: Guildmaster
-    // (interview/to-graph/handoff) + Construct (tdd/verify) + Journeyman
+    // (interview/to-graph/handoff) + Cartographer (interview/to-graph,
+    // already covered) + Construct (tdd/verify) + Journeyman
     // (craft). `debug` is granted to no agent by default, so it is not
     // registered at setup (documented opt-in; granting it to Construct
     // registers it — see the grants test below).
@@ -490,27 +491,28 @@ describe('plugin wiring', () => {
   });
 
   it('honours grants and agent toggles at setup', async () => {
-    // Guildmaster narrowed to interview, but Construct keeps its default
-    // tdd/verify grants and Journeyman its craft grant — both are bundled
-    // now, so both groups register.
+    // Guildmaster narrowed to interview, but Cartographer keeps its
+    // interview/to-graph grants, Construct its default tdd/verify grants
+    // and Journeyman its craft grant — all bundled now, so all register.
     const granted = await setupWithSkills({
       configText:
         '{ "integrations": { "sandbox": "off" }, "skills": { "guildmaster": ["interview"] } }',
     });
-    expect(granted.added.map((skill) => skill.name)).toEqual(['interview', 'tdd', 'verify', 'craft']);
+    expect(granted.added.map((skill) => skill.name)).toEqual(['interview', 'to-graph', 'tdd', 'verify', 'craft']);
 
-    // Guildmaster off: Construct's and Journeyman's default grants still resolve.
+    // Guildmaster off: Cartographer's interview/to-graph plus Construct's
+    // and Journeyman's default grants still resolve.
     const noGuildmaster = await setupWithSkills({
       configText:
         '{ "integrations": { "sandbox": "off" }, "agents": { "guildmaster": false }, "presets": { "default": {} } }',
     });
-    expect(noGuildmaster.added.map((skill) => skill.name)).toEqual(['tdd', 'verify', 'craft']);
+    expect(noGuildmaster.added.map((skill) => skill.name)).toEqual(['interview', 'to-graph', 'tdd', 'verify', 'craft']);
 
-    // No default-granting agent enabled (Cartographer is off by default):
-    // Journeyman's craft grant is all that stays, so only craft registers.
+    // No default-granting agent enabled (Cartographer disabled too):
+    // nothing registers.
     const noGrantingAgent = await setupWithSkills({
       configText:
-        '{ "integrations": { "sandbox": "off" }, "agents": { "guildmaster": false, "construct": false, "arbiter": false, "journeyman": false }, "presets": { "default": {} } }',
+        '{ "integrations": { "sandbox": "off" }, "agents": { "guildmaster": false, "cartographer": false, "construct": false, "arbiter": false, "journeyman": false }, "presets": { "default": {} } }',
     });
     expect(noGrantingAgent.added).toEqual([]);
 

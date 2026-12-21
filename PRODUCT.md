@@ -71,8 +71,9 @@ means the host checked, not that the worker claimed.
   decisions live in `docs/adr/`.
 - Undecided: emitting host-reported cost alongside token usage (session
   totals expose `cost`; the adapter currently records tokens only). The
-  dedicated Cartographer agent remains opt-in and unbuilt — the
-  Guildmaster `/plan` mode is the default, with a config toggle.
+  dedicated Cartographer agent is built and registered by default
+  (`agents.cartographer: false` disables it; the Guildmaster `/plan` mode
+  remains available).
 
 ## Brand Commitments
 

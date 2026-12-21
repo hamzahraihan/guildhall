@@ -94,7 +94,7 @@ export interface SidebarData {
   /**
    * Enabled state per toggleable agent, from the same resolved config the
    * rows above were formatted from (guildmaster/scout/construct/journeyman/
-   * artificer/chronicler/arbiter default on, cartographer off;
+   * artificer/chronicler/arbiter/cartographer all default on;
    * those defaults again when the config failed to load).
    */
   readonly agents: Readonly<Record<string, boolean>>;
@@ -138,7 +138,7 @@ export function sameSidebarData(a: SidebarData, b: SidebarData): boolean {
 function sidebarAgentEnabled(config: GuildhallConfig | undefined): Record<string, boolean> {
   const enabled: Record<string, boolean> = {
     guildmaster: config?.agents.guildmaster ?? true,
-    cartographer: config?.agents.cartographer ?? false,
+    cartographer: config?.agents.cartographer ?? true,
     scout: config?.agents.scout ?? true,
     construct: config?.agents.construct ?? true,
     journeyman: config?.agents.journeyman ?? true,
@@ -1449,8 +1449,7 @@ export function setupSidebar(
   // immediately; the 2s poll would catch up regardless. The flipped value
   // is read from the current signal at fire time, never captured.
   const StateRow = (props: { readonly agentId: string }) => {
-    const enabled = (): boolean =>
-      data().agents[props.agentId] ?? props.agentId !== 'cartographer';
+    const enabled = (): boolean => data().agents[props.agentId] ?? true;
     const hoverKey = `state:${props.agentId}`;
     const isHovered = (): boolean => hovered() === hoverKey;
     const toggle = (): void => {
@@ -1567,8 +1566,7 @@ export function setupSidebar(
     // Disabled agents stay listed (and expandable, so they can be
     // re-enabled from their State row) but render muted: plain dot, faded
     // name. Enabled state comes from the polled config payload.
-    const enabled = (): boolean =>
-      data().agents[props.agentId] ?? props.agentId !== 'cartographer';
+    const enabled = (): boolean => data().agents[props.agentId] ?? true;
     const dotGlyph = (): string =>
       !enabled() ? '• ' : running() ? '● ' : hasHistory() ? '✦ ' : '• ';
     const dotColor = (): SidebarColor | undefined => {

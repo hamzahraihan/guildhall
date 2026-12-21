@@ -59,7 +59,7 @@ describe('guildhall config defaults', () => {
       artificer: true,
       chronicler: true,
       arbiter: true,
-      cartographer: false,
+      cartographer: true,
     });
     expect(config.integrations).toEqual({ sandbox: 'auto', workspace: 'auto' });
     expect(config.triggers).toEqual({ enabled: false, tokenEnv: 'GUILDHALL_TRIGGER_TOKEN', pollMs: 2000 });
@@ -352,14 +352,14 @@ describe('merge precedence', () => {
       artificer: true,
       chronicler: true,
       arbiter: true,
-      cartographer: false,
+      cartographer: true,
     });
     expect(config.paths).toEqual({ plansDir: 'plans', runsDir: 'runs' });
     expect(config.ledger.snapshotEvery).toBe(42);
     expect(config.doneAllowlist).toEqual(['customcheck *']);
   });
 
-  it('agent toggles default on except cartographer and reject wrong types', () => {
+  it('agent toggles default on (including cartographer), can be disabled, and reject wrong types', () => {
     const off = resolveGuildhallConfig([
       { source: 'c.jsonc', text: '{ "agents": { "scout": false, "construct": false, "artificer": false, "chronicler": false } }' },
     ]).config;
@@ -371,8 +371,17 @@ describe('merge precedence', () => {
       artificer: false,
       chronicler: false,
       arbiter: true,
-      cartographer: false,
+      cartographer: true,
     });
+    expect(
+      resolveGuildhallConfig([{ source: 'c.jsonc', text: '{ "agents": { "cartographer": false } }' }]).config.agents
+        .cartographer,
+    ).toBe(false);
+    expect(
+      resolveGuildhallConfig([
+        { source: 'c.jsonc', text: '{ "agents": { "cartographer": { "enabled": false } } }' },
+      ]).config.agents.cartographer,
+    ).toBe(false);
     expect(() =>
       resolveGuildhallConfig([{ source: 'c.jsonc', text: '{ "agents": { "guildmaster": "no" } }' }]),
     ).toThrow(/agents\.guildmaster/);
@@ -1227,7 +1236,7 @@ describe('custom agents and built-in prompt overrides', () => {
       artificer: true,
       chronicler: true,
       arbiter: true,
-      cartographer: false,
+      cartographer: true,
     });
     expect(config.agentModels).toEqual({ arbiter: 'm1' });
     expect(config.agentPrompts).toEqual({});

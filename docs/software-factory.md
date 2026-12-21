@@ -277,7 +277,7 @@ repo registers exactly eight built-ins (`GUILD_AGENTS`,
 | Agent | Where | Default |
 | --- | --- | --- |
 | Guildmaster | `src/adapter/agents.ts:50` | on |
-| Cartographer | `src/adapter/agents.ts:87` | **off (opt-in)** — `agents.cartographer` defaults false (`src/core/config.ts:93,1080`); Guildmaster covers `/plan` while off (`src/adapter/agents.ts:5-7`) |
+| Cartographer | `src/adapter/agents.ts:86` | on — `agents.cartographer` defaults true (`src/core/config.ts:132,1440`); `agents.cartographer: false` disables it and the Guildmaster covers `/plan` (`src/adapter/agents.ts:1-6`) |
 | Scout | `src/adapter/agents.ts:114` | on |
 | Construct | `src/adapter/agents.ts:147` | on |
 | Journeyman | `src/adapter/agents.ts:174` | on (general-purpose worker, `craft` skill) |
@@ -285,7 +285,7 @@ repo registers exactly eight built-ins (`GUILD_AGENTS`,
 | Chronicler | `src/adapter/agents.ts:214` | on (specialist; renamed from `observer`, same CHANGELOG entry) |
 | Arbiter | `src/adapter/agents.ts:236` | on — **sole default-on reviewer** (`src/adapter/agents.ts:2-4`; the old `reviewer` agent was removed in 1.1.0 and `agents.reviewer` aliases to `arbiter`, `CHANGELOG.md:45-47`) |
 
-Defaults: all on except Cartographer (`src/core/config.ts:1422-1431`).
+Defaults: all eight built-ins are on (`src/core/config.ts:1432-1441`).
 
 - **Ranger / Lorekeeper — Not present.** Grep of `src/`, `skills/`,
   and config for `Ranger|Lorekeeper` returns no matches; there is no

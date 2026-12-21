@@ -64,7 +64,7 @@ is still there - resumable, with its history intact.
 | Artificer | UI/UX lane: interfaces, layouts, interaction design. |
 | Chronicler | Read-only vision lane for images and UI screenshots. |
 | Arbiter | Independent reviewer for flagged nodes: approve or reject. |
-| Cartographer | Opt-in `/plan` specialist. |
+| Cartographer | `/plan` specialist (on by default; disable with `agents.cartographer: false`). |
 
 ## Quick start
 
@@ -360,7 +360,7 @@ switch live with `/preset <name>`), `notifications` (lifecycle toasts, default o
 `envPassthrough` (extra env names passed to done commands beyond the
 curated toolchain-location allowlist; secret/hook names stay denied —
 see `docs/spec.md` section 5 and ADR 0004), `agents`
-(`cartographer` (default off), `arbiter` (the default-on reviewer),
+(`cartographer` (default on), `arbiter` (the default-on reviewer),
 `journeyman`, `artificer`, `chronicler` toggles and per-agent
 `{enabled, model, variant}` pins (a scalar model pin or a fallback chain — see
 "Per-agent model chains" below), plus `{prompt, promptAppend}` prompt overrides on

@@ -177,7 +177,7 @@ describe('adapter tools', () => {
     await expect(plugin.setup(context as never)).rejects.toThrow(/requires OpenCode >= 2\.4\.3/);
   });
 
-  it('registers the default agents through the agent editor (arbiter default-on, cartographer opt-in)', async () => {
+  it('registers the default agents through the agent editor (all built-ins default-on)', async () => {
     const { root } = fixture();
     const updated: string[] = [];
     const context = {
@@ -202,11 +202,12 @@ describe('adapter tools', () => {
       shell: { hook: () => ({ dispose() {} }) },
     };
     await plugin.setup(context as never);
-    // Artificer, Chronicler, Journeyman and the Arbiter default on like
-    // Scout and Construct; only the Cartographer stays opt-in.
+    // Every built-in registers by default, including the Cartographer and
+    // the Arbiter.
     expect(updated.sort()).toEqual([
       'arbiter:subagent',
       'artificer:subagent',
+      'cartographer:primary',
       'chronicler:subagent',
       'construct:subagent',
       'guildmaster:primary',
@@ -215,11 +216,11 @@ describe('adapter tools', () => {
     ]);
   });
 
-  it('registers cartographer (primary) only when agents.cartographer is enabled', async () => {
+  it('does not register cartographer when agents.cartographer is disabled', async () => {
     const { root } = fixture();
     writeFileSync(
       join(root, '.opencode', 'guildhall.jsonc'),
-      '{ "integrations": { "sandbox": "off" }, "agents": { "cartographer": true } }',
+      '{ "integrations": { "sandbox": "off" }, "agents": { "cartographer": false } }',
       'utf8',
     );
     const updated: string[] = [];
@@ -245,10 +246,10 @@ describe('adapter tools', () => {
       shell: { hook: () => ({ dispose() {} }) },
     };
     await plugin.setup(context as never);
+    expect(updated).not.toContain('cartographer:primary');
     expect(updated.sort()).toEqual([
       'arbiter:subagent',
       'artificer:subagent',
-      'cartographer:primary',
       'chronicler:subagent',
       'construct:subagent',
       'guildmaster:primary',

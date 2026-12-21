@@ -18,7 +18,7 @@ describe('cold-start token budget', () => {
   });
 
   it('counts all registered agents and both tools', () => {
-    // Includes the opt-in Cartographer: the counter charges every
+    // Includes the default-on Cartographer: the counter charges every
     // registered agent conservatively, whether or not this config
     // enables it.
     expect(Object.keys(breakdown.agents).sort()).toEqual([
