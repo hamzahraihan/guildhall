@@ -1,7 +1,7 @@
 /**
  * Test isolation (harness-level): point the process home at a fresh empty
  * temp directory so the developer's live global config
- * (`~/.config/opencode/guildhall.jsonc`, e.g. an active `omo-free` preset)
+ * (`~/.config/opencode/guildhall.jsonc`, e.g. an active preset)
  * cannot leak into plugin-setup tests.
  *
  * Production code discovers the global config via `os.homedir()` unless a

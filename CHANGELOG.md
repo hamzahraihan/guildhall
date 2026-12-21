@@ -6,6 +6,22 @@ All notable changes to Guildhall are documented here, following
 
 ## [Unreleased]
 
+### Added
+
+- Built-in `default` preset (`src/core/defaultPresets.ts`), auto-active
+  when no `preset` selector is configured: free-model chains for the guild
+  agents plus `caps.maxAttempts: 6`. It always appears in `presets` and the
+  `/preset` list; an explicit selector or programmatic override wins, a
+  user-defined `default` replaces it wholesale, and `"default": {}`
+  neutralizes it.
+
+### Changed
+
+- Renamed the shipped example preset `omo-free` to `custom-free` in
+  `guildhall.example.jsonc` (update any `"preset": "omo-free"` selector;
+  no behavior change). The upstream oh-my-opencode-slim `omo-free`
+  provenance text is unchanged.
+
 ## [1.3.0] - 2026-12-20
 
 ### Fixed

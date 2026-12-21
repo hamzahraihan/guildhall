@@ -7,7 +7,7 @@
   // the whole file there and rename it to guildhall.jsonc).
   //
   // Free models only: the base concrete model ids below are
-  // opencode/big-pickle, a known free model (the "omo-free" preset further
+  // opencode/big-pickle, a known free model (the "custom-free" preset further
   // down lists the user's own free-model chains verbatim). "provider/free-fallback-model" is a placeholder —
   // replace it with a real free
   // provider/model id you have access to before relying on it live; Guildhall
@@ -76,7 +76,7 @@
       // A scalar model pin inside a preset; replaces any base pin wholesale.
       "agents": { "arbiter": { "model": "opencode/big-pickle" } }
     },
-    // "omo-free": adapts oh-my-opencode-slim's omo-free preset (the user's
+    // "custom-free": adapts oh-my-opencode-slim's omo-free preset (the user's
     // local preset) to Guildhall. Slim -> Guildhall agent mapping:
     // orchestrator -> guildmaster, oracle -> arbiter, explorer -> scout,
     // designer -> artificer, fixer -> construct, observer -> chronicler.
@@ -112,7 +112,7 @@
     // "provider/free-fallback-model" placeholder) in place as the tier
     // fallback after each agent chain — replace the placeholder tier ids
     // with real free provider/model ids before relying on it live.
-    "omo-free": {
+    "custom-free": {
       // Slim fallback.maxRetries: 6 -> Guildhall caps.maxAttempts: 6.
       "caps": { "maxAttempts": 6 },
       "agents": {

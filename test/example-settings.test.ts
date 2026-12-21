@@ -10,7 +10,7 @@
  * resolve below runs unconditionally (the earlier branch-base probe
  * gating was removed once those nodes merged).
  *
- * The "omo-free" variant assertions resolve the shipped example's own
+ * The "custom-free" variant assertions resolve the shipped example's own
  * presets map unconditionally (agent-model-chains and variant support
  * are in this base now, so no probe gating remains for them): heads
  * carry their assigned `#variant`, fallbacks are bare strings.
@@ -83,6 +83,8 @@ describe('guildhall.example.jsonc', () => {
         text: JSON.stringify({
           tiers: { standard: raw.tiers?.standard },
           agents: { scout: { model: raw.agents?.scout?.model } },
+          // Neutralize the auto-active built-in default so the example pin shows.
+          presets: { default: {} },
         }),
       },
     ]);
@@ -148,21 +150,21 @@ describe('guildhall.example.jsonc full resolve', () => {
     });
 
     it(
-      'resolves the shipped "omo-free" preset: variant heads, bare fallbacks, caps',
+      'resolves the shipped "custom-free" preset: variant heads, bare fallbacks, caps',
       () => {
         // Unconditional: variant support is in this base. The shipped
         // example's own presets map is resolved verbatim (no synthetic
-        // preset, no probe gating) with "omo-free" selected, so the
+        // preset, no probe gating) with "custom-free" selected, so the
         // warnings assertion below is a literal zero; a resolve error
         // would throw and fail the test, covering the zero-errors half.
         const { config, warnings } = resolveGuildhallConfig([
           {
             source: examplePath,
-            text: JSON.stringify({ preset: 'omo-free', presets: parseExample().presets }),
+            text: JSON.stringify({ preset: 'custom-free', presets: parseExample().presets }),
           },
         ]);
         expect(warnings).toEqual([]);
-        expect(config.preset).toBe('omo-free');
+        expect(config.preset).toBe('custom-free');
         // (c) Slim fallback.maxRetries: 6 -> Guildhall caps.maxAttempts: 6.
         expect(config.caps.maxAttempts).toBe(6);
         // (a) Every mapped agent's head pin is the muse-ember free model
@@ -174,7 +176,7 @@ describe('guildhall.example.jsonc full resolve', () => {
         expect(config.agentModels.artificer).toBe('opencode/muse-ember-1.1-free#medium');
         expect(config.agentModels.construct).toBe('opencode/muse-ember-1.1-free#high');
         expect(config.agentModels.chronicler).toBe('opencode/muse-ember-1.1-free#low');
-        // (b) Full chains, exactly as listed in the omo-free preset: the
+        // (b) Full chains, exactly as listed in the custom-free preset: the
         // head carries its job variant via the {id, variant} entry form;
         // every fallback is a BARE plain string (no '#' suffix) — the
         // preset assigns no agent-level variant, so nothing transfers
@@ -242,7 +244,7 @@ describe('guildhall.example.jsonc full resolve', () => {
         // Raw shipped form: the preset uses no agent-level `variant` key
         // (which normalization would apply onto fallbacks) — heads use
         // the {id, variant} entry form, fallbacks are plain strings.
-        const rawAgents = (parseExample().presets as Record<string, { agents?: Record<string, { variant?: unknown; model?: unknown }> }>)['omo-free']!.agents!;
+        const rawAgents = (parseExample().presets as Record<string, { agents?: Record<string, { variant?: unknown; model?: unknown }> }>)['custom-free']!.agents!;
         for (const agentId of ['guildmaster', 'arbiter', 'scout', 'artificer', 'construct', 'chronicler']) {
           expect(rawAgents[agentId]?.variant).toBeUndefined();
           for (const entry of (rawAgents[agentId]?.model as unknown[]).slice(1)) {

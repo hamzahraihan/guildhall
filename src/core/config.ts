@@ -14,11 +14,14 @@
  * top-level `preset` selector naming the active one (a programmatic
  * override may be passed to resolveGuildhallConfig instead). A preset
  * entry follows the same sections as the base config and may carry
- * `extends: "<other preset>"`. Resolution order, lowest first: built-in
+ * `extends: "<other preset>"`. Resolution order, lowest first: code
  * defaults, global file, project file, the active preset's extends
  * ancestors (root first), then the active preset itself — merged with
  * the same deep-merge rule as files (records merge, scalars and arrays
- * replace). With no preset selected, resolution is unchanged.
+ * replace). The preset map always includes the built-in presets
+ * (src/core/defaultPresets.ts): with no preset selected, `default` is
+ * active (a user-defined `default` replaces it; `"default": {}` neutralizes
+ * it).
  *
  * Custom agents: an `agents.<id>` entry whose id is not a built-in defines
  * a custom agent ({description, system, mode?, model?, variant?, permissions?,
@@ -40,6 +43,7 @@
  * definition also exposes the agent-level `variant` itself.
  */
 import { DEFAULT_CAPS, type Caps } from './caps.ts';
+import { BUILT_IN_PRESETS } from './defaultPresets.ts';
 import { DEFAULT_DONE_ALLOWLIST } from './done-policy.ts';
 import type { TierChain, TierChains } from './tiers.ts';
 import type { Tier } from './types.ts';
@@ -178,7 +182,7 @@ export interface GuildhallConfig {
   readonly triggers?: { readonly enabled: boolean; readonly tokenEnv: string; readonly pollMs: number };
   /** Active preset name (top-level `preset` or a programmatic override); absent when none is selected. */
   readonly preset?: string;
-  /** Defined preset names (the `presets` map keys), sorted; empty when no preset is defined. */
+  /** Defined preset names (the `presets` map keys plus built-ins), sorted; always includes `default`. */
   readonly presets: readonly string[];
 }
 
@@ -1156,14 +1160,20 @@ function mergeRaw(base: Raw, overlay: Raw): Raw {
  * configs have no single file, so the closest — last — source is used).
  * Returns the effective raw (base without `preset`/`presets`, overlaid
  * with the chain) plus the active name and the sorted defined names.
- * With no active preset the base is returned untouched.
+ * Built-in presets (BUILT_IN_PRESETS) are seeded under the user's map, so
+ * `default` always exists; a user preset of the same name replaces the
+ * built-in entry wholesale. With no active preset the base is returned
+ * untouched.
  */
 function resolvePresetOverlay(
   merged: Raw,
   activePreset: string | undefined,
   source: string,
 ): { effective: Raw; preset: string | undefined; presetNames: readonly string[] } {
-  const presetsRaw = isRecord(merged['presets']) ? merged['presets'] : {};
+  const userPresets = isRecord(merged['presets']) ? merged['presets'] : {};
+  // Seeded by name, not deep-merged: a user-defined `default` must be able to
+  // neutralize the built-in with `"default": {}` (and replace it otherwise).
+  const presetsRaw: Raw = { ...BUILT_IN_PRESETS, ...userPresets };
   const presetNames = Object.keys(presetsRaw).sort();
   const issues: string[] = [];
 
@@ -1480,8 +1490,10 @@ function resolve(
  * Resolve the effective config from file texts in increasing precedence
  * order (global first, project last), then merge the active preset (the
  * `preset` selector, or `options.preset` when given — a bare string is
- * accepted too) over the merged base. Throws ConfigError on the first
- * malformed or invalid file; unknown keys accumulate as warnings.
+ * accepted too) over the merged base. With neither selector the built-in
+ * `default` preset is active; explicit selectors still win and unknown
+ * names are ConfigErrors. Throws ConfigError on the first malformed or
+ * invalid file; unknown keys accumulate as warnings.
  */
 export function resolveGuildhallConfig(
   sources: readonly ConfigSource[],
@@ -1498,8 +1510,10 @@ export function resolveGuildhallConfig(
     merged = mergeRaw(merged, raw);
   }
   const requested = typeof options === 'string' ? options : options?.preset;
-  const activePreset =
-    requested ?? (typeof merged['preset'] === 'string' ? merged['preset'] : undefined);
+  const fileSelector = typeof merged['preset'] === 'string' ? merged['preset'] : undefined;
+  // Auto-active built-in default; an explicit selector (programmatic first,
+  // then file) still wins and is validated against the (seeded) preset map.
+  const activePreset = requested ?? fileSelector ?? 'default';
   const sourceLabel = sources[sources.length - 1]?.source ?? 'guildhall config';
   const { effective, preset, presetNames } = resolvePresetOverlay(merged, activePreset, sourceLabel);
   return { config: resolve(effective, { preset, presetNames }), warnings };

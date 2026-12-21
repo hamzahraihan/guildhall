@@ -1,0 +1,112 @@
+/**
+ * Built-in presets (src/core/defaultPresets.ts): the shipped `default` preset
+ * must resolve through the core config path with zero errors and warnings,
+ * and its chains mirror guildhall.example.jsonc's `omo-free` preset (head
+ * variants on the verified head model, bare-string fallbacks, cartographer
+ * omitted).
+ */
+import { describe, expect, it } from 'vitest';
+import { BUILT_IN_PRESETS } from '../src/core/defaultPresets.ts';
+import { resolveGuildhallConfig } from '../src/core/config.ts';
+
+/** `agentModelChains` on the resolved config. */
+function chainsOf(config: unknown): Readonly<Record<string, readonly string[]>> | undefined {
+  return (config as { agentModelChains?: Readonly<Record<string, readonly string[]>> }).agentModelChains;
+}
+
+describe('built-in presets', () => {
+  it('ships exactly one preset named default', () => {
+    expect(Object.keys(BUILT_IN_PRESETS)).toEqual(['default']);
+    expect(BUILT_IN_PRESETS.default).toBeDefined();
+  });
+
+  it('resolves the built-in default with zero errors and warnings', () => {
+    // A resolve error would throw and fail the test, covering the
+    // zero-errors half; the warnings assertion below is a literal zero.
+    const { config, warnings } = resolveGuildhallConfig([]);
+    expect(warnings).toEqual([]);
+    expect(config.preset).toBe('default');
+    expect(config.presets).toEqual(['default']);
+    // Slim fallback.maxRetries: 6 -> Guildhall caps.maxAttempts: 6.
+    expect(config.caps.maxAttempts).toBe(6);
+    // Heads pin the muse-ember free model with each job's variant:
+    // scout/chronicler low, artificer medium, construct/arbiter/guildmaster high.
+    expect(config.agentModels.guildmaster).toBe('opencode/muse-ember-1.1-free#high');
+    expect(config.agentModels.arbiter).toBe('opencode/muse-ember-1.1-free#high');
+    expect(config.agentModels.scout).toBe('opencode/muse-ember-1.1-free#low');
+    expect(config.agentModels.artificer).toBe('opencode/muse-ember-1.1-free#medium');
+    expect(config.agentModels.construct).toBe('opencode/muse-ember-1.1-free#high');
+    expect(config.agentModels.chronicler).toBe('opencode/muse-ember-1.1-free#low');
+    // Cartographer and journeyman have no slim equivalent and are omitted:
+    // no pin, no chain, no faked variant.
+    expect(config.agentModels.cartographer).toBeUndefined();
+    expect(config.agentModels.journeyman).toBeUndefined();
+    expect(chainsOf(config)?.cartographer).toBeUndefined();
+    expect(chainsOf(config)?.journeyman).toBeUndefined();
+  });
+
+  it('carries the example omo-free chains verbatim: variant head, bare fallbacks', () => {
+    const { config } = resolveGuildhallConfig([]);
+    const chains = chainsOf(config);
+    expect(chains?.guildmaster).toEqual([
+      'opencode/muse-ember-1.1-free#high',
+      'sandbase/deepseek/deepseek-v4.1-flash:free',
+      '100millionseek/deepseek-v4.1-flash-free',
+      'opencode/deepseek-v4.1-flash-free',
+      'opencode/mimo-v2.6-flash-free',
+      'agnes/agnes-3.0-flash',
+      'opencode/seaglass-alpha',
+    ]);
+    expect(chains?.arbiter).toEqual([
+      'opencode/muse-ember-1.1-free#high',
+      'sandbase/deepseek/deepseek-v4.1-flash:free',
+      '100millionseek/deepseek-v4.1-flash-free',
+      'opencode/mimo-v2.6-flash-free',
+      'opencode/hy4-flash-free',
+      'agnes/agnes-3.0-flash',
+      'opencode/seaglass-alpha',
+    ]);
+    expect(chains?.scout).toEqual([
+      'opencode/muse-ember-1.1-free#low',
+      'opencode/deepseek-v4.1-flash-free',
+      'sandbase/deepseek/deepseek-v4.1-flash:free',
+      'opencode/hy4-flash-free',
+      '100millionseek/deepseek-v4.1-flash-free',
+      'opencode/mimo-v2.6-flash-free',
+      'agnes/agnes-3.0-flash',
+      'opencode/seaglass-alpha',
+    ]);
+    expect(chains?.artificer).toEqual([
+      'opencode/muse-ember-1.1-free#medium',
+      'opencode/mimo-v2.6-flash-free',
+      'opencode/hy4-flash-free',
+      'opencode/deepseek-v4.1-flash-free',
+      'sandbase/deepseek/deepseek-v4.1-flash:free',
+      '100millionseek/deepseek-v4.1-flash-free',
+      'agnes/agnes-3.0-flash',
+      'opencode/seaglass-alpha',
+    ]);
+    expect(chains?.construct).toEqual([
+      'opencode/muse-ember-1.1-free#high',
+      '100millionseek/deepseek-v4.1-flash-free',
+      'opencode/mimo-v2.6-flash-free',
+      'opencode/hy4-flash-free',
+      'sandbase/deepseek/deepseek-v4.1-flash:free',
+      'agnes/agnes-3.0-flash',
+      'opencode/seaglass-alpha',
+    ]);
+    expect(chains?.chronicler).toEqual([
+      'opencode/muse-ember-1.1-free#low',
+      'opencode/deepseek-v4.1-flash-free',
+      'sandbase/deepseek/deepseek-v4.1-flash:free',
+      'agnes/agnes-3.0-flash',
+      'opencode/seaglass-alpha',
+      'opencode/nemotron-3.5-super-vl-free',
+      'kilo/nvidia/nemotron-3.5-super-vl:free',
+    ]);
+    // No fallback carries a '#' suffix: only the head has a verified variant.
+    for (const chain of Object.values(chains ?? {})) {
+      for (const fallback of chain.slice(1)) expect(fallback).not.toContain('#');
+    }
+  });
+});

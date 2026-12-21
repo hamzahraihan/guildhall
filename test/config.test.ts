@@ -12,21 +12,41 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { loadGuildhallConfig } from '../src/adapter/config.ts';
 import plugin from '../src/adapter/plugin.ts';
-import { ConfigError, SKILL_GRANT_AGENTS, parseJsonc, resolveGuildhallConfig } from '../src/core/config.ts';
+import { ConfigError, SKILL_GRANT_AGENTS, parseJsonc, resolveGuildhallConfig as resolveGuildhallConfigBase, type ConfigSource, type ResolveGuildhallConfigOptions } from '../src/core/config.ts';
 import { DEFAULT_DONE_ALLOWLIST } from '../src/core/done-policy.ts';
 import { parsePlanFile } from '../src/core/plan.ts';
+
+/**
+ * Most suites here exercise base resolution, not the preset layer. The
+ * built-in `default` preset is auto-active now, so neutralize it with a
+ * final source defining an empty user `default` (the documented escape
+ * hatch: a user preset of the same name replaces the built-in wholesale).
+ * Preset suites opt back into the shipped behavior with
+ * `resolveGuildhallConfigBase`.
+ */
+function resolveGuildhallConfig(
+  sources: readonly ConfigSource[],
+  options?: ResolveGuildhallConfigOptions | string,
+): ReturnType<typeof resolveGuildhallConfigBase> {
+  return resolveGuildhallConfigBase(
+    [...sources, { source: 'no-built-in-default.jsonc', text: '{ "presets": { "default": {} } }' }],
+    options,
+  );
+}
 
 function tempDir(prefix: string): string {
   return mkdtempSync(join(tmpdir(), prefix));
 }
 
 describe('guildhall config defaults', () => {
-  it('resolves built-in defaults with no files', () => {
-    const { config, warnings } = resolveGuildhallConfig([]);
+  it('resolves built-in defaults, with the built-in default preset auto-active', () => {
+    // Shipped behavior: no files and no selector still activates `default`.
+    const { config, warnings } = resolveGuildhallConfigBase([]);
     expect(warnings).toEqual([]);
     expect(config.cue).toBe('quest');
     expect(config.notifications).toBe(true);
-    expect(config.caps).toEqual({ maxNodes: 24, maxAttempts: 2 });
+    // The auto-active built-in preset contributes caps (maxAttempts 6) over DEFAULT_CAPS.
+    expect(config.caps).toEqual({ maxNodes: 24, maxAttempts: 6 });
     expect(config.doneAllowlist).toEqual([...DEFAULT_DONE_ALLOWLIST]);
     expect(config.envPassthrough).toEqual([]);
     expect(config.ledger.snapshotEvery).toBe(500);
@@ -45,8 +65,25 @@ describe('guildhall config defaults', () => {
     expect(config.triggers).toEqual({ enabled: false, tokenEnv: 'GUILDHALL_TRIGGER_TOKEN', pollMs: 2000 });
     expect(config.customAgents).toEqual({});
     expect(config.agentPrompts).toEqual({});
-    expect(config.agentModels).toEqual({});
-    expect(config.agentModelChains).toEqual({});
+    // The preset's free-model chains pin the six mapped agents (details in default-presets.test.ts).
+    expect(config.agentModels).toEqual({
+      guildmaster: 'opencode/muse-ember-1.1-free#high',
+      scout: 'opencode/muse-ember-1.1-free#low',
+      construct: 'opencode/muse-ember-1.1-free#high',
+      artificer: 'opencode/muse-ember-1.1-free#medium',
+      chronicler: 'opencode/muse-ember-1.1-free#low',
+      arbiter: 'opencode/muse-ember-1.1-free#high',
+    });
+    expect(Object.keys(config.agentModelChains ?? {}).sort()).toEqual([
+      'arbiter',
+      'artificer',
+      'chronicler',
+      'construct',
+      'guildmaster',
+      'scout',
+    ]);
+    expect(config.preset).toBe('default');
+    expect(config.presets).toEqual(['default']);
     expect(config.shell).toBeUndefined();
     expect(config.tiers.fast.models).toEqual([]);
     expect(config.tiers.standard.models).toEqual([]);
@@ -1250,7 +1287,11 @@ describe('custom agents and built-in prompt overrides', () => {
 });
 
 describe('presets', () => {
-  it('resolves exactly as before when no preset is active', () => {
+  // Preset suites test the shipped preset map, which always contains the
+  // built-in `default`; use the un-neutralized resolver here.
+  const resolveGuildhallConfig = resolveGuildhallConfigBase;
+
+  it('auto-activates the built-in default when no preset is selected', () => {
     const base = {
       cue: 'basecue',
       caps: { maxNodes: 11, maxTokens: 4000 },
@@ -1259,28 +1300,63 @@ describe('presets', () => {
       agents: { arbiter: true },
     };
     const without = resolveGuildhallConfig([{ source: 'c.jsonc', text: JSON.stringify(base) }]).config;
-    const withInactive = resolveGuildhallConfig([
+    const withUserPreset = resolveGuildhallConfig([
       {
         source: 'c.jsonc',
         text: JSON.stringify({ ...base, presets: { cheap: { caps: { maxNodes: 1 } } } }),
       },
     ]).config;
-    expect(withInactive.preset).toBeUndefined();
-    expect(withInactive.presets).toEqual(['cheap']);
-    // Identical to the no-presets-at-all resolution apart from the listing.
-    expect({ ...withInactive, presets: [] }).toEqual(without);
-    expect(without.presets).toEqual([]);
+    // No selector anywhere: `default` is active and only the user's extra
+    // name joins the listing.
+    expect(withUserPreset.preset).toBe('default');
+    expect(withUserPreset.presets).toEqual(['cheap', 'default']);
+    expect(without.preset).toBe('default');
+    expect(without.presets).toEqual(['default']);
+    // The built-in overlay contributes caps.maxAttempts 6 and its agent
+    // chains; base caps still merge underneath.
+    expect(withUserPreset.caps).toEqual({ maxNodes: 11, maxAttempts: 6, maxTokens: 4000 });
+    expect(withUserPreset.agentModels.guildmaster).toBe('opencode/muse-ember-1.1-free#high');
+    // Identical apart from the listing: an inactive user preset changes nothing.
+    expect({ ...withUserPreset, presets: without.presets }).toEqual(without);
   });
 
-  it('lists defined preset names sorted, and resolves defaults with an empty presets map', () => {
+  it('lists preset names sorted including the built-in default, and resolves with an empty presets map', () => {
     const { config } = resolveGuildhallConfig([
       { source: 'c.jsonc', text: '{ "presets": { "zeta": {}, "alpha": {} } }' },
     ]);
-    expect(config.presets).toEqual(['alpha', 'zeta']);
-    expect(config.preset).toBeUndefined();
+    expect(config.presets).toEqual(['alpha', 'default', 'zeta']);
+    expect(config.preset).toBe('default');
     const empty = resolveGuildhallConfig([{ source: 'c.jsonc', text: '{ "presets": {} }' }]).config;
-    expect(empty.presets).toEqual([]);
-    expect(empty.caps).toEqual({ maxNodes: 24, maxAttempts: 2 });
+    expect(empty.presets).toEqual(['default']);
+    expect(empty.caps).toEqual({ maxNodes: 24, maxAttempts: 6 });
+  });
+
+  it('a user-defined default replaces the built-in wholesale; an empty one neutralizes it', () => {
+    const custom = resolveGuildhallConfig([
+      { source: 'c.jsonc', text: '{ "presets": { "default": { "caps": { "maxNodes": 7 } } } }' },
+    ]).config;
+    expect(custom.preset).toBe('default');
+    // No built-in maxAttempts 6 and no built-in chains: the user entry wins whole.
+    expect(custom.caps).toEqual({ maxNodes: 7, maxAttempts: 2 });
+    expect(custom.agentModels).toEqual({});
+    const neutralized = resolveGuildhallConfig([
+      { source: 'c.jsonc', text: '{ "presets": { "default": {} } }' },
+    ]).config;
+    expect(neutralized.preset).toBe('default');
+    expect(neutralized.caps).toEqual({ maxNodes: 24, maxAttempts: 2 });
+    expect(neutralized.agentModels).toEqual({});
+  });
+
+  it('an explicit selector still wins over the built-in default', () => {
+    const { config } = resolveGuildhallConfig([
+      {
+        source: 'c.jsonc',
+        text: '{ "preset": "cheap", "presets": { "cheap": { "caps": { "maxAttempts": 3 } } } }',
+      },
+    ]);
+    expect(config.preset).toBe('cheap');
+    expect(config.caps.maxAttempts).toBe(3); // not the built-in 6
+    expect(config.agentModels).toEqual({}); // built-in chains not applied
   });
 
   it('merges the active preset over the base: caps, tiers, agents, doneAllowlist', () => {
@@ -1306,7 +1382,7 @@ describe('presets', () => {
       },
     ]);
     expect(config.preset).toBe('cheap');
-    expect(config.presets).toEqual(['cheap']);
+    expect(config.presets).toEqual(['cheap', 'default']);
     expect(config.cue).toBe('basecue'); // untouched by the preset
     expect(config.caps).toEqual({ maxNodes: 3, maxAttempts: 2, maxTokens: 9000 });
     expect(config.tiers.fast.models).toEqual(['preset-fast']); // arrays replace wholesale
@@ -1351,7 +1427,7 @@ describe('presets', () => {
       },
     ]);
     expect(config.preset).toBe('leaf');
-    expect(config.presets).toEqual(['leaf', 'mid', 'root']);
+    expect(config.presets).toEqual(['default', 'leaf', 'mid', 'root']);
     expect(config.caps).toEqual({ maxNodes: 20, maxAttempts: 9, maxTokens: 1000 });
     expect(config.doneAllowlist).toEqual(['root *']);
     expect(config.tiers.standard.models).toEqual(['mid-std']);
@@ -1374,6 +1450,13 @@ describe('presets', () => {
     expect(viaString.caps.maxNodes).toBe(6);
     // Without the override the file selector applies.
     expect(resolveGuildhallConfig(sources).config.caps.maxNodes).toBe(1);
+    // The override also beats the auto-activated default when no file selector exists.
+    const noFileSelector = resolveGuildhallConfig(
+      [{ source: 'c.jsonc', text: '{ "presets": { "other": { "caps": { "maxNodes": 6 } } } }' }],
+      { preset: 'other' },
+    ).config;
+    expect(noFileSelector.preset).toBe('other');
+    expect(noFileSelector.caps).toEqual({ maxNodes: 6, maxAttempts: 2 }); // built-in default not applied
   });
 
   it('resolves extends across merged files: preset defined globally, derived locally', () => {
@@ -1388,7 +1471,7 @@ describe('presets', () => {
       },
     ]);
     expect(config.preset).toBe('derived');
-    expect(config.presets).toEqual(['base', 'derived']);
+    expect(config.presets).toEqual(['base', 'default', 'derived']);
     expect(config.caps).toEqual({ maxNodes: 4, maxAttempts: 7 });
     expect(config.tiers.fast.models).toEqual(['global-fast']);
   });
@@ -1921,13 +2004,17 @@ describe('plugin wiring', () => {
       'utf8',
     );
     const configPath = join(root, '.opencode', 'guildhall.jsonc');
+    // `"default": {}` neutralizes the auto-active built-in preset so this
+    // test keeps observing the live tier chain and allowlist alone.
     const liveConfig = (overrides: string): string =>
       `{ "cue": "livecue", "caps": { "maxNodes": 24 }, "doneAllowlist": ["node *"], ` +
+      `"presets": { "default": {} }, ` +
       `"tiers": { "standard": ["live-model"] }, "paths": { "plansDir": "plans" }, ` +
       `"integrations": { "sandbox": "off" }${overrides} }`;
     writeFileSync(
       configPath,
       '{ "cue": "gq", "caps": { "maxNodes": 24 }, "doneAllowlist": ["boguscheck *"], ' +
+        '"presets": { "default": {} }, ' +
         '"tiers": { "standard": ["old-model"] }, "paths": { "plansDir": "plans" }, ' +
         '"integrations": { "sandbox": "off" } }',
       'utf8',
