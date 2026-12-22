@@ -19,6 +19,17 @@ All notable changes to Guildhall are documented here, following
   persisted writes (sidebar agent toggles and `/preset`) still rewrite the
   file.
 
+### Fixed
+
+- The sidebar agent-row model label now keeps the model variant: a session
+  running `subq-savant-1.4-free` with variant `high` reads
+  `subq-savant-1.4-free#high` instead of dropping the suffix, so a fallback
+  switch shows the variant it actually ran on. The host `ModelRef.variant`
+  is narrowed through with the rest of the model, an empty variant adds
+  nothing, an id already carrying the suffix is never doubled, and the TUI
+  now refreshes sessions on the host `session.model.selected` event instead
+  of waiting for the next fingerprint change or the 60 s heartbeat.
+
 ## [1.3.5] - 2026-12-21
 
 ### Added

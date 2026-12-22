@@ -771,6 +771,16 @@ export interface SidebarContextLike {
   /** Host ResolvedTheme (or any shape); colors are probed defensively. */
   readonly theme?: unknown;
   readonly data?: {
+    /**
+     * Host event stream (structural slice of `Data.on`): subscribed to the
+     * model-selection event so a fallback switch refreshes the agent-row
+     * model labels at once. Returns an unsubscribe function; optional
+     * because a host without it keeps the poll-only behavior.
+     */
+    readonly on?: (
+      type: 'session.model.selected',
+      handler: (event: unknown) => void,
+    ) => () => void;
     readonly session?: {
       readonly list?: () => readonly unknown[] | unknown;
       readonly family?: (sessionID: string) => readonly string[] | string[];
@@ -958,10 +968,12 @@ function toSidebarSession(raw: unknown): SidebarSessionLike | undefined {
   } else if (isRecord(modelRaw)) {
     const modelId = asString(modelRaw['id']);
     const providerID = asString(modelRaw['providerID']);
+    const variant = asString(modelRaw['variant']);
     if (modelId !== undefined || providerID !== undefined) {
       model = {
         ...(modelId !== undefined ? { id: modelId } : {}),
         ...(providerID !== undefined ? { providerID } : {}),
+        ...(variant !== undefined ? { variant } : {}),
       };
     }
   }
@@ -1205,6 +1217,19 @@ export function setupSidebar(
     // fingerprint-before-read keying of the run cache in tools.ts.
     lastPollFingerprint = fingerprintBefore;
   };
+  // A model selection (including a fallback switch) changes the agent-row
+  // model label immediately instead of waiting for the next fingerprint
+  // change or the 60s heartbeat. Collapsed panels stay paused, like the poll
+  // (expanding forces a refresh anyway). Best-effort: a host without the
+  // event stream, or a throwing subscribe, keeps the poll-only behavior.
+  let offModelSelected: (() => void) | undefined;
+  try {
+    offModelSelected = ctx.data?.on?.('session.model.selected', () => {
+      if (open()) refreshSessions();
+    });
+  } catch {
+    // Event subscription is optional; the heartbeat still refreshes.
+  }
   const timer = setInterval(refresh, 2000);
 
   const fgFor = (tone: SidebarTone): SidebarColor | undefined => {
@@ -1775,6 +1800,7 @@ export function setupSidebar(
   });
   return () => {
     clearInterval(timer);
+    offModelSelected?.();
     disposeSlot();
   };
 }

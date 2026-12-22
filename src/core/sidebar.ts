@@ -201,11 +201,15 @@ export interface SidebarSessionLike {
 export interface SidebarModelRefLike {
   readonly id?: string;
   readonly providerID?: string;
+  /** Variant the session ran on (host `ModelRef.variant`, e.g. `high`). */
+  readonly variant?: string;
 }
 
 /**
  * Short model label for one session, for the agent row's right column:
- * the host model's id without its provider prefix (`muse-ember-1.1-free`).
+ * the host model's id without its provider prefix (`muse-ember-1.1-free`),
+ * with the host variant kept as its canonical `#suffix`
+ * (`subq-savant-1.4-free#high`) unless the id already carries one.
  * Undefined when the host gave the session no model - the row then shows
  * no model rather than a fabricated one.
  */
@@ -215,7 +219,11 @@ export function sessionModelLabel(session: SidebarSessionLike): string | undefin
     return model.length > 0 ? shortModelName(model) : undefined;
   }
   if (model !== undefined && typeof model.id === 'string' && model.id.length > 0) {
-    return shortModelName(model.id);
+    const short = shortModelName(model.id);
+    const variant = model.variant;
+    return typeof variant === 'string' && variant.length > 0 && !short.includes('#')
+      ? `${short}#${variant}`
+      : short;
   }
   return undefined;
 }

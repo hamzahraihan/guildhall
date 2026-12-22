@@ -439,6 +439,23 @@ describe('session model labels (agent row right column)', () => {
     expect(sessionModelLabel({ id: 'ses_1', model: { providerID: 'opencode' } })).toBeUndefined();
   });
 
+  it('keeps the host variant as its canonical # suffix, never doubled', () => {
+    expect(
+      sessionModelLabel({
+        id: 'ses_1',
+        model: { id: 'subq-savant-1.4-free', providerID: 'opencode', variant: 'high' },
+      }),
+    ).toBe('subq-savant-1.4-free#high');
+    // An empty variant is no variant.
+    expect(
+      sessionModelLabel({ id: 'ses_1', model: { id: 'bare-x', providerID: 'p', variant: '' } }),
+    ).toBe('bare-x');
+    // The id already carrying the suffix is not doubled.
+    expect(
+      sessionModelLabel({ id: 'ses_1', model: { id: 'p/x#high', variant: 'high' } }),
+    ).toBe('x#high');
+  });
+
   it('takes the newest session that carries a model, else nothing', () => {
     const sessions: SidebarSessionLike[] = [
       { id: 'ses_new' },
@@ -464,6 +481,22 @@ describe('session model labels (agent row right column)', () => {
     );
     // A variant suffix survives shortening.
     expect(agentRowModelLabel([], 'opencode/big-pickle:high')).toBe('big-pickle:high');
+    // A variant-bearing session model beats the pin, variant included.
+    expect(
+      agentRowModelLabel(
+        [
+          {
+            id: 'ses_1',
+            model: { id: 'subq-savant-1.4-free', providerID: 'opencode', variant: 'high' },
+          },
+        ],
+        'opencode/big-pickle',
+      ),
+    ).toBe('subq-savant-1.4-free#high');
+    // A bare session model still beats the pin (nothing to append).
+    expect(
+      agentRowModelLabel([{ id: 'ses_1', model: { id: 'bare-x', providerID: 'p' } }], 'opencode/big-pickle'),
+    ).toBe('bare-x');
     // Neither: no column.
     expect(agentRowModelLabel([], undefined)).toBeUndefined();
     expect(agentRowModelLabel([{ id: 'ses_1' }], '')).toBeUndefined();
@@ -482,14 +515,18 @@ describe('session model labels (agent row right column)', () => {
           id: 'ses_b',
           agent: 'construct',
           parentID: 'ses_root',
-          model: { id: 'gpt-x', providerID: 'openai' },
+          model: { id: 'gpt-x', providerID: 'openai', variant: 'high' },
         },
       ],
       family: ['ses_a', 'ses_b'],
     });
     const data = collectAgentSessions(ctx, 'ses_root');
-    expect(data.groups.get('construct')?.[0]?.model).toEqual({ id: 'gpt-x', providerID: 'openai' });
-    expect(latestAgentModelLabel(data.groups.get('construct') ?? [])).toBe('gpt-x');
+    expect(data.groups.get('construct')?.[0]?.model).toEqual({
+      id: 'gpt-x',
+      providerID: 'openai',
+      variant: 'high',
+    });
+    expect(latestAgentModelLabel(data.groups.get('construct') ?? [])).toBe('gpt-x#high');
   });
 });
 
@@ -1277,6 +1314,39 @@ describe('setupSidebar', () => {
     const cleanup = setupSidebar(ctx);
     cleanup();
     expect(navigated).toEqual([]);
+  });
+
+  it('refreshes sessions when the host reports a model selection', () => {
+    const root = tempWorkspace();
+    const { ctx, emit } = makeSessionCtx({
+      sessions: [{ id: 'ses_root', agent: 'guildmaster', title: 'root' }],
+      family: ['ses_root'],
+    });
+    (ctx as unknown as { location: unknown }).location = { directory: root };
+    let listCalls = 0;
+    const sessionRecord = (ctx.data as unknown as { session: Record<string, unknown> }).session;
+    const originalList = sessionRecord['list'] as () => unknown;
+    sessionRecord['list'] = () => {
+      listCalls += 1;
+      return originalList();
+    };
+    const realSetInterval = globalThis.setInterval;
+    globalThis.setInterval = (() => 0) as unknown as typeof setInterval;
+    let cleanup: (() => void) | undefined;
+    try {
+      cleanup = setupSidebar(ctx);
+      const afterSetup = listCalls;
+      expect(afterSetup).toBeGreaterThan(0);
+      // The host event refreshes sessions at once (no poll tick needed).
+      emit('session.model.selected', {});
+      expect(listCalls).toBe(afterSetup + 1);
+      // Unrelated events do not refresh.
+      emit('something.else', {});
+      expect(listCalls).toBe(afterSetup + 1);
+    } finally {
+      globalThis.setInterval = realSetInterval;
+      cleanup?.();
+    }
   });
 
   // The live-click regression: sections must stay reactive AFTER first
@@ -2249,6 +2319,8 @@ function makeSessionCtx(options: {
   navigated: NavigateCall[];
   focused: string[];
   toasts: ToastCall[];
+  /** Fires a host event to every handler subscribed through `data.on`. */
+  emit: (type: string, event?: unknown) => void;
   claim: () =>
     | { append: string; render: (input: { sessionID: string }) => unknown }
     | undefined;
@@ -2256,6 +2328,10 @@ function makeSessionCtx(options: {
   const navigated: NavigateCall[] = [];
   const focused: string[] = [];
   const toasts: ToastCall[] = [];
+  const eventHandlers = new Map<string, Set<(event: unknown) => void>>();
+  const emit = (type: string, event: unknown = {}): void => {
+    for (const handler of [...(eventHandlers.get(type) ?? [])]) handler(event);
+  };
   let capturedClaim:
     | { append: string; render: (input: { sessionID: string }) => unknown }
     | undefined;
@@ -2263,6 +2339,18 @@ function makeSessionCtx(options: {
     list: () => {
       if (options.listThrows === true) throw new Error('list boom');
       return options.sessions;
+    },
+  };
+  const data: Record<string, unknown> = {
+    session,
+    on: (type: string, handler: (event: unknown) => void) => {
+      let handlers = eventHandlers.get(type);
+      if (handlers === undefined) {
+        handlers = new Set();
+        eventHandlers.set(type, handlers);
+      }
+      handlers.add(handler);
+      return () => handlers.delete(handler);
     },
   };
   if (options.withFamily !== false) {
@@ -2297,11 +2385,11 @@ function makeSessionCtx(options: {
     };
   }
   const ctx = {
-    data: { session },
+    data,
     ui,
     ...(options.theme !== undefined ? { theme: options.theme } : {}),
   } as unknown as SidebarContextLike;
-  return { ctx, navigated, focused, toasts, claim: () => capturedClaim };
+  return { ctx, navigated, focused, toasts, emit, claim: () => capturedClaim };
 }
 
 type ToastCall = {
