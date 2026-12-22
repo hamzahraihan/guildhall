@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { loadGuildhallConfig } from '../src/adapter/config.ts';
 import plugin from '../src/adapter/plugin.ts';
-import { ConfigError, SKILL_GRANT_AGENTS, parseJsonc, resolveGuildhallConfig as resolveGuildhallConfigBase, type ConfigSource, type ResolveGuildhallConfigOptions } from '../src/core/config.ts';
+import { ConfigError, SKILL_GRANT_AGENTS, formatPresetJsonc, inspectPreset, parseJsonc, resolveGuildhallConfig as resolveGuildhallConfigBase, validatePresets, type ConfigSource, type ResolveGuildhallConfigOptions } from '../src/core/config.ts';
 import { DEFAULT_DONE_ALLOWLIST } from '../src/core/done-policy.ts';
 import { parsePlanFile } from '../src/core/plan.ts';
 
@@ -1391,8 +1391,9 @@ describe('presets', () => {
     // chains; base caps still merge underneath.
     expect(withUserPreset.caps).toEqual({ maxNodes: 11, maxAttempts: 6, maxTokens: 4000 });
     expect(withUserPreset.agentModels.guildmaster).toBe('opencode/muse-ember-1.1-free#high');
-    // Identical apart from the listing: an inactive user preset changes nothing.
-    expect({ ...withUserPreset, presets: without.presets }).toEqual(without);
+    // Identical apart from the listing (names and metadata): an inactive
+    // user preset changes nothing.
+    expect({ ...withUserPreset, presets: without.presets, presetMetadata: without.presetMetadata }).toEqual(without);
   });
 
   it('lists preset names sorted including the built-in default, and resolves with an empty presets map', () => {
@@ -1632,6 +1633,181 @@ describe('presets', () => {
     expect(warnings.some((warning) => warning.includes('"presets.cheap.bogus"'))).toBe(true);
     expect(warnings.some((warning) => warning.includes('"presets.cheap.caps.warp"'))).toBe(true);
   });
+
+  it('accepts an optional non-empty preset description as metadata only', () => {
+    const { config } = resolveGuildhallConfigBase([
+      {
+        source: 'c.jsonc',
+        text: '{ "preset": "cheap", "presets": { "cheap": { "description": "Cheap models", "caps": { "maxNodes": 2 } } } }',
+      },
+    ]);
+    expect(config.caps.maxNodes).toBe(2);
+    expect(config.presetMetadata?.cheap).toEqual({ name: 'cheap', description: 'Cheap models', source: 'user' });
+    // Metadata never leaks into the effective config.
+    expect('description' in config).toBe(false);
+    expect(() =>
+      resolveGuildhallConfigBase([{ source: 'c.jsonc', text: '{ "presets": { "cheap": { "description": "" } } }' }]),
+    ).toThrow(/presets\.cheap\.description/);
+    expect(() =>
+      resolveGuildhallConfigBase([{ source: 'c.jsonc', text: '{ "presets": { "cheap": { "description": 7 } } }' }]),
+    ).toThrow(/presets\.cheap\.description/);
+  });
+
+  it('reports each preset source: built-in, user, and user overriding a built-in name', () => {
+    const shipped = resolveGuildhallConfigBase([]).config;
+    expect(shipped.presetMetadata?.default).toEqual({
+      name: 'default',
+      description: 'Free-model fallback chains for every guild agent, plus caps (the shipped default).',
+      source: 'built-in',
+    });
+    const overridden = resolveGuildhallConfigBase([
+      { source: 'c.jsonc', text: '{ "presets": { "default": { "description": "mine" } } }' },
+    ]).config;
+    expect(overridden.presetMetadata?.default).toEqual({ name: 'default', description: 'mine', source: 'user' });
+    const extra = resolveGuildhallConfigBase([{ source: 'c.jsonc', text: '{ "presets": { "zeta": {} } }' }]).config;
+    expect(extra.presetMetadata?.zeta).toEqual({ name: 'zeta', source: 'user' });
+  });
+
+  it('inspects a preset: metadata, root-first chain, folded body and effective config', () => {
+    const sources = [
+      {
+        source: 'c.jsonc',
+        text: JSON.stringify({
+          cue: 'basecue',
+          presets: {
+            root: { description: 'Root', caps: { maxAttempts: 2 }, tiers: { fast: ['root-fast'] } },
+            mid: { extends: 'root', caps: { maxNodes: 3 } },
+            leaf: { extends: 'mid', description: 'Leaf', doneAllowlist: ['leafcheck *'] },
+          },
+        }),
+      },
+    ];
+    const inspected = inspectPreset(sources, 'leaf');
+    expect(inspected.name).toBe('leaf');
+    expect(inspected.source).toBe('user');
+    expect(inspected.description).toBe('Leaf');
+    expect(inspected.chain).toEqual(['root', 'mid', 'leaf']);
+    expect(inspected.body).toEqual({
+      description: 'Leaf',
+      caps: { maxAttempts: 2, maxNodes: 3 },
+      tiers: { fast: ['root-fast'] },
+      doneAllowlist: ['leafcheck *'],
+    });
+    expect(inspected.config.preset).toBe('leaf');
+    expect(inspected.config.cue).toBe('basecue');
+    expect(inspected.config.caps).toEqual({ maxNodes: 3, maxAttempts: 2 });
+    expect(inspected.config.doneAllowlist).toEqual(['leafcheck *']);
+    // Unknown names reuse the resolver's error.
+    expect(() => inspectPreset(sources, 'nope')).toThrow(/preset: unknown preset "nope"/);
+  });
+
+  it('exposes per-agent chain detail with each entry variant origin', () => {
+    const { config } = resolveGuildhallConfig([
+      {
+        source: 'c.jsonc',
+        text: JSON.stringify({
+          agents: {
+            scout: { model: [{ id: 'p/h', variant: 'high' }, 'p/f', 'p/g#own'] },
+            construct: { variant: 'low', model: ['p/x', 'p/y'] },
+            arbiter: { model: ['p/plain'] },
+          },
+        }),
+      },
+      // Neutralize the auto-active built-in default so the base agents show.
+      { source: 'no-built-in-default.jsonc', text: '{ "presets": { "default": {} } }' },
+    ]);
+    // agentModelChains is unchanged; details add variant provenance.
+    expect(config.agentModelChains?.scout).toEqual(['p/h#high', 'p/f#high', 'p/g#own']);
+    expect(config.agentModelChainDetails?.scout).toEqual([
+      { model: 'p/h', ref: 'p/h#high', variant: 'high', origin: 'entry' },
+      { model: 'p/f', ref: 'p/f#high', variant: 'high', origin: 'inherited' },
+      { model: 'p/g', ref: 'p/g#own', variant: 'own', origin: 'entry' },
+    ]);
+    expect(config.agentModelChainDetails?.construct).toEqual([
+      { model: 'p/x', ref: 'p/x#low', variant: 'low', origin: 'agent' },
+      { model: 'p/y', ref: 'p/y#low', variant: 'low', origin: 'agent' },
+    ]);
+    expect(config.agentModelChainDetails?.arbiter).toEqual([{ model: 'p/plain', ref: 'p/plain', origin: 'none' }]);
+  });
+
+  it('formats a resolved preset as a standalone JSONC snippet', () => {
+    const sources = [
+      {
+        source: 'c.jsonc',
+        text: JSON.stringify({
+          presets: {
+            root: { caps: { maxAttempts: 2 } },
+            leaf: { extends: 'root', description: 'Leaf', doneAllowlist: ['leafcheck *'] },
+          },
+        }),
+      },
+    ];
+    const snippet = formatPresetJsonc(inspectPreset(sources, 'leaf'));
+    expect(snippet.split('\n')[0]).toBe('// Preset "leaf" (user): root -> leaf');
+    const parsed = JSON.parse(
+      snippet
+        .split('\n')
+        .filter((line) => !line.startsWith('//'))
+        .join('\n'),
+    ) as unknown;
+    expect(parsed).toEqual({
+      presets: { leaf: { description: 'Leaf', caps: { maxAttempts: 2 }, doneAllowlist: ['leafcheck *'] } },
+    });
+    // The snippet is valid JSONC and round-trips as a standalone preset.
+    const roundTrip = inspectPreset([{ source: 'export.jsonc', text: snippet }], 'leaf');
+    expect(roundTrip.body).toEqual(parsed && (parsed as { presets: { leaf: unknown } }).presets.leaf);
+    expect(roundTrip.config.doneAllowlist).toEqual(['leafcheck *']);
+  });
+
+  it('validates presets: unknown names, unknown extends, cycles and invalid extends', () => {
+    expect(
+      validatePresets([{ source: 'c.jsonc', text: '{ "presets": { "cheap": { "extends": "default" } } }' }]),
+    ).toEqual([]);
+    expect(validatePresets([{ source: 'c.jsonc', text: '{ "preset": "nope" }' }])).toContainEqual({
+      kind: 'unknown-preset',
+      path: 'preset',
+      message: 'unknown preset "nope"',
+    });
+    expect(
+      validatePresets([{ source: 'c.jsonc', text: '{ "presets": { "child": { "extends": "ghost" } } }' }]),
+    ).toContainEqual({ kind: 'unknown-extends', path: 'presets.child.extends', message: 'unknown preset "ghost"' });
+    const cycle = validatePresets([
+      { source: 'c.jsonc', text: '{ "presets": { "a": { "extends": "b" }, "b": { "extends": "a" } } }' },
+    ]);
+    expect(cycle.some((issue) => issue.kind === 'extends-cycle' && issue.path === 'presets.b.extends')).toBe(true);
+    const invalidExtends = validatePresets([
+      { source: 'c.jsonc', text: '{ "presets": { "child": { "extends": 7 } } }' },
+    ]);
+    expect(invalidExtends).toContainEqual({
+      kind: 'invalid-extends',
+      path: 'presets.child.extends',
+      message: expect.stringContaining('expected a non-empty preset name'),
+    });
+  });
+
+  it('flags unsupported model variants per preset when given the supported set', () => {
+    const sources = [
+      {
+        source: 'c.jsonc',
+        text: JSON.stringify({
+          preset: 'cheap',
+          presets: { cheap: { agents: { construct: { variant: 'low', model: [{ id: 'p/a', variant: 'high' }, 'p/b'] } } } },
+        }),
+      },
+      // Neutralize the built-in default so only `cheap` contributes chains.
+      { source: 'no-built-in-default.jsonc', text: '{ "presets": { "default": {} } }' },
+    ];
+    expect(validatePresets(sources, { supportedVariants: ['low'] })).toEqual([
+      {
+        kind: 'unsupported-variant',
+        path: 'presets.cheap.agents.construct.model[0]',
+        message: 'unsupported model variant "high" for "p/a"',
+      },
+    ]);
+    expect(validatePresets(sources, { supportedVariants: ['high', 'low'] })).toEqual([]);
+    // Without a supported set only structural checks run.
+    expect(validatePresets(sources)).toEqual([]);
+  });
 });
 
 describe('guildhall.schema.json parity with the core validator', () => {
@@ -1831,6 +2007,16 @@ describe('guildhall.schema.json parity with the core validator', () => {
     expect(trust['minSamples']).toMatchObject({ type: 'integer', minimum: 1 });
     expect(schema.properties['trust']).toEqual({ $ref: '#/$defs/trust' });
     expect(defProperties('presetEntry')['trust']).toEqual({ $ref: '#/$defs/trust' });
+  });
+
+  it('mirrors the preset description as an optional non-empty string', () => {
+    const presetEntry = schema.$defs['presetEntry']!;
+    expect(defProperties('presetEntry')['description']).toEqual({
+      type: 'string',
+      minLength: 1,
+      description: expect.any(String),
+    });
+    expect((presetEntry['required'] as string[] | undefined) ?? []).not.toContain('description');
   });
 
   it('accepts a $schema key in guildhall.jsonc without failing resolution', () => {

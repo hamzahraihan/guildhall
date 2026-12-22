@@ -22,6 +22,7 @@ export type BuiltInPresetBody = Readonly<Record<string, unknown>>;
 
 export const BUILT_IN_PRESETS: Readonly<Record<string, BuiltInPresetBody>> = {
   default: {
+    description: 'Free-model fallback chains for every guild agent, plus caps (the shipped default).',
     // Slim fallback.maxRetries: 6 -> Guildhall caps.maxAttempts: 6.
     caps: { maxAttempts: 6 },
     agents: {

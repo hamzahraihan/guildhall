@@ -26,14 +26,20 @@ import { resolveGuildhallConfig } from '../src/core/config.ts';
 import { LedgerStore } from '../src/core/ledger/store.ts';
 import {
   GUILDHALL_AGENT_IDS,
+  PRESET_PICKER_ACTIVE_MARKER,
+  clampPresetPickerIndex,
+  formatAgentChainView,
   formatConfigSidebarLines,
   formatConfigSidebarRows,
+  formatPresetPickerRows,
   formatRunSidebar,
   formatRunSidebarLines,
   formatRunSidebarRows,
   groupSessionsByAgent,
   agentRowModelLabel,
   latestAgentModelLabel,
+  movePresetPickerSelection,
+  presetPickerIndex,
   progressBar,
   sessionModelLabel,
   sidebarAgentIds,
@@ -321,6 +327,125 @@ describe('structured sidebar rows', () => {
     const rows = formatRunSidebarRows(runState({ stopped: true }));
     expect(rows[0]).toMatchObject({ label: 'run', value: 'current stopped', line: 'run current stopped' });
     expect(rows[1]?.tone).toBe('error');
+  });
+});
+
+describe('preset picker helpers', () => {
+  const presets = ['cheap', 'deep-free', 'default'] as const;
+
+  it('formats one row per preset, marking the active one and keeping descriptions', () => {
+    const rows = formatPresetPickerRows(presets, 'deep-free', {
+      cheap: 'small caps',
+      'deep-free': 'deep chain',
+    });
+    expect(rows.map((row) => row.name)).toEqual([...presets]);
+    expect(rows.map((row) => row.active)).toEqual([false, true, false]);
+    expect(rows[1]).toEqual({
+      name: 'deep-free',
+      active: true,
+      description: 'deep chain',
+      line: `${PRESET_PICKER_ACTIVE_MARKER} deep-free - deep chain`,
+    });
+    // No description supplied: the field is absent, not an empty string.
+    expect(rows[2]).toEqual({ name: 'default', active: false, line: '  default' });
+    expect(rows[0]?.line).toBe('  cheap - small caps');
+  });
+
+  it('omits blank descriptions and marks nothing when no preset is active', () => {
+    const rows = formatPresetPickerRows(['a', 'b'], undefined, { a: '', b: '   ' });
+    expect(rows).toEqual([
+      { name: 'a', active: false, line: '  a' },
+      { name: 'b', active: false, line: '  b' },
+    ]);
+  });
+
+  it('finds the active index and clamps indices into the list', () => {
+    expect(presetPickerIndex(presets, 'deep-free')).toBe(1);
+    expect(presetPickerIndex(presets, 'missing')).toBe(-1);
+    expect(presetPickerIndex(presets, undefined)).toBe(-1);
+    expect(presetPickerIndex([], 'default')).toBe(-1);
+
+    expect(clampPresetPickerIndex(presets, -3)).toBe(0);
+    expect(clampPresetPickerIndex(presets, 1)).toBe(1);
+    expect(clampPresetPickerIndex(presets, 99)).toBe(2);
+    expect(clampPresetPickerIndex(presets, 1.9)).toBe(1);
+    expect(clampPresetPickerIndex(presets, Number.NaN)).toBe(0);
+    expect(clampPresetPickerIndex([], 4)).toBe(-1);
+  });
+
+  it('moves next/previous with wraparound and starts from either end', () => {
+    // next from the last wraps to the first; previous from the first to the last
+    expect(movePresetPickerSelection(presets, 2, 1)).toBe(0);
+    expect(movePresetPickerSelection(presets, 0, -1)).toBe(2);
+    expect(movePresetPickerSelection(presets, 1, 1)).toBe(2);
+    expect(movePresetPickerSelection(presets, 1, -1)).toBe(0);
+    // a full lap is a no-op; a large delta wraps
+    expect(movePresetPickerSelection(presets, 1, 3)).toBe(1);
+    expect(movePresetPickerSelection(presets, 0, 5)).toBe(2);
+    // an unset selection starts at the first row forward, the last backward
+    expect(movePresetPickerSelection(presets, -1, 1)).toBe(0);
+    expect(movePresetPickerSelection(presets, -1, -1)).toBe(2);
+    // index clamping applies before the move
+    expect(movePresetPickerSelection(presets, 99, 1)).toBe(0);
+    // an empty list has nothing to select
+    expect(movePresetPickerSelection([], 0, 1)).toBe(-1);
+    expect(movePresetPickerSelection([], -1, -1)).toBe(-1);
+  });
+});
+
+describe('formatAgentChainView', () => {
+  it('heads with the agent and formats ordered entries with variant and origin', () => {
+    const view = formatAgentChainView('construct', [
+      { id: 'opencode/big-pickle', origin: 'agent' },
+      { id: 'anthropic/claude-x', variant: 'high', origin: 'tier' },
+      { id: 'openai/o3', variant: 'low' },
+    ]);
+    expect(view.header).toBe('construct model chain');
+    expect(view.rows.map((row) => row.step)).toEqual([1, 2, 3]);
+    expect(view.rows[0]).toMatchObject({
+      model: 'opencode/big-pickle',
+      origin: 'agent',
+      line: '1. opencode/big-pickle (agent)',
+    });
+    // The entry variant becomes the #suffix, the origin sits in parentheses.
+    expect(view.rows[1]).toMatchObject({
+      model: 'anthropic/claude-x',
+      variant: 'high',
+      origin: 'tier',
+      line: '2. anthropic/claude-x#high (tier)',
+    });
+    // No origin: no parentheses; no variant: no suffix.
+    expect(view.rows[2]?.line).toBe('3. openai/o3#low');
+    expect(view.rows[2]).not.toHaveProperty('origin');
+    expect(view.rows[0]).not.toHaveProperty('variant');
+  });
+
+  it('never duplicates a variant already in the id and trims labels', () => {
+    const view = formatAgentChainView(' scout ', [
+      { id: ' opencode/m#high ', variant: 'high', origin: '  preset  ' },
+      { id: 'm2', variant: '   ', origin: '   ' },
+    ]);
+    expect(view.header).toBe('scout model chain');
+    expect(view.rows[0]).toMatchObject({
+      model: 'opencode/m#high',
+      variant: 'high',
+      origin: 'preset',
+      line: '1. opencode/m#high (preset)',
+    });
+    // Blank variant/origin are omitted rather than rendered as empty labels.
+    expect(view.rows[1]).toEqual({ step: 2, model: 'm2', line: '2. m2' });
+  });
+
+  it('skips blank ids and renumbers, and handles an empty chain', () => {
+    const view = formatAgentChainView('arbiter', [
+      { id: '   ' },
+      { id: 'first', origin: 'agent' },
+      { id: '' },
+      { id: 'second', origin: 'tier' },
+    ]);
+    expect(view.rows.map((row) => row.line)).toEqual(['1. first (agent)', '2. second (tier)']);
+    expect(formatAgentChainView('arbiter', [])).toEqual({ header: 'arbiter model chain', rows: [] });
+    expect(formatAgentChainView('  ', [])).toEqual({ header: 'model chain', rows: [] });
   });
 });
 

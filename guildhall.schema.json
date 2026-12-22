@@ -356,6 +356,11 @@
         "trust": { "$ref": "#/$defs/trust" },
         "integrations": { "$ref": "#/$defs/integrations" },
         "triggers": { "$ref": "#/$defs/triggers" },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional human-readable summary, shown in preset listings. Metadata only: never part of the effective config."
+        },
         "extends": { "type": "string", "minLength": 1 }
       }
     }

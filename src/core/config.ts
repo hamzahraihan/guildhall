@@ -21,7 +21,11 @@
  * replace). The preset map always includes the built-in presets
  * (src/core/defaultPresets.ts): with no preset selected, `default` is
  * active (a user-defined `default` replaces it; `"default": {}` neutralizes
- * it).
+ * it). A preset entry may carry an optional `description` (metadata only,
+ * never part of the effective config). Resolution exposes per-preset
+ * `presetMetadata` (description, source built-in/user, extends), and the
+ * pure `inspectPreset`, `validatePresets` and `formatPresetJsonc` helpers
+ * reuse the same resolver for the preset surfaces.
  *
  * Custom agents: an `agents.<id>` entry whose id is not a built-in defines
  * a custom agent ({description, system, mode?, model?, variant?, permissions?,
@@ -41,8 +45,10 @@
  * variant then inherits the chain head's variant. Dedupe runs after all of
  * that. The normalized strings ride in `agentModelChains`/`agentModels`
  * (and a custom definition's `model` head), which the adapter already
- * parses; a custom definition also exposes the agent-level `variant`
- * itself.
+ * parses; `agentModelChainDetails` carries the same chains as ordered
+ * entries with each entry's effective variant and origin (entry, agent,
+ * inherited, or none). A custom definition also exposes the agent-level
+ * `variant` itself.
  */
 import { DEFAULT_CAPS, type Caps } from './caps.ts';
 import { BUILT_IN_PRESETS } from './defaultPresets.ts';
@@ -118,6 +124,79 @@ export interface BuiltInAgentPromptOverride {
   readonly promptAppend?: string;
 }
 
+/** Where a defined preset came from: shipped with Guildhall or declared in a config file. */
+export type PresetSource = 'built-in' | 'user';
+
+/**
+ * Metadata for one defined preset (`GuildhallConfig.presetMetadata`): its
+ * declared description, where it came from, and what it extends. A user
+ * preset that overrides a built-in name counts as `user`.
+ */
+export interface PresetMetadata {
+  readonly name: string;
+  readonly description?: string;
+  readonly source: PresetSource;
+  readonly extends?: string;
+}
+
+/** Where a resolved model entry's variant came from (see `AgentModelChainEntry`). */
+export type ModelVariantOrigin = 'entry' | 'agent' | 'inherited' | 'none';
+
+/** One resolved fallback entry of an agent model chain, with variant provenance. */
+export interface AgentModelChainEntry {
+  /** `"provider/model"` without any `#variant` suffix. */
+  readonly model: string;
+  /** Normalized ref, `"provider/model#variant"` when a variant applies (matches `agentModelChains`). */
+  readonly ref: string;
+  /** Effective variant, absent when none applies. */
+  readonly variant?: string;
+  /** The entry's own variant, else the agent-level variant, else chain-head inheritance, else none. */
+  readonly origin: ModelVariantOrigin;
+}
+
+/** One preset's resolved inspection (`inspectPreset`). */
+export interface ResolvedPreset {
+  readonly name: string;
+  /** The preset's own declared description (not inherited through `extends`). */
+  readonly description?: string;
+  readonly source: PresetSource;
+  /** Extends chain, root first, ending with `name`. */
+  readonly chain: readonly string[];
+  /** The preset entry with its ancestors folded in and `extends` removed. */
+  readonly body: Readonly<Record<string, unknown>>;
+  /** The effective config with this preset active (the existing resolver's output). */
+  readonly config: GuildhallConfig;
+}
+
+/** Kind of one `validatePresets` issue. */
+export type PresetIssueKind =
+  | 'unknown-preset'
+  | 'unknown-extends'
+  | 'extends-cycle'
+  | 'invalid-extends'
+  | 'unsupported-variant'
+  | 'invalid-config';
+
+/** One structured preset-validation issue (`validatePresets`). */
+export interface PresetIssue {
+  readonly kind: PresetIssueKind;
+  /** Config key path the issue names (e.g. `presets.cheap.extends`). */
+  readonly path: string;
+  /** Human-readable detail, without the path prefix. */
+  readonly message: string;
+}
+
+/** Options for `validatePresets`. */
+export interface ValidatePresetsOptions {
+  /**
+   * Variant names the host accepts. When given, every preset's effective
+   * agent chains are checked for a variant outside this set; absent, only
+   * structural issues are reported.
+   */
+  readonly supportedVariants?: readonly string[];
+}
+
+
 export interface GuildhallConfig {
   /** Resolved tier chains; a tier with no models configured is an empty chain. */
   readonly tiers: TierChains;
@@ -186,6 +265,21 @@ export interface GuildhallConfig {
   readonly preset?: string;
   /** Defined preset names (the `presets` map keys plus built-ins), sorted; always includes `default`. */
   readonly presets: readonly string[];
+  /**
+   * Per-preset metadata keyed by name (description, source, extends), one
+   * entry per name in `presets`. Optional on the interface so hand-built
+   * fixtures keep compiling; resolution always populates it.
+   */
+  readonly presetMetadata?: Readonly<Record<string, PresetMetadata>>;
+  /**
+   * Per-agent chain detail: the same keys and order as `agentModelChains`,
+   * one entry per resolved fallback with its effective variant and where it
+   * came from (entry variant over agent variant over chain-head
+   * inheritance). `agentModelChains` itself is unchanged. Optional on the
+   * interface so hand-built fixtures keep compiling; resolution always
+   * populates it.
+   */
+  readonly agentModelChainDetails?: Readonly<Record<string, readonly AgentModelChainEntry[]>>;
 }
 
 /** Agents that can carry skill grants (config `skills.<agent>`). */
@@ -277,7 +371,7 @@ const TOP_LEVEL_KEYS = new Set([
   'presets',
 ]);
 
-/** Keys allowed inside one `presets.<name>` entry: the base sections plus `extends`. */
+/** Keys allowed inside one `presets.<name>` entry: the base sections plus `description` and `extends`. */
 const PRESET_ENTRY_KEYS = new Set([
   'tiers',
   'shell',
@@ -293,6 +387,7 @@ const PRESET_ENTRY_KEYS = new Set([
   'trust',
   'integrations',
   'triggers',
+  'description',
   'extends',
 ]);
 
@@ -658,80 +753,90 @@ function modelEntryPartsOf(entry: unknown): { readonly id: string; readonly vari
 }
 
 /**
- * Normalize one model entry's parts to `"provider/model#variant"` when a
- * variant applies. Precedence: the entry's own variant — the object
- * `variant`, else a `#suffix` already in its id (split at the first `#`,
- * as the adapter parses it) — over the agent-level `variant`, else none.
- * With no variant applying the id is returned byte-identical.
+ * One resolved chain entry: the base model ref, the normalized ref (what
+ * `agentModelChains` carries), the effective variant and its origin (the
+ * entry's own variant over the agent-level one; head inheritance is
+ * applied afterwards by `modelChainEntries`).
  */
-function normalizeModelEntry(
+function modelChainEntry(
   parts: { readonly id: string; readonly variant?: string },
   agentVariant: string | undefined,
-): string {
-  const rawId = parts.id;
-  const hash = rawId.indexOf('#');
-  const base = hash >= 0 ? rawId.slice(0, hash) : rawId;
-  const suffix = hash >= 0 ? rawId.slice(hash + 1) : undefined;
+): AgentModelChainEntry {
+  const hash = parts.id.indexOf('#');
+  const base = hash >= 0 ? parts.id.slice(0, hash) : parts.id;
+  const suffix = hash >= 0 ? parts.id.slice(hash + 1) : undefined;
   const ownVariant = parts.variant ?? (suffix !== undefined && suffix !== '' ? suffix : undefined);
-  const effective = ownVariant ?? agentVariant;
-  return effective !== undefined ? `${base}#${effective}` : rawId;
+  const variant = ownVariant ?? agentVariant;
+  const origin: ModelVariantOrigin =
+    ownVariant !== undefined ? 'entry' : agentVariant !== undefined ? 'agent' : 'none';
+  return {
+    model: base,
+    ref: variant !== undefined ? `${base}#${variant}` : parts.id,
+    ...(variant !== undefined ? { variant } : {}),
+    origin,
+  };
 }
 
 /**
- * Non-empty `#variant` suffix of a resolved ref, if any. Split at the first
- * `#` as the adapter parses it (`splitVariantRef`): an empty suffix counts
- * as no variant.
+ * Resolved chain entries under an optional agent-level `variant`: every
+ * entry normalized (entry variant over agent variant), then every entry
+ * after the head that is still bare inherits the head's variant, then
+ * deduped by ref. Mirrors `modelChain`, which projects `ref` from it.
  */
-function variantSuffixOf(ref: string): string | undefined {
-  const hash = ref.indexOf('#');
-  if (hash < 0) return undefined;
-  const suffix = ref.slice(hash + 1);
-  return suffix === '' ? undefined : suffix;
-}
-
-/**
- * `ref` carrying `variant` when it has no non-empty `#variant` suffix of its
- * own; an empty suffix is dropped rather than doubled (`p/b#` -> `p/b#high`).
- */
-function inheritVariant(ref: string, variant: string): string {
-  if (variantSuffixOf(ref) !== undefined) return ref;
-  const hash = ref.indexOf('#');
-  return `${hash >= 0 ? ref.slice(0, hash) : ref}#${variant}`;
+function modelChainEntries(value: unknown, agentVariant?: string): readonly AgentModelChainEntry[] | undefined {
+  if (typeof value === 'string') {
+    return value.trim() === '' ? undefined : [modelChainEntry({ id: value }, agentVariant)];
+  }
+  if (!Array.isArray(value)) return undefined;
+  const entries: AgentModelChainEntry[] = [];
+  for (const entry of value) {
+    const parts = modelEntryPartsOf(entry);
+    if (parts !== undefined) entries.push(modelChainEntry(parts, agentVariant));
+    // Shapes validation rejected are dropped here; validation already named them.
+  }
+  const head = entries[0];
+  if (head === undefined) return undefined;
+  const headVariant = head.variant;
+  const inherited =
+    headVariant === undefined
+      ? entries
+      : entries.map((entry, index) =>
+          index === 0 || entry.variant !== undefined
+            ? entry
+            : { model: entry.model, ref: `${entry.model}#${headVariant}`, variant: headVariant, origin: 'inherited' as const },
+        );
+  const seen = new Set<string>();
+  const out: AgentModelChainEntry[] = [];
+  for (const entry of inherited) {
+    if (seen.has(entry.ref)) continue;
+    seen.add(entry.ref);
+    out.push(entry);
+  }
+  return out;
 }
 
 /**
  * Resolved chain for a validated model value under the entry's agent-level
- * `variant`: every entry normalized (see normalizeModelEntry), then every
- * entry after the head that is still bare inherits the head's variant, then
- * deduped. Dedupe is last, so `["p/a#high", "p/a"]` collapses to
+ * `variant`: every entry normalized (entry variant over agent variant), then
+ * every entry after the head that is still bare inherits the head's variant,
+ * then deduped. Dedupe is last, so `["p/a#high", "p/a"]` collapses to
  * `["p/a#high"]` while the same model with different variants stays
  * distinct. A scalar is a one-element chain, so inheritance never applies.
  */
 function modelChain(value: unknown, agentVariant?: string): readonly string[] | undefined {
-  if (typeof value === 'string') {
-    return value.trim() === '' ? undefined : [normalizeModelEntry({ id: value }, agentVariant)];
-  }
-  if (Array.isArray(value)) {
-    const out: string[] = [];
-    for (const entry of value) {
-      const parts = modelEntryPartsOf(entry);
-      if (parts !== undefined) out.push(normalizeModelEntry(parts, agentVariant));
-      // Shapes validation rejected are dropped here; validation already named them.
-    }
-    const head = out[0];
-    if (head === undefined) return undefined;
-    const headVariant = variantSuffixOf(head);
-    const inherited =
-      headVariant === undefined ? out : out.map((ref, index) => (index === 0 ? ref : inheritVariant(ref, headVariant)));
-    return [...new Set(inherited)];
-  }
-  return undefined;
+  return modelChainEntries(value, agentVariant)?.map((entry) => entry.ref);
 }
 
 /** Resolved chain for one raw agent entry, bundling its `model` with its agent-level `variant`. */
 function resolvedModelChainOf(entry: unknown): readonly string[] | undefined {
   if (!isRecord(entry)) return undefined;
   return modelChain(entry['model'], agentVariantOf(entry));
+}
+
+/** Chain detail for one raw agent entry (same normalization as resolvedModelChainOf). */
+function resolvedModelChainDetailsOf(entry: unknown): readonly AgentModelChainEntry[] | undefined {
+  if (!isRecord(entry)) return undefined;
+  return modelChainEntries(entry['model'], agentVariantOf(entry));
 }
 
 /**
@@ -1155,6 +1260,13 @@ function validateRaw(value: unknown, source: string): { raw: Raw; warnings: stri
         continue;
       }
       const cleanEntry = validateConfigBody(entry, source, issues, warnings, path, PRESET_ENTRY_KEYS);
+      if (entry['description'] !== undefined) {
+        if (typeof entry['description'] === 'string' && entry['description'].trim() !== '') {
+          cleanEntry['description'] = entry['description'];
+        } else {
+          issues.push(`${path}.description: expected a non-empty string, got ${describe(entry['description'])}`);
+        }
+      }
       if (entry['extends'] !== undefined) {
         if (typeof entry['extends'] === 'string' && entry['extends'].trim() !== '') {
           cleanEntry['extends'] = entry['extends'];
@@ -1181,6 +1293,18 @@ function mergeRaw(base: Raw, overlay: Raw): Raw {
   return out;
 }
 
+/** Result of preset-graph validation and active-preset folding (internal). */
+interface PresetResolution {
+  readonly effective: Raw;
+  readonly preset: string | undefined;
+  readonly presetNames: readonly string[];
+  readonly metadata: Readonly<Record<string, PresetMetadata>>;
+  /** Active preset's extends chain, root first; empty when none is active. */
+  readonly chain: readonly string[];
+  /** Active preset's folded body (`extends` stripped, `description` kept); undefined when none is active. */
+  readonly body: Raw | undefined;
+}
+
 /**
  * Validate the merged `presets` graph and fold the active preset's
  * extends chain into one overlay raw, ancestors first (root first, the
@@ -1190,7 +1314,9 @@ function mergeRaw(base: Raw, overlay: Raw): Raw {
  * unknown active name names `preset`. `source` labels the error (merged
  * configs have no single file, so the closest — last — source is used).
  * Returns the effective raw (base without `preset`/`presets`, overlaid
- * with the chain) plus the active name and the sorted defined names.
+ * with the chain, metadata stripped) plus the active name, the sorted
+ * defined names, per-preset metadata, and the active preset's root-first
+ * chain and folded body (the body keeps `description`, drops `extends`).
  * Built-in presets (BUILT_IN_PRESETS) are seeded under the user's map, so
  * `default` always exists; a user preset of the same name replaces the
  * built-in entry wholesale. With no active preset the base is returned
@@ -1200,12 +1326,24 @@ function resolvePresetOverlay(
   merged: Raw,
   activePreset: string | undefined,
   source: string,
-): { effective: Raw; preset: string | undefined; presetNames: readonly string[] } {
+): PresetResolution {
   const userPresets = isRecord(merged['presets']) ? merged['presets'] : {};
   // Seeded by name, not deep-merged: a user-defined `default` must be able to
   // neutralize the built-in with `"default": {}` (and replace it otherwise).
   const presetsRaw: Raw = { ...BUILT_IN_PRESETS, ...userPresets };
   const presetNames = Object.keys(presetsRaw).sort();
+  const metadata: Record<string, PresetMetadata> = {};
+  for (const name of presetNames) {
+    const entry = presetsRaw[name];
+    const record = isRecord(entry) ? entry : {};
+    metadata[name] = {
+      name,
+      ...(typeof record['description'] === 'string' ? { description: record['description'] } : {}),
+      // A user entry that overrides a built-in name counts as user.
+      source: Object.hasOwn(userPresets, name) ? 'user' : 'built-in',
+      ...(typeof record['extends'] === 'string' ? { extends: record['extends'] } : {}),
+    };
+  }
   const issues: string[] = [];
 
   if (activePreset !== undefined && activePreset.trim() === '') {
@@ -1252,7 +1390,7 @@ function resolvePresetOverlay(
 
   const { preset: _selector, presets: _map, ...base } = merged;
   if (activePreset === undefined) {
-    return { effective: base, preset: undefined, presetNames };
+    return { effective: base, preset: undefined, presetNames, metadata, chain: [], body: undefined };
   }
 
   // Walk the chain from the active preset up, then fold root-first so
@@ -1263,19 +1401,34 @@ function resolvePresetOverlay(
     chain.push(current);
     current = extendsOf(current);
   }
+  const rootFirst = [...chain].reverse();
   let overlay: Raw = {};
-  for (const name of chain.reverse()) {
+  for (const name of rootFirst) {
     const entry = presetsRaw[name];
     if (!isRecord(entry)) continue;
     const { extends: _extends, ...entryBody } = entry;
     overlay = mergeRaw(overlay, entryBody);
   }
-  return { effective: mergeRaw(base, overlay), preset: activePreset, presetNames };
+  // `description` is preset metadata, not a config key: keep it in the
+  // exported body, never in the effective config.
+  const { description: _description, ...overlayConfig } = overlay;
+  return {
+    effective: mergeRaw(base, overlayConfig),
+    preset: activePreset,
+    presetNames,
+    metadata,
+    chain: rootFirst,
+    body: overlay,
+  };
 }
 
 function resolve(
   merged: Raw,
-  presetMeta: { preset: string | undefined; presetNames: readonly string[] },
+  presetMeta: {
+    preset: string | undefined;
+    presetNames: readonly string[];
+    metadata: Readonly<Record<string, PresetMetadata>>;
+  },
 ): GuildhallConfig {
   const tiersRaw = isRecord(merged['tiers']) ? merged['tiers'] : {};
   const tiers = {} as Record<Tier, TierChain>;
@@ -1356,6 +1509,20 @@ function resolve(
     }
     return chains;
   };
+  const agentModelChainDetailMap = (): Readonly<Record<string, readonly AgentModelChainEntry[]>> => {
+    const details: Record<string, readonly AgentModelChainEntry[]> = {};
+    for (const key of ['guildmaster', 'scout', 'construct', 'journeyman', 'artificer', 'chronicler', 'cartographer', 'arbiter']) {
+      const detail = resolvedModelChainDetailsOf(effectiveAgentEntry(key));
+      if (detail !== undefined) details[key] = detail;
+    }
+    for (const [key, entry] of Object.entries(agentsRaw)) {
+      if (BUILT_IN_AGENT_ID_SET.has(key) || !isRecord(entry)) continue;
+      if (LEGACY_AGENT_ID_ALIASES[key] !== undefined && entry['system'] === undefined) continue;
+      const detail = resolvedModelChainDetailsOf(entry);
+      if (detail !== undefined) details[key] = detail;
+    }
+    return details;
+  };
   const agentPromptOverrides = (): GuildhallConfig['agentPrompts'] => {
     const overrides: Partial<Record<string, BuiltInAgentPromptOverride>> = {};
     for (const key of ['guildmaster', 'scout', 'construct', 'journeyman', 'artificer', 'chronicler', 'cartographer', 'arbiter']) {
@@ -1431,6 +1598,7 @@ function resolve(
   const trustRaw = isRecord(merged['trust']) ? merged['trust'] : undefined;
   const integrationsRaw = isRecord(merged['integrations']) ? merged['integrations'] : {};
   const triggersRaw = isRecord(merged['triggers']) ? merged['triggers'] : {};
+  const chainDetails = agentModelChainDetailMap();
 
   const config: {
     tiers: TierChains;
@@ -1443,6 +1611,7 @@ function resolve(
     agents: GuildhallConfig['agents'];
     agentModels: GuildhallConfig['agentModels'];
     agentModelChains: Readonly<Record<string, readonly string[]>>;
+    agentModelChainDetails: Readonly<Record<string, readonly AgentModelChainEntry[]>>;
     customAgents: GuildhallConfig['customAgents'];
     agentPrompts: GuildhallConfig['agentPrompts'];
     skills: SkillGrants;
@@ -1453,6 +1622,7 @@ function resolve(
     triggers: NonNullable<GuildhallConfig['triggers']>;
     preset?: string;
     presets: readonly string[];
+    presetMetadata: Readonly<Record<string, PresetMetadata>>;
   } = {
     tiers,
     cue: (merged['cue'] as string | undefined) ?? 'quest',
@@ -1472,6 +1642,7 @@ function resolve(
     },
     agentModels: agentModelPins(),
     agentModelChains: agentModelChains(),
+    agentModelChainDetails: chainDetails,
     customAgents: customAgentDefinitions(),
     agentPrompts: agentPromptOverrides(),
     skills: skillGrants(),
@@ -1492,6 +1663,7 @@ function resolve(
       pollMs: (triggersRaw['pollMs'] as number | undefined) ?? 2000,
     },
     presets: [...presetMeta.presetNames],
+    presetMetadata: { ...presetMeta.metadata },
   };
   if (trustRaw !== undefined) {
     const trust: {
@@ -1533,6 +1705,15 @@ export function resolveGuildhallConfig(
   readonly config: GuildhallConfig;
   readonly warnings: readonly string[];
 } {
+  const { config, warnings } = resolveGuildhallConfigDetailed(sources, options);
+  return { config, warnings };
+}
+
+/** The resolver plus the active preset's internal resolution (chain, folded body, metadata). */
+function resolveGuildhallConfigDetailed(
+  sources: readonly ConfigSource[],
+  options?: ResolveGuildhallConfigOptions | string,
+): { config: GuildhallConfig; warnings: readonly string[]; presetResolution: PresetResolution } {
   let merged: Raw = {};
   const warnings: string[] = [];
   for (const { source, text } of sources) {
@@ -1546,6 +1727,105 @@ export function resolveGuildhallConfig(
   // then file) still wins and is validated against the (seeded) preset map.
   const activePreset = requested ?? fileSelector ?? 'default';
   const sourceLabel = sources[sources.length - 1]?.source ?? 'guildhall config';
-  const { effective, preset, presetNames } = resolvePresetOverlay(merged, activePreset, sourceLabel);
-  return { config: resolve(effective, { preset, presetNames }), warnings };
+  const presetResolution = resolvePresetOverlay(merged, activePreset, sourceLabel);
+  const { effective, preset, presetNames, metadata } = presetResolution;
+  return {
+    config: resolve(effective, { preset, presetNames, metadata }),
+    warnings,
+    presetResolution,
+  };
+}
+
+/**
+ * Inspect one named preset without starting a run: its metadata, root-first
+ * extends chain, folded body and the fully resolved config with it active.
+ * Reuses the same resolver as `resolveGuildhallConfig` (no second merge
+ * implementation); an unknown name is a ConfigError naming `preset`, and an
+ * extends cycle or unknown `extends` anywhere in the map throws as usual.
+ */
+export function inspectPreset(sources: readonly ConfigSource[], name: string): ResolvedPreset {
+  const { config, presetResolution } = resolveGuildhallConfigDetailed(sources, { preset: name });
+  const metadata = presetResolution.metadata[name]!;
+  return {
+    name,
+    ...(metadata.description !== undefined ? { description: metadata.description } : {}),
+    source: metadata.source,
+    chain: presetResolution.chain,
+    body: presetResolution.body ?? {},
+    config,
+  };
+}
+
+/**
+ * Format a resolved preset as a standalone JSONC snippet: a comment header
+ * (name, source, extends chain) over a `presets` object holding the folded
+ * body, so the snippet is pasteable into guildhall.jsonc and reproduces the
+ * preset without its ancestors.
+ */
+export function formatPresetJsonc(preset: ResolvedPreset): string {
+  const origin = preset.chain.length > 1 ? `: ${preset.chain.join(' -> ')}` : '';
+  const header = `// Preset ${JSON.stringify(preset.name)} (${preset.source})${origin}`;
+  const snippet = { presets: { [preset.name]: preset.body } };
+  return `${header}\n${JSON.stringify(snippet, null, 2)}`;
+}
+
+/** One `validatePresets` issue from a ConfigError message (path: detail). */
+function presetIssueOf(message: string): PresetIssue {
+  const cycle = /^(.+\.extends): (preset extends cycle detected: .*)$/.exec(message);
+  if (cycle) return { kind: 'extends-cycle', path: cycle[1]!, message: cycle[2]! };
+  const unknown = /^(.+): (unknown preset ".*")$/.exec(message);
+  if (unknown) {
+    return {
+      kind: unknown[1] === 'preset' ? 'unknown-preset' : 'unknown-extends',
+      path: unknown[1]!,
+      message: unknown[2]!,
+    };
+  }
+  const invalidExtends = /^(.+\.extends): (expected a non-empty preset name.*)$/.exec(message);
+  if (invalidExtends) return { kind: 'invalid-extends', path: invalidExtends[1]!, message: invalidExtends[2]! };
+  const colon = message.indexOf(': ');
+  return colon >= 0
+    ? { kind: 'invalid-config', path: message.slice(0, colon), message: message.slice(colon + 2) }
+    : { kind: 'invalid-config', path: '', message };
+}
+
+/**
+ * Validate the preset map and every preset's effective model chains
+ * without starting a run. Structural problems (unknown active name, unknown
+ * `extends`, extends cycles, invalid `extends` values, other bad config)
+ * come from the resolver's own checks; when `supportedVariants` is given,
+ * each preset's resolved chain entries are also checked for a variant
+ * outside that set (a variant inherited from the base config is reported
+ * under every preset whose effective chain carries it). Returns [] when
+ * everything is sound; structural issues short-circuit the variant pass.
+ */
+export function validatePresets(
+  sources: readonly ConfigSource[],
+  options?: ValidatePresetsOptions,
+): readonly PresetIssue[] {
+  let base: GuildhallConfig;
+  try {
+    base = resolveGuildhallConfig(sources).config;
+  } catch (error) {
+    if (error instanceof ConfigError) return error.issues.map(presetIssueOf);
+    throw error;
+  }
+  const supported = options?.supportedVariants;
+  if (supported === undefined) return [];
+  const supportedSet = new Set(supported);
+  const issues: PresetIssue[] = [];
+  for (const name of base.presets) {
+    const { config } = resolveGuildhallConfig(sources, { preset: name });
+    for (const [agent, entries] of Object.entries(config.agentModelChainDetails ?? {})) {
+      entries.forEach((entry, index) => {
+        if (entry.variant === undefined || supportedSet.has(entry.variant)) return;
+        issues.push({
+          kind: 'unsupported-variant',
+          path: `presets.${name}.agents.${agent}.model[${index}]`,
+          message: `unsupported model variant ${JSON.stringify(entry.variant)} for ${JSON.stringify(entry.model)}`,
+        });
+      });
+    }
+  }
+  return issues;
 }

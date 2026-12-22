@@ -354,3 +354,150 @@ export function toggleExpandedAgent(
 ): string | undefined {
   return current === agentId ? undefined : agentId;
 }
+
+// --- Preset picker (TUI preset row expanded into a list) ---
+
+/** Marker prefixed to the active preset row (`▸ `). */
+export const PRESET_PICKER_ACTIVE_MARKER = '▸';
+
+/** One row of the preset picker list. */
+export interface PresetPickerRow {
+  readonly name: string;
+  readonly active: boolean;
+  /** Description for the preset, present only when the caller supplied a non-empty one. */
+  readonly description?: string;
+  /** Flat rendering: marker, name, then ` - description` when there is one. */
+  readonly line: string;
+}
+
+/**
+ * Rows for the preset picker, one per name in the given order (the resolved
+ * config's sorted preset names). The active name carries the `▸` marker and
+ * a description from `descriptions[name]` (empty descriptions are omitted)
+ * follows the name. Pure: the TUI expands its preset row into these instead
+ * of cycling, and falls back to the existing single row when it does not.
+ */
+export function formatPresetPickerRows(
+  presets: readonly string[],
+  active: string | undefined,
+  descriptions: Readonly<Record<string, string>> = {},
+): PresetPickerRow[] {
+  return presets.map((name) => {
+    const isActive = name === active;
+    const description = descriptions[name];
+    const hasDescription = description !== undefined && description.trim().length > 0;
+    const marker = isActive ? PRESET_PICKER_ACTIVE_MARKER : ' ';
+    return {
+      name,
+      active: isActive,
+      ...(hasDescription ? { description } : {}),
+      line: `${marker} ${name}${hasDescription ? ` - ${description}` : ''}`,
+    };
+  });
+}
+
+/** Index of the active preset in the picker list, or -1 when it is absent (or unnamed). */
+export function presetPickerIndex(
+  presets: readonly string[],
+  active: string | undefined,
+): number {
+  return active === undefined ? -1 : presets.indexOf(active);
+}
+
+/**
+ * Clamp a picker index into the list: -1 for an empty list, otherwise the
+ * truncated index limited to [0, length - 1] (a non-finite index reads 0).
+ */
+export function clampPresetPickerIndex(presets: readonly string[], index: number): number {
+  if (presets.length === 0) return -1;
+  if (!Number.isFinite(index)) return 0;
+  return Math.min(presets.length - 1, Math.max(0, Math.trunc(index)));
+}
+
+/**
+ * Move the picker selection by `delta` rows with wraparound, so next
+ * (`delta` 1) after the last row lands on the first and previous (`delta`
+ * -1) before the first lands on the last. An unset selection (-1) starts
+ * at the first row for a forward move and the last for a backward one; an
+ * empty list stays -1.
+ */
+export function movePresetPickerSelection(
+  presets: readonly string[],
+  index: number,
+  delta: number,
+): number {
+  const length = presets.length;
+  if (length === 0) return -1;
+  const step = Number.isFinite(delta) ? Math.trunc(delta) : 0;
+  if (index < 0) return step < 0 ? length - 1 : 0;
+  const base = clampPresetPickerIndex(presets, index);
+  return ((base + step) % length + length) % length;
+}
+
+// --- Per-agent model chain view (issue #20 user story 15) ---
+
+/** One ordered fallback entry of an agent's model chain. */
+export interface AgentChainEntryLike {
+  readonly id: string;
+  /** Variant applied to this entry (entry variant wins over the agent/head variant). */
+  readonly variant?: string;
+  /** Where the entry came from (`agent`, `tier`, `preset`, ...), as a display label. */
+  readonly origin?: string;
+}
+
+/** One formatted chain row: position, model label and provenance. */
+export interface AgentChainRow {
+  /** 1-based position among the displayed entries. */
+  readonly step: number;
+  /** Model id, trimmed, exactly as given (provider prefix kept for debugging). */
+  readonly model: string;
+  readonly variant?: string;
+  readonly origin?: string;
+  /** Flat rendering: `1. model#variant (origin)`. */
+  readonly line: string;
+}
+
+/** Formatted per-agent chain: the agent header line plus one row per entry. */
+export interface AgentChainView {
+  readonly header: string;
+  readonly rows: readonly AgentChainRow[];
+}
+
+/** Model label with the entry variant as a `#suffix`, unless the id already carries one. */
+function chainModelLabel(id: string, variant: string | undefined): string {
+  return variant !== undefined && variant.length > 0 && !id.includes('#')
+    ? `${id}#${variant}`
+    : id;
+}
+
+/**
+ * Per-agent chain view: `header` names the agent, and each row carries the
+ * ordered fallback entry's model id, its variant as a `#suffix` (never
+ * duplicated when the id already has one) and its origin label in
+ * parentheses. Entries with a blank id are skipped and the remaining rows
+ * renumber from 1; a blank variant or origin is omitted rather than shown.
+ */
+export function formatAgentChainView(
+  agentId: string,
+  entries: readonly AgentChainEntryLike[],
+): AgentChainView {
+  const agent = agentId.trim();
+  const rows: AgentChainRow[] = [];
+  for (const entry of entries) {
+    const model = entry.id.trim();
+    if (model.length === 0) continue;
+    const variant = entry.variant?.trim();
+    const origin = entry.origin?.trim();
+    const step = rows.length + 1;
+    const label = chainModelLabel(model, variant);
+    const line = `${step}. ${label}${origin !== undefined && origin.length > 0 ? ` (${origin})` : ''}`;
+    rows.push({
+      step,
+      model,
+      ...(variant !== undefined && variant.length > 0 ? { variant } : {}),
+      ...(origin !== undefined && origin.length > 0 ? { origin } : {}),
+      line,
+    });
+  }
+  return { header: agent.length > 0 ? `${agent} model chain` : 'model chain', rows };
+}

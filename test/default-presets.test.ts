@@ -20,6 +20,18 @@ describe('built-in presets', () => {
     expect(BUILT_IN_PRESETS.default).toBeDefined();
   });
 
+  it('ships a non-empty description for the built-in default', () => {
+    const description = BUILT_IN_PRESETS.default?.['description'];
+    expect(typeof description).toBe('string');
+    expect((description as string).length).toBeGreaterThan(0);
+    const { config } = resolveGuildhallConfig([]);
+    expect(config.presetMetadata?.default).toEqual({
+      name: 'default',
+      description,
+      source: 'built-in',
+    });
+  });
+
   it('resolves the built-in default with zero errors and warnings', () => {
     // A resolve error would throw and fail the test, covering the
     // zero-errors half; the warnings assertion below is a literal zero.
