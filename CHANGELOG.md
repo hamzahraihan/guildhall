@@ -18,6 +18,15 @@ All notable changes to Guildhall are documented here, following
   unchanged because the built-in `default` preset is already auto-active;
   persisted writes (sidebar agent toggles and `/preset`) still rewrite the
   file.
+- New `guildhall` installer CLI (issue #19): `install` (the default
+  command) registers the plugin in the host OpenCode config - global by
+  default, project with `--project` - preserving comments and formatting,
+  idempotently, and creates `guildhall.jsonc` with the `--preset <name>`
+  selector only when it is missing, never overwriting it. `doctor` reports
+  host version, plugin registration, config validity and the active preset;
+  `uninstall` removes the entry and keeps `guildhall.jsonc` unless
+  `--purge`. `--dry-run` writes nothing, `--yes` skips prompts, and
+  `--version`/`-h`/`--help` print the version or usage.
 
 ### Fixed
 

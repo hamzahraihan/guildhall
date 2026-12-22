@@ -156,8 +156,36 @@ screenshots, `subagent` denied; its model is chosen with the per-agent
 
 ### Install
 
-The package is published on npm as `@hamzahraihan/guildhall`. Install it
-with the OpenCode CLI:
+The package is published on npm as `@hamzahraihan/guildhall`. Register it
+with the bundled installer CLI (no global install needed):
+
+```sh
+bunx @hamzahraihan/guildhall install   # default command: register the plugin
+bunx @hamzahraihan/guildhall doctor    # check host version, registration, config, preset
+bunx @hamzahraihan/guildhall uninstall # remove the plugin entry
+```
+
+`install` edits your OpenCode config in place, preserving comments and
+formatting: it appends `@hamzahraihan/guildhall` to the `plugins` array (or
+creates the key), is idempotent, and never overwrites `guildhall.jsonc` - it
+creates it with the chosen preset selector only when missing. When the
+config cannot be edited safely it prints the exact snippet to add by hand
+and exits non-zero. `doctor` reports the host version when discoverable,
+plugin registration, `guildhall.jsonc` validity and the active preset.
+`uninstall` removes the entry and keeps `guildhall.jsonc` unless `--purge`.
+
+Flags: `--project` targets the project config instead of the global one;
+`--preset <name>` picks the preset written into a newly created
+`guildhall.jsonc`; `--dry-run` prints what would change and writes nothing;
+`--yes` applies changes without asking; `--version` and `-h`/`--help` print
+the CLI version or usage.
+
+`guildhall.jsonc` lives at `~/.config/opencode/guildhall.jsonc` globally
+(Windows: `C:\Users\<you>\.config\opencode\guildhall.jsonc`; WSL/Linux:
+`/home/<you>/.config/opencode/guildhall.jsonc`) or at
+`.opencode/guildhall.jsonc` in a project.
+
+Or install it with the OpenCode CLI:
 
 ```sh
 opencode plugin add @hamzahraihan/guildhall
@@ -351,10 +379,11 @@ wins over global `~/.config/opencode/guildhall.jsonc`, which wins over
 built-in defaults. Values set in `opencode.json` plugin options override
 the file. Persisted writes (sidebar agent toggles and `/preset`) always go
 to the global `~/.config/opencode/guildhall.jsonc`, which plugin setup
-creates with `{"preset": "default"}` when missing (Windows:
-`C:\Users\<you>\.config\opencode\guildhall.jsonc`; WSL/Linux:
-`/home/<you>/.config/opencode/guildhall.jsonc`); persisted writes then
-rewrite it. It is never the project file: the project file is still read
+creates with `{"preset": "default"}` when missing (the installer CLI's
+`guildhall install` creates the same file with its `--preset <name>`
+selector; Windows: `C:\Users\<you>\.config\opencode\guildhall.jsonc`;
+WSL/Linux: `/home/<you>/.config/opencode/guildhall.jsonc`); persisted
+writes then rewrite it. It is never the project file: the project file is still read
 and still overrides global. Like any toggle or preset write, JSONC comments in the
 written file are lost on the first rewrite. Keys: `tiers` (model fallback chains per tier), `shell`, `cue`,
 `preset`/`presets` (named partial-config profiles with optional
