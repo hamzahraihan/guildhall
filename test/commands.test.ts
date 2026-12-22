@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import plugin from '../src/adapter/plugin.ts';
+import { parsePresetCommand } from '../src/adapter/commands.ts';
 import {
   executePrompt,
   executeUsageText,
@@ -36,6 +37,19 @@ describe('command argument parsing', () => {
     expect(parseExecuteArgs('demo extra words')).toEqual({ name: 'demo' });
     expect(parseExecuteArgs('')).toEqual({ name: null });
     expect(parseExecuteArgs('../escape')).toEqual({ name: null });
+  });
+
+  it('parses the /preset grammar, falling incomplete subcommands through to switch', () => {
+    expect(parsePresetCommand('')).toEqual({ kind: 'list' });
+    expect(parsePresetCommand('  list ')).toEqual({ kind: 'list' });
+    expect(parsePresetCommand('cheap')).toEqual({ kind: 'switch', name: 'cheap' });
+    expect(parsePresetCommand('show cheap')).toEqual({ kind: 'show', name: 'cheap' });
+    expect(parsePresetCommand('export cheap')).toEqual({ kind: 'export', name: 'cheap' });
+    expect(parsePresetCommand('validate')).toEqual({ kind: 'validate' });
+    // No name: not a well-formed subcommand, so the switch path decides
+    // (it switches only when such a preset exists, else reports unknown).
+    expect(parsePresetCommand('show')).toEqual({ kind: 'switch', name: 'show' });
+    expect(parsePresetCommand('export')).toEqual({ kind: 'switch', name: 'export' });
   });
 });
 

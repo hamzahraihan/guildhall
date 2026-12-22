@@ -48,6 +48,9 @@ import {
   groupSessionsByAgent,
   sidebarAgentIds,
   agentRowModelLabel,
+  clampPresetPickerIndex,
+  formatPresetPickerRows,
+  presetPickerIndex,
   relativeTimeLabel,
   toggleExpandedAgent,
   type RunSidebar,
@@ -770,6 +773,15 @@ export interface SidebarContextLike {
   readonly location?: { readonly directory?: string } | undefined;
   /** Host ResolvedTheme (or any shape); colors are probed defensively. */
   readonly theme?: unknown;
+  /**
+   * Renderer slice the widget probes for interaction capabilities: mouse
+   * delivery (`useMouse`) gates the inline preset picker. Optional because a
+   * host may not hand the renderer to plugins; without it the picker degrades
+   * to the preset row's original cycle-on-click behavior.
+   */
+  readonly renderer?: {
+    readonly useMouse?: boolean;
+  };
   readonly data?: {
     /**
      * Host event stream (structural slice of `Data.on`): subscribed to the
@@ -1525,33 +1537,73 @@ export function setupSidebar(
     );
   };
 
-  // Preset row (config): clicking cycles to the next configured preset and
-  // persists it through `writePreset` - the same read-modify-write path as
-  // `/preset` and the agent toggles - then refreshes so the row updates
-  // immediately; the 2s poll would catch up regardless. The cycle inputs are
-  // read from the polled payload at fire time, never captured, and an
-  // in-flight guard stops a double click from computing (and writing) the
-  // same next preset twice while the first write runs.
+  // Preset row (config): with a mouse-capable host renderer this is a picker -
+  // clicking the row expands one line per configured preset (active marked via
+  // the pure formatter), clicking a listed preset switches to it, and clicking
+  // the header again collapses. A host without mouse delivery keeps the
+  // original cycle-on-click behavior. Either path persists through
+  // `writePreset` - the same read-modify-write path as `/preset` and the agent
+  // toggles - then refreshes so the row updates immediately; the 2s poll would
+  // catch up regardless. Inputs are read from the polled payload at fire time,
+  // never captured, and an in-flight guard stops a double click from
+  // computing (and writing) the same target twice while the first write runs.
+  // All formatting and selection math lives in the pure sidebar helpers; this
+  // component only renders rows and forwards clicks.
   const PresetRow = () => {
     const hoverKey = 'preset';
     const isHovered = (): boolean => hovered() === hoverKey;
     const [switching, setSwitching] = createSignal(false);
-    const cycle = (): void => {
+    // Ephemeral picker state: open flag plus the selected row index (seeded
+    // from the active preset on open, moved by hover/click). Kept out of the
+    // polled payload and the sameSidebarData change-gate, so they are pure
+    // local UI state.
+    const [pickerOpen, setPickerOpen] = createSignal(false);
+    const [selected, setSelected] = createSignal(-1);
+    // Click delivery is a host-renderer capability: only a renderer that
+    // reports mouse support gets the picker; otherwise the row degrades to
+    // cycling, exactly like the guarded `ctx.ui.*` calls above.
+    const canPick = (): boolean => ctx.renderer?.useMouse === true;
+    const switchTo = (name: string): void => {
       if (switching()) return;
+      setSwitching(true);
+      void writePreset(workspaceRoot, name, homeOption)
+        .then(() => {
+          showToast(`Preset switched to "${name}"`, 'success');
+          refresh(true);
+        })
+        .catch((error: unknown) => showWriteError('preset', error))
+        .finally(() => setSwitching(false));
+    };
+    const cycle = (): void => {
       const presets = data().presets;
       const active = data().preset;
       if (presets.length < 2) return;
       const index = active === undefined ? -1 : presets.indexOf(active);
       const next = presets[(index + 1) % presets.length];
       if (next === undefined || next === active) return;
-      setSwitching(true);
-      void writePreset(workspaceRoot, next, homeOption)
-        .then(() => {
-          showToast(`Preset switched to "${next}"`, 'success');
-          refresh(true);
-        })
-        .catch((error: unknown) => showWriteError('preset', error))
-        .finally(() => setSwitching(false));
+      switchTo(next);
+    };
+    const togglePicker = (): void => {
+      if (!canPick()) {
+        cycle();
+        return;
+      }
+      if (pickerOpen()) {
+        setPickerOpen(false);
+        return;
+      }
+      const presets = data().presets;
+      if (presets.length === 0) return;
+      setSelected(clampPresetPickerIndex(presets, presetPickerIndex(presets, data().preset)));
+      setPickerOpen(true);
+    };
+    const choose = (name: string): void => {
+      if (switching()) return;
+      if (name === data().preset) {
+        setPickerOpen(false);
+        return;
+      }
+      switchTo(name);
     };
     return (
       <box flexDirection="column">
@@ -1565,7 +1617,7 @@ export function setupSidebar(
             onMouseOut={() => leaveHover(hoverKey)}
             onMouseUp={(event: unknown) => {
               if (!isPrimaryActivation(event)) return;
-              cycle();
+              togglePicker();
             }}
           >
             <text {...fgProp('muted')} width={6} flexShrink={0} wrapMode="none">
@@ -1576,6 +1628,43 @@ export function setupSidebar(
             </text>
           </box>
         )}
+        {() =>
+          pickerOpen() ? (
+            <For each={formatPresetPickerRows(data().presets, data().preset)}>
+              {(row, index) => {
+                const rowHoverKey = `preset:${row.name}`;
+                const rowHovered = (): boolean => hovered() === rowHoverKey;
+                return (
+                  <box
+                    width="100%"
+                    flexDirection="row"
+                    paddingLeft={2}
+                    columnGap={1}
+                    {...hoverPaint(rowHovered() || index() === selected())}
+                    onMouseOver={() => {
+                      enterHover(rowHoverKey);
+                      setSelected(index());
+                    }}
+                    onMouseOut={() => leaveHover(rowHoverKey)}
+                    onMouseUp={(event: unknown) => {
+                      if (!isPrimaryActivation(event)) return;
+                      setSelected(index());
+                      choose(row.name);
+                    }}
+                  >
+                    <text
+                      {...fgProp(row.active ? 'accent' : 'default')}
+                      wrapMode="word"
+                      flexShrink={1}
+                    >
+                      {row.line}
+                    </text>
+                  </box>
+                );
+              }}
+            </For>
+          ) : null
+        }
       </box>
     );
   };

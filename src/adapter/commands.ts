@@ -11,9 +11,20 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { Plugin } from '@opencode/plugin';
-import { ConfigError, parseJsonc, type GuildhallConfig } from '../core/config.ts';
+import {
+  ConfigError,
+  formatPresetJsonc,
+  inspectPreset,
+  parseJsonc,
+  validatePresets,
+  type GuildhallConfig,
+  type PresetIssue,
+  type PresetSource,
+  type ResolvedPreset,
+} from '../core/config.ts';
+import { formatAgentChainView, formatConfigSidebarLines } from '../core/sidebar.ts';
 import { globalConfigPath } from './agentState.ts';
-import { loadGuildhallConfig } from './config.ts';
+import { loadGuildhallConfig, readGuildhallConfigSources } from './config.ts';
 import type { GuildNotifier, GuildToast } from './tools.ts';
 import {
   executePrompt,
@@ -59,6 +70,13 @@ export interface GuildCommandsOptions {
    */
   presets?: readonly string[];
   /**
+   * Variant ids the host currently accepts, read per invocation from the
+   * live model catalog (`/preset validate`). Absent (or returning
+   * undefined) means the catalog is unavailable: only structural preset
+   * issues are then reported, never a variant false positive.
+   */
+  supportedVariants?: () => readonly string[] | undefined;
+  /**
    * Guarded toast sink for `/preset` outcomes (success and failure).
    * Every call is swallowed on throw/rejection: a toast can never break
    * the switch or the command.
@@ -71,15 +89,38 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * Parse the `/preset` argument: the first token is the preset name to
- * switch to; no argument (or the explicit `list`) lists instead.
+ * The `/preset` grammar:
+ * - `/preset` or `/preset list` -> list
+ * - `/preset show <name>` -> show
+ * - `/preset export <name>` -> export
+ * - `/preset validate` -> validate
+ * - anything else -> switch, using the first token as the preset name.
+ * `show`/`export` without a name are not well-formed subcommands, so they
+ * fall through to `switch`; the caller then switches only when a preset of
+ * that name exists and otherwise reports the usual unknown-preset message.
  */
-export function presetCommandArg(text: string): string | null {
-  const [first = ''] = text.trim().split(/\s+/);
-  return first === '' || first === 'list' ? null : first;
+export type PresetCommand =
+  | { readonly kind: 'list' }
+  | { readonly kind: 'switch'; readonly name: string }
+  | { readonly kind: 'show'; readonly name: string }
+  | { readonly kind: 'export'; readonly name: string }
+  | { readonly kind: 'validate' };
+
+export function parsePresetCommand(text: string): PresetCommand {
+  const [first = '', second] = text.trim().split(/\s+/).filter((token) => token.length > 0);
+  if (first === '' || first === 'list') return { kind: 'list' };
+  if (first === 'show' && second !== undefined) return { kind: 'show', name: second };
+  if (first === 'export' && second !== undefined) return { kind: 'export', name: second };
+  if (first === 'validate') return { kind: 'validate' };
+  return { kind: 'switch', name: first };
 }
 
-/** Plain-text listing of the configured presets, the active one marked. */
+/** How a preset source reads to a user: built-in, or a config file. */
+export function presetSourceLabel(source: PresetSource): string {
+  return source === 'user' ? 'file' : 'built-in';
+}
+
+/** Plain-text listing of the configured presets: active marker, source and description. */
 export function formatPresetList(config: GuildhallConfig): string {
   if (config.presets.length === 0) {
     return [
@@ -87,10 +128,90 @@ export function formatPresetList(config: GuildhallConfig): string {
       'Define a top-level "presets" map in guildhall.jsonc, then run `/preset <name>` to switch.',
     ].join('\n');
   }
+  const metadata = config.presetMetadata ?? {};
+  const rows = config.presets.map((name) => {
+    const meta = metadata[name];
+    const active = name === config.preset;
+    const source = meta === undefined ? '' : ` [${presetSourceLabel(meta.source)}]`;
+    const description = meta?.description?.trim();
+    const suffix = description !== undefined && description.length > 0 ? ` - ${description}` : '';
+    return `${active ? '*' : '-'} ${name}${active ? ' (active)' : ''}${source}${suffix}`;
+  });
+  const activeMeta = config.preset === undefined ? undefined : metadata[config.preset];
+  const activeLine =
+    config.preset === undefined
+      ? 'No preset is active.'
+      : `Active preset: ${config.preset} (${activeMeta === undefined ? 'unknown source' : presetSourceLabel(activeMeta.source)}).`;
   return [
     'Guildhall presets:',
-    ...config.presets.map((name) => (name === config.preset ? `* ${name} (active)` : `- ${name}`)),
-    'Run /preset <name> to switch; the change applies live on the next config poll (about 2s).',
+    ...rows,
+    activeLine,
+    'Run /preset <name> to switch; /preset show <name>, validate or export <name> to inspect.',
+  ].join('\n');
+}
+
+/**
+ * `/preset show <name>`: the named preset's metadata and merged effective
+ * config (the resolver's output for that preset), followed by a per-agent
+ * model-chain view. The chain entries are the config's own
+ * `agentModelChainDetails` - already resolved, never re-merged here.
+ */
+export function formatPresetShow(preset: ResolvedPreset): string {
+  const { config } = preset;
+  const lines: string[] = [
+    `Preset ${JSON.stringify(preset.name)} [${presetSourceLabel(preset.source)}]` +
+      (preset.description !== undefined ? ` - ${preset.description}` : ''),
+  ];
+  if (preset.chain.length > 1) lines.push(`extends: ${preset.chain.join(' -> ')}`);
+  lines.push(...formatConfigSidebarLines(config));
+  const tiers = Object.entries(config.tiers).filter(([, chain]) => chain.models.length > 0);
+  if (tiers.length > 0) {
+    lines.push(`tier models: ${tiers.map(([tier, chain]) => `${tier} ${chain.models.join(' -> ')}`).join(' · ')}`);
+  }
+  const pins = Object.entries(config.agentModels).sort(([a], [b]) => a.localeCompare(b));
+  if (pins.length > 0) {
+    lines.push(`agent pins: ${pins.map(([agent, model]) => `${agent} ${model}`).join(' · ')}`);
+  }
+  const chains = Object.entries(config.agentModelChainDetails ?? {}).sort(([a], [b]) => a.localeCompare(b));
+  if (chains.length > 0) {
+    lines.push('Agent model chains:');
+    for (const [agent, entries] of chains) {
+      const view = formatAgentChainView(
+        agent,
+        entries.map((entry) => ({
+          id: entry.model,
+          ...(entry.variant !== undefined ? { variant: entry.variant } : {}),
+          origin: entry.origin,
+        })),
+      );
+      lines.push(view.header);
+      for (const row of view.rows) lines.push(`  ${row.line}`);
+    }
+  }
+  return lines.join('\n');
+}
+
+/** `/preset validate`: the structured preset issues as readable lines. */
+export function formatPresetValidation(
+  issues: readonly PresetIssue[],
+  supportedVariants?: number,
+): string {
+  if (issues.length === 0) {
+    return (
+      'Preset validation: no issues' +
+      (supportedVariants !== undefined
+        ? ` (checked against ${supportedVariants} host model variant(s)).`
+        : ' (structural checks only; the host model catalog is unavailable).')
+    );
+  }
+  return [
+    `Preset validation found ${issues.length} issue(s)` +
+      (supportedVariants !== undefined ? ` (checked against ${supportedVariants} host model variant(s))` : '') +
+      ':',
+    ...issues.map(
+      (issue) =>
+        `- ${issue.kind}${issue.path.length > 0 ? ` ${issue.path}` : ''}: ${issue.message}`,
+    ),
   ].join('\n');
 }
 
@@ -212,7 +333,8 @@ export function installGuildCommands(
     if ((options.presets?.length ?? 0) > 0) {
       editor.add({
         name: 'preset',
-        description: 'List configured Guildhall presets, or switch the active one with /preset <name> (applies live).',
+        description:
+          'Guildhall presets: list (default), switch with /preset <name>, or inspect with show <name>, validate or export <name>.',
         execute: async (invocation) => {
           // Guarded by contract: the toast, the write and the prompt are
           // each swallowed on failure - /preset never throws into the host.
@@ -246,34 +368,69 @@ export function installGuildCommands(
             await fail('/preset is not wired to a workspace in this host.');
             return;
           }
+          const loadOptions = {
+            workspaceRoot,
+            ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+          };
+          const command = parsePresetCommand(invocation.prompt.text);
+          // `validate` runs on the raw sources so a structurally broken preset
+          // map is reported as issues instead of failing the live-config load.
+          if (command.kind === 'validate') {
+            try {
+              const supported = options.supportedVariants?.();
+              const issues = validatePresets(
+                readGuildhallConfigSources(loadOptions),
+                supported !== undefined ? { supportedVariants: supported } : {},
+              );
+              await promptResult(
+                `${formatPresetValidation(issues, supported?.length)}\nTell the user the validation result; do not change any preset.`,
+              );
+            } catch (error) {
+              await fail(error instanceof Error ? error.message : String(error));
+            }
+            return;
+          }
           let config: GuildhallConfig;
           try {
-            config = loadGuildhallConfig({
-              workspaceRoot,
-              ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
-            }).config;
+            config = loadGuildhallConfig(loadOptions).config;
           } catch (error) {
             await fail(error instanceof Error ? error.message : String(error));
             return;
           }
-          const name = presetCommandArg(invocation.prompt.text);
-          if (name === null) {
+          if (command.kind === 'list') {
             await promptResult(
-              `${formatPresetList(config)}\nTell the user which preset is active.`,
+              `${formatPresetList(config)}\nTell the user which preset is active, its source, and what each preset is for.`,
             );
             return;
           }
+          if (command.kind !== 'switch') {
+            try {
+              const inspected = inspectPreset(readGuildhallConfigSources(loadOptions), command.name);
+              if (command.kind === 'show') {
+                await promptResult(
+                  `${formatPresetShow(inspected)}\nTell the user this is the merged effective config of preset "${command.name}", including each agent's ordered model chain.`,
+                );
+              } else {
+                await promptResult(
+                  `Preset ${JSON.stringify(inspected.name)} as JSONC:\n${formatPresetJsonc(inspected)}\nTell the user this snippet can be pasted into guildhall.jsonc.`,
+                );
+              }
+            } catch (error) {
+              await fail(error instanceof Error ? error.message : String(error), config);
+            }
+            return;
+          }
           try {
-            const switched = await writePreset(workspaceRoot, name, {
+            const switched = await writePreset(workspaceRoot, command.name, {
               ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
             });
             await safeNotify({
               title: 'Guildhall',
-              message: `Preset switched to "${name}"`,
+              message: `Preset switched to "${command.name}"`,
               variant: 'success',
             });
             await promptResult(
-              `${formatPresetList(switched)}\nTell the user the active preset is now "${name}"; it applies live on the next config poll.`,
+              `${formatPresetList(switched)}\nTell the user the active preset is now "${command.name}"; it applies live on the next config poll.`,
             );
           } catch (error) {
             await fail(error instanceof Error ? error.message : String(error), config);

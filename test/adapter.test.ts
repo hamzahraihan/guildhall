@@ -1783,8 +1783,17 @@ describe('adapter tools', () => {
       cue: 'gq',
       preset: 'cheap',
       presets: {
-        cheap: { caps: { maxNodes: 3 } },
-        'deep-free': { caps: { maxNodes: 9 }, agents: { construct: { model: 'opencode/big-pickle' } } },
+        cheap: { description: 'Cheap models', caps: { maxNodes: 3 } },
+        'deep-free': {
+          description: 'Deep free models',
+          caps: { maxNodes: 9 },
+          agents: { construct: { model: 'opencode/big-pickle' } },
+        },
+        tuned: {
+          description: 'Tuned construct',
+          extends: 'cheap',
+          agents: { construct: { model: ['opencode/big-pickle#high', 'opencode/big-pickle#low'] } },
+        },
       },
     };
 
@@ -1794,14 +1803,17 @@ describe('adapter tools', () => {
       execute: (invocation: { sessionID: string; prompt: { text: string }; delivery: string }) => Promise<void>;
     }
 
-    async function presetHost(agentPollMs: number) {
+    async function presetHost(
+      agentPollMs: number,
+      extra: { config?: unknown; model?: unknown } = {},
+    ) {
       const { root } = fixture();
       // Persisted /preset writes target the global config; fixture-home.ts
       // points os.homedir() at a fresh temp dir, so this never touches the
       // developer's real ~/.config. The config poll reads the same home.
       const configPath = globalConfigPath();
       mkdirSync(dirname(configPath), { recursive: true });
-      writeFileSync(configPath, JSON.stringify(PRESET_CONFIG), 'utf8');
+      writeFileSync(configPath, JSON.stringify(extra.config ?? PRESET_CONFIG), 'utf8');
       const commands: CapturedPresetCommand[] = [];
       const prompts: Array<{ sessionID: string; text: string; delivery?: string }> = [];
       const toasts: GuildToast[] = [];
@@ -1819,6 +1831,7 @@ describe('adapter tools', () => {
       };
       const context = {
         app: { version: '2.4.3' },
+        ...(extra.model !== undefined ? { model: extra.model } : {}),
         options: { runId: 'preset-host', agentPollMs },
         location: { directory: root },
         agent: {
@@ -1906,6 +1919,110 @@ describe('adapter tools', () => {
         expect(host.prompts[0]!.text).toContain('- deep-free');
         expect(readFileSync(host.configPath, 'utf8')).toBe(before);
         expect(host.toasts).toEqual([]);
+      } finally {
+        host.cleanup?.();
+      }
+    });
+
+    it('lists every preset with its source and description', async () => {
+      const host = await presetHost(0);
+      try {
+        const preset = host.commands.find((command) => command.name === 'preset')!;
+        await preset.execute({ sessionID: 's-list-meta', prompt: { text: 'list' }, delivery: 'queue' });
+        const text = host.prompts[0]!.text;
+        // Config-file presets read as `file`, the seeded built-in as `built-in`.
+        expect(text).toContain('* cheap (active) [file] - Cheap models');
+        expect(text).toContain('- deep-free [file] - Deep free models');
+        expect(text).toContain('- tuned [file] - Tuned construct');
+        // The fixture's project file declares `default`, so it counts as a file preset.
+        expect(text).toContain('- default [file]');
+        expect(text).toContain('Active preset: cheap (file).');
+      } finally {
+        host.cleanup?.();
+      }
+    });
+
+    it('shows a named preset: merged effective config plus the per-agent chain view', async () => {
+      const host = await presetHost(0);
+      try {
+        const preset = host.commands.find((command) => command.name === 'preset')!;
+        await preset.execute({ sessionID: 's-show', prompt: { text: 'show tuned' }, delivery: 'queue' });
+        const text = host.prompts[0]!.text;
+        expect(text).toContain('Preset "tuned" [file] - Tuned construct');
+        expect(text).toContain('extends: cheap -> tuned');
+        // Merged config: the ancestor's cap is inherited.
+        expect(text).toContain('caps: 3 nodes');
+        expect(text).toContain('cue: gq');
+        // Per-agent chain: ordered entries with variant and origin.
+        expect(text).toContain('construct model chain');
+        expect(text).toContain('1. opencode/big-pickle#high (entry)');
+        expect(text).toContain('2. opencode/big-pickle#low (entry)');
+        // Inspection never writes or toasts.
+        expect(host.toasts).toEqual([]);
+        expect((JSON.parse(readFileSync(host.configPath, 'utf8')) as Record<string, unknown>)['preset']).toBe('cheap');
+      } finally {
+        host.cleanup?.();
+      }
+    });
+
+    it('exports a named preset as a pasteable JSONC snippet', async () => {
+      const host = await presetHost(0);
+      try {
+        const preset = host.commands.find((command) => command.name === 'preset')!;
+        await preset.execute({ sessionID: 's-export', prompt: { text: 'export tuned' }, delivery: 'queue' });
+        const text = host.prompts[0]!.text;
+        expect(text).toContain('// Preset "tuned" (user): cheap -> tuned');
+        expect(text).toContain('"presets"');
+        // The folded body carries the ancestor's cap and this preset's agent pin.
+        expect(text).toContain('"maxNodes": 3');
+        expect(text).toContain('"construct"');
+        expect(text).not.toContain('"extends"');
+        expect(host.toasts).toEqual([]);
+      } finally {
+        host.cleanup?.();
+      }
+    });
+
+    it('validates structurally, staying silent on variants when the catalog is unavailable', async () => {
+      const host = await presetHost(0);
+      try {
+        const preset = host.commands.find((command) => command.name === 'preset')!;
+        await preset.execute({ sessionID: 's-valid', prompt: { text: 'validate' }, delivery: 'queue' });
+        expect(host.prompts[0]!.text).toContain('Preset validation: no issues');
+        expect(host.prompts[0]!.text).toContain('structural checks only');
+        // A structurally broken preset map (rewritten after setup) is reported, not thrown.
+        writeFileSync(
+          host.configPath,
+          JSON.stringify({ presets: { broken: { extends: 'missing' } } }),
+          'utf8',
+        );
+        await expect(
+          preset.execute({ sessionID: 's-valid-bad', prompt: { text: 'validate' }, delivery: 'queue' }),
+        ).resolves.toBeUndefined();
+        const text = host.prompts.at(-1)!.text;
+        expect(text).toContain('unknown-extends');
+        expect(text).toContain('presets.broken.extends');
+      } finally {
+        host.cleanup?.();
+      }
+    });
+
+    it('validates a variant against the host model catalog', async () => {
+      const host = await presetHost(0, {
+        model: {
+          list: async () => ({
+            data: [{ providerID: 'opencode', id: 'big-pickle', variants: [{ id: 'low' }] }],
+          }),
+        },
+      });
+      try {
+        const preset = host.commands.find((command) => command.name === 'preset')!;
+        await preset.execute({ sessionID: 's-valid-variant', prompt: { text: 'validate' }, delivery: 'queue' });
+        const text = host.prompts[0]!.text;
+        expect(text).toContain('unsupported-variant');
+        expect(text).toContain('presets.tuned.agents.construct.model[0]');
+        expect(text).toContain('"high"');
+        expect(text).toContain('checked against 1 host model variant(s)');
       } finally {
         host.cleanup?.();
       }

@@ -1262,6 +1262,21 @@ export default Plugin.define({
       return sanitized;
     };
     const initialConfig = await applyPricingReport(config);
+    /**
+     * Flat variant ids the host currently supports, unioned across the live
+     * catalog (`/preset validate`). `undefined` when no catalog was read at
+     * all, so validation stays structural instead of flagging every
+     * configured variant as unsupported. Read per invocation: the catalog
+     * updates on each pricing poll.
+     */
+    const supportedVariantNames = (): readonly string[] | undefined => {
+      if (latestSupportedVariants.size === 0) return undefined;
+      const names = new Set<string>();
+      for (const variants of latestSupportedVariants.values()) {
+        for (const variant of variants) names.add(variant);
+      }
+      return [...names];
+    };
     // Baseline for the poll gate: the setup read above is the last real
     // catalog read, so the first tick already has a fresh report.
     lastPricingInput = pricingInputSignature(config);
@@ -1607,6 +1622,7 @@ export default Plugin.define({
       // the list); its toast rides the same guarded host surface as the
       // lifecycle toasts (the command swallows any failure itself).
       presets: config.presets,
+      supportedVariants: supportedVariantNames,
       ...(toolDeps.notify ? { notify: toolDeps.notify } : {}),
     };
     const questHookOptions: QuestHookOptions = {

@@ -18,6 +18,12 @@ export interface LoadGuildhallConfigOptions {
   projectConfigPath?: string;
   /** Explicit global config path (tests). */
   globalConfigPath?: string;
+  /**
+   * Resolve this preset as active instead of the file selector (read-only
+   * inspection for `/preset show`). The transparent poll cache is bypassed
+   * for overridden reads so the shared cached config is never poisoned.
+   */
+  preset?: string;
 }
 
 export interface LoadedGuildhallConfig {
@@ -63,10 +69,32 @@ function statOrNull(path: string): FileFingerprint | null {
   }
 }
 
-export function loadGuildhallConfig(options: LoadGuildhallConfigOptions): LoadedGuildhallConfig {
+/** The global and project config file paths for these options. */
+function configFilePaths(options: LoadGuildhallConfigOptions): { globalPath: string; projectPath: string } {
   const home = options.homeDir ?? homedir();
-  const globalPath = options.globalConfigPath ?? join(home, '.config', 'opencode', 'guildhall.jsonc');
-  const projectPath = options.projectConfigPath ?? join(options.workspaceRoot, '.opencode', 'guildhall.jsonc');
+  return {
+    globalPath: options.globalConfigPath ?? join(home, '.config', 'opencode', 'guildhall.jsonc'),
+    projectPath: options.projectConfigPath ?? join(options.workspaceRoot, '.opencode', 'guildhall.jsonc'),
+  };
+}
+
+/**
+ * Read the existing config files as resolver sources, global first (lowest
+ * precedence). `/preset show`, `validate` and `export` need the raw sources
+ * (they re-run the resolver for a named preset), not just the active config.
+ */
+export function readGuildhallConfigSources(options: LoadGuildhallConfigOptions): readonly ConfigSource[] {
+  const { globalPath, projectPath } = configFilePaths(options);
+  const sources: ConfigSource[] = [];
+  for (const path of [globalPath, projectPath]) {
+    if (statOrNull(path) === null) continue;
+    sources.push({ source: path, text: readFileSync(path, 'utf8') });
+  }
+  return sources;
+}
+
+export function loadGuildhallConfig(options: LoadGuildhallConfigOptions): LoadedGuildhallConfig {
+  const { globalPath, projectPath } = configFilePaths(options);
   const candidates = [
     { path: globalPath, stat: statOrNull(globalPath) },
     { path: projectPath, stat: statOrNull(projectPath) },
@@ -75,7 +103,11 @@ export function loadGuildhallConfig(options: LoadGuildhallConfigOptions): Loaded
   // and `null`, so it always misses the cache and is re-read.
   const fingerprint = JSON.stringify(candidates.map((candidate) => candidate.stat));
   const cacheKey = `${resolve(globalPath)}\0${resolve(projectPath)}`;
-  const cached = configCache.get(cacheKey);
+  // A preset override resolves a different active preset from the same
+  // files: never serve it the cached selector-based config, and never store
+  // its result under the shared key.
+  const override = options.preset;
+  const cached = override === undefined ? configCache.get(cacheKey) : undefined;
   if (cached !== undefined && cached.fingerprint === fingerprint) {
     return {
       config: cached.config,
@@ -87,12 +119,15 @@ export function loadGuildhallConfig(options: LoadGuildhallConfigOptions): Loaded
   for (const { path, stat } of candidates) {
     if (stat !== null) sources.push({ source: path, text: readFileSync(path, 'utf8') });
   }
-  const { config, warnings } = resolveGuildhallConfig(sources);
-  configCache.set(cacheKey, { fingerprint, config, warnings });
-  while (configCache.size > MAX_CACHED_CONFIGS) {
-    const oldest = configCache.keys().next().value;
-    if (oldest === undefined) break;
-    configCache.delete(oldest);
+  const { config, warnings } =
+    override === undefined ? resolveGuildhallConfig(sources) : resolveGuildhallConfig(sources, { preset: override });
+  if (override === undefined) {
+    configCache.set(cacheKey, { fingerprint, config, warnings });
+    while (configCache.size > MAX_CACHED_CONFIGS) {
+      const oldest = configCache.keys().next().value;
+      if (oldest === undefined) break;
+      configCache.delete(oldest);
+    }
   }
   return { config, warnings, sources: sources.map((source) => source.source) };
 }
