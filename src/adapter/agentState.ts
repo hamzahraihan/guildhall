@@ -31,27 +31,30 @@ export function globalConfigPath(homeDir?: string): string {
   return join(homeDir ?? homedir(), '.config', 'opencode', 'guildhall.jsonc');
 }
 
-/** Content of a materialized global config: just the default preset selector. */
-const DEFAULT_GLOBAL_CONFIG = '{\n  "preset": "default"\n}\n';
+/** Content of a materialized global config: just the preset selector. */
+function globalConfigContent(preset: string): string {
+  return `{\n  "preset": ${JSON.stringify(preset)}\n}\n`;
+}
 
 /**
- * Best effort: materialize the global `guildhall.jsonc` at plugin setup when it
- * is missing, containing exactly the default preset selector
- * (`{"preset": "default"}`). The built-in `default` preset is already
- * auto-active, so resolution is unchanged; the file only makes the selector
- * discoverable and editable. An existing file is never read or overwritten
- * (the `wx` open makes a concurrent creator win instead of clobbering).
+ * Best effort: materialize the global `guildhall.jsonc` at plugin setup (or
+ * from `guildhall install`) when it is missing, containing exactly the preset
+ * selector (`{"preset": "<preset>"}`, default `default`). The built-in
+ * `default` preset is already auto-active, so resolution is unchanged; the
+ * file only makes the selector discoverable and editable. An existing file is
+ * never read or overwritten (the `wx` open makes a concurrent creator win
+ * instead of clobbering).
  *
  * Returns true only when this call created the file. Never throws: a
  * read-only home, a permission error or an unusable parent path is reported
  * once on `console.warn` (naming the path) and setup continues with defaults.
  */
-export function ensureGlobalConfigFile(homeDir?: string): boolean {
+export function ensureGlobalConfigFile(homeDir?: string, preset = 'default'): boolean {
   const path = globalConfigPath(homeDir);
   if (existsSync(path)) return false;
   try {
     mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, DEFAULT_GLOBAL_CONFIG, { encoding: 'utf8', flag: 'wx' });
+    writeFileSync(path, globalConfigContent(preset), { encoding: 'utf8', flag: 'wx' });
     return true;
   } catch (error) {
     if ((error as { code?: unknown }).code === 'EEXIST') return false;
