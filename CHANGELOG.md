@@ -8,6 +8,25 @@ All notable changes to Guildhall are documented here, following
 
 ### Added
 
+- Preset descriptions: `presets.<name>.description` is optional metadata
+  (validated as a non-empty string, shown in listings, never part of the
+  effective config), and the resolved config exposes `presetMetadata` with
+  each preset's description, source (`built-in`/`user`) and `extends`. The
+  pure helpers `inspectPreset` (metadata, root-first chain, folded body,
+  effective config), `formatPresetJsonc` (a pasteable snippet) and
+  `validatePresets` (structured issues, optionally pin-checking chain
+  variants against the host model catalog) back the `/preset` command.
+- `/preset` management grammar: bare `/preset` lists presets with the
+  active one marked plus source and description, `/preset <name>` still
+  switches (and persists), `/preset show <name>` prints the merged
+  effective config with a per-agent chain view, `/preset validate` checks
+  the map and model pins, and `/preset export <name>` prints a pasteable
+  JSONC snippet for sharing or forking. The sidebar Preset row expands
+  into the same picker, with keyboard/mouse where the host supports them
+  and cycling where it does not.
+- `guildhall.example.jsonc` gains a commented "preset galleries" section:
+  several copyable presets demonstrating `description`, `extends`,
+  per-agent model chains and variants.
 - Plugin setup now materializes the global
   `~/.config/opencode/guildhall.jsonc` with exactly
   `{"preset": "default"}` when the file is missing, so a fresh install

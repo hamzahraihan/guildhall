@@ -62,9 +62,11 @@
   "preset": "deep-free",
   "presets": {
     "base-free": {
+      "description": "Shared free-model floor: a modest node cap.",
       "caps": { "maxNodes": 12 }
     },
     "deep-free": {
+      "description": "base-free plus a deeper fallback chain and more attempts.",
       "extends": "base-free",
       "caps": { "maxAttempts": 3 },
       "tiers": {
@@ -116,6 +118,9 @@
     // fallback after each agent chain — replace the placeholder tier ids
     // with real free provider/model ids before relying on it live.
     "custom-free": {
+      // Metadata only (never part of the effective config): shown in
+      // `/preset` listings and `presetMetadata`.
+      "description": "Adapts oh-my-opencode-slim omo-free: per-agent free chains with job variants.",
       // Slim fallback.maxRetries: 6 -> Guildhall caps.maxAttempts: 6.
       "caps": { "maxAttempts": 6 },
       "agents": {
@@ -186,6 +191,94 @@
             "opencode/nemotron-3.5-super-vl-free",
             "kilo/nvidia/nemotron-3.5-super-vl:free"
           ]
+        }
+      }
+    },
+
+    // ------------------------------------------------------------------
+    // Preset galleries: small, copyable presets showing the metadata and
+    // composition surfaces. Every entry carries a "description" (metadata
+    // only, shown by `/preset` and exposed as `presetMetadata`); some use
+    // "extends" to build on a parent, per-agent model chains, and variants.
+    // ------------------------------------------------------------------
+
+    // One free model everywhere: the cheapest shape, short chains and a
+    // low retry cap. Extends base-free for its node cap.
+    "gallery-frugal": {
+      "description": "Cheapest free shape: single-model agents, two attempts.",
+      "extends": "base-free",
+      "caps": { "maxAttempts": 2 },
+      "tiers": {
+        "fast": ["opencode/big-pickle"],
+        "standard": ["opencode/big-pickle"],
+        "deep": ["opencode/big-pickle", "provider/free-fallback-model"]
+      },
+      "agents": {
+        "guildmaster": { "model": "opencode/big-pickle" },
+        "scout": { "model": "opencode/big-pickle" },
+        "construct": { "model": ["opencode/big-pickle", "provider/free-fallback-model"] }
+      }
+    },
+
+    // Verified-variant heads at low effort. The agent-level "variant" form
+    // applies to every chain entry lacking its own, fallbacks included.
+    "gallery-ember-low": {
+      "description": "Muse-ember heads at low effort, using agent-level variants.",
+      "extends": "base-free",
+      "agents": {
+        "guildmaster": {
+          "variant": "low",
+          "model": [
+            { "id": "opencode/muse-ember-1.1-free" },
+            "opencode/deepseek-v4.1-flash-free"
+          ]
+        },
+        "construct": {
+          "variant": "low",
+          "model": ["opencode/muse-ember-1.1-free", "opencode/mimo-v2.6-flash-free"]
+        }
+      }
+    },
+
+    // Builds on gallery-ember-low: the child's construct chain replaces the
+    // parent's wholesale (arrays never concatenate). The head carries a
+    // per-entry high variant; the parent's agent-level "low" still applies
+    // to the fallbacks, which have none of their own (agent-level wins over
+    // inheritance from the head).
+    "gallery-ember-high": {
+      "description": "Extends gallery-ember-low: construct head at high effort.",
+      "extends": "gallery-ember-low",
+      "caps": { "maxAttempts": 4 },
+      "agents": {
+        "construct": {
+          "model": [
+            { "id": "opencode/muse-ember-1.1-free", "variant": "high" },
+            "opencode/hy4-flash-free",
+            "opencode/seaglass-alpha"
+          ]
+        }
+      }
+    },
+
+    // Pins the vision lane and carries a custom agent, showing that a preset
+    // can define agents as well as override the base ones.
+    "gallery-vision": {
+      "description": "Pins the vision lane and adds a read-only docs helper.",
+      "extends": "base-free",
+      "tiers": {
+        "deep": [
+          "opencode/muse-ember-1.1-free",
+          "opencode/deepseek-v4.1-flash-free",
+          "provider/free-fallback-model"
+        ]
+      },
+      "agents": {
+        "chronicler": { "model": "opencode/nemotron-3.5-super-vl-free" },
+        "docs-scout": {
+          "description": "Docs scout: summarizes documentation, read-only.",
+          "system": "You are Docs Scout. Summarize docs only; never edit files.",
+          "mode": "subagent",
+          "model": ["opencode/big-pickle", "opencode/seaglass-alpha"]
         }
       }
     }

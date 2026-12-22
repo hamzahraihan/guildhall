@@ -247,22 +247,57 @@ run as the Guildmaster.
 
 ### `/preset`
 
-- `/preset` lists the configured presets (the active one marked);
-  `/preset <name>` switches to that preset. The command is always
-  registered: the built-in `default` preset always exists, so there is
-  always something to list and switch to.
-- A switch persists the top-level `preset` selector to the global
-  `~/.config/opencode/guildhall.jsonc` (created at plugin setup with
-  `{"preset": "default"}` when missing, then rewritten by each switch)
-  through the same read-modify-write path as the sidebar agent toggles (only the
-  selector changes; like a toggle write, JSONC comments in the file are
-  lost on the first switch). The project `.opencode/guildhall.jsonc` is
-  still read and still overrides global, so a project `preset` selector
-  shadows the written value. The 2s config poll then applies it live -
-  holder refresh plus `agent.reload()` - with no restart, and the
-  sidebar's Preset row shows the active name. A guarded toast reports
-  success or failure; the command never throws, and an unknown preset
-  leaves the file untouched.
+`/preset` manages the named presets (the `presets` map plus the active
+`preset` selector) without a restart:
+
+```
+/preset                 list presets: the active one marked, with source and description
+/preset <name>          switch to that preset (applies live)
+/preset show <name>     show one preset: merged effective config plus a per-agent chain view
+/preset validate        validate the preset map and every model pin
+/preset export <name>   print a pasteable JSONC snippet for sharing or forking
+```
+
+- `/preset` lists the configured presets with the active one marked, each
+  preset's `source` (`built-in` or `user`) and its `description` when one is
+  declared. The command is always registered: the built-in `default` preset
+  always exists, so there is always something to list and switch to.
+- `/preset <name>` switches to that preset. A switch persists the top-level
+  `preset` selector to the global `~/.config/opencode/guildhall.jsonc`
+  (created at plugin setup with `{"preset": "default"}` when missing, then
+  rewritten by each switch) through the same read-modify-write path as the
+  sidebar agent toggles (only the selector changes; like a toggle write,
+  JSONC comments in the file are lost on the first switch). The project
+  `.opencode/guildhall.jsonc` is still read and still overrides global, so a
+  project `preset` selector shadows the written value. The 2s config poll
+  then applies it live - holder refresh plus `agent.reload()` - with no
+  restart, and the sidebar's Preset row shows the active name. A guarded
+  toast reports success or failure; the command never throws, and an
+  unknown preset leaves the file untouched.
+- `/preset show <name>` prints the merged effective config for that preset
+  (its `extends` ancestors folded in, root first) together with the
+  per-agent chain view: each agent's head pin, its fallback entries and the
+  variant each entry resolves to (entry, agent-level or inherited from the
+  head). It is the quickest way to see what a preset actually changes.
+- `/preset validate` checks the whole preset map without starting a run:
+  unknown active name, an `extends` naming an undefined preset, `extends`
+  cycles, invalid entries, and model pins whose variant is not in the host
+  model catalog (the same `model.list()` catalog the adapter uses to strip
+  unsupported variants). It reports nothing when everything is sound.
+- `/preset export <name>` prints one preset as a standalone JSONC snippet -
+  a comment header (name, source, `extends` chain) over a `presets` object
+  holding the folded body - so you can share it or paste it back to fork it
+  under a new name.
+- The sidebar Preset row is the same picker in the TUI: click it to expand
+  the preset list and choose one (keyboard and mouse where the host supports
+  them; a host without selection just cycles to the next preset on each
+  click). Selecting one takes the same persist-and-reload path as
+  `/preset <name>`.
+- Example galleries live in the `preset galleries` section of
+  `guildhall.example.jsonc` at the repo root: copyable presets that use
+  `description`, `extends`, per-agent model chains and variants. They are
+  not auto-discovered - copy the file to a `guildhall.jsonc` path to use
+  them.
 
 ### Quest mode
 
@@ -387,8 +422,10 @@ writes then rewrite it. It is never the project file: the project file is still 
 and still overrides global. Like any toggle or preset write, JSONC comments in the
 written file are lost on the first rewrite. Keys: `tiers` (model fallback chains per tier), `shell`, `cue`,
 `preset`/`presets` (named partial-config profiles with optional
-`extends`; the built-in `default` is auto-active when nothing is selected;
-switch live with `/preset <name>`), `notifications` (lifecycle toasts, default on),
+`extends`, each entry optionally carrying a metadata-only `description`;
+the built-in `default` is auto-active when nothing is selected;
+manage live with `/preset` - list, switch, `show`, `validate`, `export`),
+`notifications` (lifecycle toasts, default on),
 `caps` (`maxNodes`, `maxAttempts`, `maxTokens`), `doneAllowlist`,
 `envPassthrough` (extra env names passed to done commands beyond the
 curated toolchain-location allowlist; secret/hook names stay denied —
@@ -432,8 +469,10 @@ the one intentional schema-only key) — so a config the schema accepts is a
 config the validator accepts, and vice versa.
 
 `guildhall.example.jsonc` at the repo root is a commented, copyable example
-covering scalar and array agent models, a custom agent, tier chains, and a
-preset. It is **not** auto-discovered: copy its contents to
+covering scalar and array agent models, a custom agent, tier chains, presets,
+and a `preset galleries` section: several small presets that demonstrate
+`description`, `extends`, per-agent model chains and variants. It is
+**not** auto-discovered: copy its contents to
 `~/.config/opencode/guildhall.jsonc` (global) or
 `.opencode/guildhall.jsonc` (project) to use it.
 
@@ -698,7 +737,10 @@ a session to open that subagent's view — and the resolved `guildhall.jsonc`
 (active preset name whenever a preset is active - now always, since the
 built-in `default` is auto-active when nothing else is selected - tier
 chains, caps, sandbox/workspace modes, arbiter/cartographer toggles,
-cue word), refreshed by a 2 s poll. A malformed config
+cue word), refreshed by a 2 s poll. The Preset row is a picker: expand it to
+choose a preset (keyboard and mouse where the host supports them; otherwise
+it cycles to the next preset on click), and the choice persists and reloads
+exactly like `/preset <name>` (see "`/preset`" above). A malformed config
 renders as an error line in the block instead of breaking the TUI. The entry
 registers no agents or tools, so the cold-start budget is unaffected.
 `solid-js` is pinned to 1.x (2.x dropped `onMount`, which `@opentui/solid`

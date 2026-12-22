@@ -111,6 +111,77 @@ describe('guildhall.example.jsonc', () => {
   });
 });
 
+describe('guildhall.example.jsonc preset galleries', () => {
+  interface RawPreset {
+    readonly description?: unknown;
+    readonly extends?: unknown;
+  }
+
+  function rawPresets(): Record<string, RawPreset> {
+    return parseExample().presets as Record<string, RawPreset>;
+  }
+
+  it('resolves every shipped preset (galleries included) with description metadata', () => {
+    const presets = rawPresets();
+    const names = Object.keys(presets);
+    // The galleries are the copyable presets added for the metadata and
+    // composition surfaces; keep several of them shipped.
+    expect(names.filter((name) => name.startsWith('gallery-')).length).toBeGreaterThanOrEqual(3);
+    for (const name of names) {
+      const description = presets[name]?.description;
+      expect(typeof description, `presets.${name}.description`).toBe('string');
+      expect((description as string).trim().length, `presets.${name}.description`).toBeGreaterThan(0);
+      const { config, warnings } = resolveGuildhallConfig([
+        { source: examplePath, text: JSON.stringify({ preset: name, presets }) },
+      ]);
+      expect(config.preset).toBe(name);
+      expect(warnings, `presets.${name}`).toEqual([]);
+      // Description/source/extends are metadata, exposed per preset but never
+      // folded into the effective config.
+      expect(config.presetMetadata?.[name]?.description).toBe(description);
+      expect(config.presetMetadata?.[name]?.source).toBe('user');
+      if (typeof presets[name]?.extends === 'string') {
+        expect(config.presetMetadata?.[name]?.extends).toBe(presets[name]?.extends);
+      }
+    }
+  });
+
+  it('resolves a gallery that extends another: caps inherit, chains replace wholesale', () => {
+    const { config } = resolveGuildhallConfig([
+      {
+        source: examplePath,
+        text: JSON.stringify({ preset: 'gallery-ember-high', presets: rawPresets() }),
+      },
+    ]);
+    // base-free's maxNodes survives through two extends hops; the child's
+    // maxAttempts replaces the parent's wholesale.
+    expect(config.caps).toEqual(expect.objectContaining({ maxNodes: 12, maxAttempts: 4 }));
+    // The child construct chain replaces gallery-ember-low's; the head's
+    // per-entry high wins on the head, while the parent's agent-level "low"
+    // still applies to the fallbacks (agent-level beats head inheritance).
+    expect(config.agentModels.construct).toBe('opencode/muse-ember-1.1-free#high');
+    expect(chainsOf(config)?.construct).toEqual([
+      'opencode/muse-ember-1.1-free#high',
+      'opencode/hy4-flash-free#low',
+      'opencode/seaglass-alpha#low',
+    ]);
+  });
+
+  it('documents the /preset grammar in README', () => {
+    const readmePath = fileURLToPath(new URL('../README.md', import.meta.url));
+    const readme = readFileSync(readmePath, 'utf8');
+    for (const grammar of [
+      '/preset',
+      '/preset <name>',
+      '/preset show <name>',
+      '/preset validate',
+      '/preset export <name>',
+    ]) {
+      expect(readme, grammar).toContain(grammar);
+    }
+  });
+});
+
 describe('guildhall.example.jsonc full resolve', () => {
     it('resolves the construct array chain and its head pin as documented', () => {
       const { config, warnings } = loadExample();
