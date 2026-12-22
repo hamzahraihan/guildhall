@@ -13,6 +13,7 @@
  * `node_dispatched` directly, which is exactly the tracker-miss path
  * (no subagent dispatch, so no baseline done probe).
  */
+import './fixture-home.ts';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';

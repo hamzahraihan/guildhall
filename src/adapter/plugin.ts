@@ -27,6 +27,7 @@ import {
   type TriggerPayload,
 } from '../core/trigger.ts';
 import { loadGuildhallConfig } from './config.ts';
+import { ensureGlobalConfigFile } from './agentState.ts';
 import { installGuildCommands, type GuildCommandsOptions } from './commands.ts';
 import {
   applyVariantStripSet,
@@ -1011,6 +1012,11 @@ export default Plugin.define({
     // optional providers: the git-worktree workspace (issue #12) and the
     // agentbox sandbox (issue #13) below. When a provider is absent the
     // null ports run and record their degradations, exactly as in M4.
+    // Materialize the global config selector when missing (best effort) before
+    // the first load, so a fresh install is discoverable and editable. The
+    // project file is never written; resolution is unchanged because the
+    // built-in `default` preset is already auto-active.
+    ensureGlobalConfigFile(options.homeDir);
     const { config, warnings } = loadGuildhallConfig({ workspaceRoot });
     for (const warning of warnings) {
       // "$schema" is an editor-only key published in guildhall.schema.json:

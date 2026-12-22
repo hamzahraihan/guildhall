@@ -164,6 +164,39 @@ describe('adapter tools', () => {
     expect(names.sort()).toEqual(['guild_graph', 'guild_report', 'guild_task']);
   });
 
+  it('materializes the global config selector at setup only when missing', async () => {
+    const { root } = fixture();
+    const home = mkdtempSync(join(tmpdir(), 'guildhall-adapter-home-'));
+    const context = {
+      app: { version: '2.4.3' },
+      options: { runId: 'global-config', agentPollMs: 0, homeDir: home },
+      location: { directory: root },
+      agent: { transform: () => ({ dispose() {} }) },
+      command: { transform: () => ({ dispose() {} }) },
+      session: { hook: () => ({ dispose() {} }) },
+      tool: { transform: () => ({ dispose() {} }), hook: () => ({ dispose() {} }) },
+      shell: { hook: () => ({ dispose() {} }) },
+    };
+    await plugin.setup(context as never);
+    const path = globalConfigPath(home);
+    expect(readFileSync(path, 'utf8')).toBe('{\n  "preset": "default"\n}\n');
+    // The selector only names the already auto-active built-in preset, so
+    // resolution equals the no-file case while the file is a config source.
+    const withFile = loadGuildhallConfig({ workspaceRoot: root, homeDir: home });
+    const withoutFile = loadGuildhallConfig({
+      workspaceRoot: root,
+      globalConfigPath: join(home, 'absent.jsonc'),
+    });
+    expect(withFile.sources).toContain(path);
+    expect(withFile.config).toEqual(withoutFile.config);
+
+    // An existing file is never overwritten by a later setup.
+    const edited = '{ "preset": "cheap" }\n';
+    writeFileSync(path, edited, 'utf8');
+    await plugin.setup(context as never);
+    expect(readFileSync(path, 'utf8')).toBe(edited);
+  });
+
   it('refuses a host older than 2.4.3 at setup', async () => {
     expect(() => assertHostVersion('2.4.2')).toThrow(/requires OpenCode >= 2\.4\.3/);
     expect(() => assertHostVersion('2.3.9')).toThrow(/requires OpenCode >= 2\.4\.3/);

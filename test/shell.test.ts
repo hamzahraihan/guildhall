@@ -5,6 +5,7 @@
  * output under the node's artifacts. The `create.before` hook only sees
  * Guildhall's own trees (no session attribution there), so it bounds those.
  */
+import './fixture-home.ts';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';

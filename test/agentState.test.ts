@@ -8,8 +8,13 @@ import './fixture-home.ts';
 import { existsSync, mkdtempSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { describe, expect, it } from 'vitest';
-import { globalConfigPath, projectConfigPath, writeAgentToggle } from '../src/adapter/agentState.ts';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  ensureGlobalConfigFile,
+  globalConfigPath,
+  projectConfigPath,
+  writeAgentToggle,
+} from '../src/adapter/agentState.ts';
 
 function tempRoot(): string {
   return mkdtempSync(join(tmpdir(), 'guildhall-agentstate-'));
@@ -122,5 +127,37 @@ describe('writeAgentToggle', () => {
     expect(readFileSync(projectPath, 'utf8')).toBe(projectText);
     // ...and project still overrides global on reads.
     expect(config.agents.journeyman).toBe(false);
+  });
+});
+
+describe('ensureGlobalConfigFile', () => {
+  it('creates the global config with the default preset selector, nested dirs included', () => {
+    const home = join(tempRoot(), 'nested', 'home');
+    expect(ensureGlobalConfigFile(home)).toBe(true);
+    expect(readFileSync(globalConfigPath(home), 'utf8')).toBe('{\n  "preset": "default"\n}\n');
+  });
+
+  it('never overwrites an existing file and reports no creation', () => {
+    const home = join(tempRoot(), 'home');
+    const path = globalConfigPath(home);
+    mkdirSync(dirname(path), { recursive: true });
+    const edited = '{ "preset": "cheap" }\n';
+    writeFileSync(path, edited, 'utf8');
+    expect(ensureGlobalConfigFile(home)).toBe(false);
+    expect(readFileSync(path, 'utf8')).toBe(edited);
+  });
+
+  it('never throws when the path cannot be created', () => {
+    const home = join(tempRoot(), 'home');
+    mkdirSync(home, { recursive: true });
+    // `.config` is a file, so the opencode dir (and the config under it) cannot exist.
+    writeFileSync(join(home, '.config'), 'not a directory', 'utf8');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      expect(ensureGlobalConfigFile(home)).toBe(false);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(globalConfigPath(home)));
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

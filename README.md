@@ -224,8 +224,9 @@ run as the Guildmaster.
   registered: the built-in `default` preset always exists, so there is
   always something to list and switch to.
 - A switch persists the top-level `preset` selector to the global
-  `~/.config/opencode/guildhall.jsonc` (created on first write) through
-  the same read-modify-write path as the sidebar agent toggles (only the
+  `~/.config/opencode/guildhall.jsonc` (created at plugin setup with
+  `{"preset": "default"}` when missing, then rewritten by each switch)
+  through the same read-modify-write path as the sidebar agent toggles (only the
   selector changes; like a toggle write, JSONC comments in the file are
   lost on the first switch). The project `.opencode/guildhall.jsonc` is
   still read and still overrides global, so a project `preset` selector
@@ -349,9 +350,12 @@ Guildhall reads its own config file: project `.opencode/guildhall.jsonc`
 wins over global `~/.config/opencode/guildhall.jsonc`, which wins over
 built-in defaults. Values set in `opencode.json` plugin options override
 the file. Persisted writes (sidebar agent toggles and `/preset`) always go
-to the global `~/.config/opencode/guildhall.jsonc` (created on first
-write), never the project file; the project file is still read and still
-overrides global. Like any toggle or preset write, JSONC comments in the
+to the global `~/.config/opencode/guildhall.jsonc`, which plugin setup
+creates with `{"preset": "default"}` when missing (Windows:
+`C:\Users\<you>\.config\opencode\guildhall.jsonc`; WSL/Linux:
+`/home/<you>/.config/opencode/guildhall.jsonc`); persisted writes then
+rewrite it. It is never the project file: the project file is still read
+and still overrides global. Like any toggle or preset write, JSONC comments in the
 written file are lost on the first rewrite. Keys: `tiers` (model fallback chains per tier), `shell`, `cue`,
 `preset`/`presets` (named partial-config profiles with optional
 `extends`; the built-in `default` is auto-active when nothing is selected;

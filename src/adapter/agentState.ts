@@ -31,6 +31,35 @@ export function globalConfigPath(homeDir?: string): string {
   return join(homeDir ?? homedir(), '.config', 'opencode', 'guildhall.jsonc');
 }
 
+/** Content of a materialized global config: just the default preset selector. */
+const DEFAULT_GLOBAL_CONFIG = '{\n  "preset": "default"\n}\n';
+
+/**
+ * Best effort: materialize the global `guildhall.jsonc` at plugin setup when it
+ * is missing, containing exactly the default preset selector
+ * (`{"preset": "default"}`). The built-in `default` preset is already
+ * auto-active, so resolution is unchanged; the file only makes the selector
+ * discoverable and editable. An existing file is never read or overwritten
+ * (the `wx` open makes a concurrent creator win instead of clobbering).
+ *
+ * Returns true only when this call created the file. Never throws: a
+ * read-only home, a permission error or an unusable parent path is reported
+ * once on `console.warn` (naming the path) and setup continues with defaults.
+ */
+export function ensureGlobalConfigFile(homeDir?: string): boolean {
+  const path = globalConfigPath(homeDir);
+  if (existsSync(path)) return false;
+  try {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, DEFAULT_GLOBAL_CONFIG, { encoding: 'utf8', flag: 'wx' });
+    return true;
+  } catch (error) {
+    if ((error as { code?: unknown }).code === 'EEXIST') return false;
+    console.warn(`[guildhall] could not create ${path}: ${error instanceof Error ? error.message : String(error)}`);
+    return false;
+  }
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

@@ -6,6 +6,19 @@ All notable changes to Guildhall are documented here, following
 
 ## [Unreleased]
 
+### Added
+
+- Plugin setup now materializes the global
+  `~/.config/opencode/guildhall.jsonc` with exactly
+  `{"preset": "default"}` when the file is missing, so a fresh install
+  (including inside WSL) has a discoverable, editable config. An existing
+  file is never read or overwritten, the project
+  `.opencode/guildhall.jsonc` is never written, and a failed create (for
+  example a read-only home) only warns and never fails setup. Resolution is
+  unchanged because the built-in `default` preset is already auto-active;
+  persisted writes (sidebar agent toggles and `/preset`) still rewrite the
+  file.
+
 ## [1.3.5] - 2026-12-21
 
 ### Added
