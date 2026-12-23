@@ -117,13 +117,19 @@ describe('bundled skills', () => {
   });
 
   it('drift guard: registered bundled set equals the skills/ directory listing', () => {
-    // Every skills/<name>/SKILL.md on disk must be registered (and vice
-    // versa): adding a directory without extending BUNDLED_SKILL_NAMES /
-    // EMBEDDED_SKILLS in src/adapter/skills.ts fails here, as does a
-    // registered name with no directory left behind it.
+    // Every bundled skills/<name>/SKILL.md on disk must be registered (and
+    // vice versa): adding a bundled directory without extending
+    // BUNDLED_SKILL_NAMES / EMBEDDED_SKILLS in src/adapter/skills.ts fails
+    // here, as does a registered name with no directory left behind it.
+    // The checkout's skills/ directory can also hold host-installed skills
+    // (symlinked in a primary checkout, materialized as real directories in
+    // a worktree); those are not this plugin's bundled skills, so they are
+    // not part of the drift comparison.
+    const bundledNames = new Set<string>(BUNDLED_SKILL_NAMES);
     const onDisk = readdirSync(DEFAULT_BUNDLED_SKILLS_DIR, { withFileTypes: true })
       .filter((entry) => entry.isDirectory() && existsSync(join(DEFAULT_BUNDLED_SKILLS_DIR, entry.name, 'SKILL.md')))
       .map((entry) => entry.name)
+      .filter((name) => bundledNames.has(name))
       .sort();
     expect([...BUNDLED_SKILL_NAMES].sort()).toEqual(onDisk);
     expect(loadBundledSkills().map((skill) => skill.name).sort()).toEqual(onDisk);
@@ -142,6 +148,78 @@ describe('bundled skills', () => {
       description: 'A quiet skill.',
     });
     expect(parseSkillFrontmatter('# No frontmatter\n')).toEqual({});
+  });
+});
+
+describe('planning skill texts', () => {
+  function skillContent(name: string): string {
+    const skill = loadBundledSkills().find((candidate) => candidate.name === name);
+    expect(skill).toBeDefined();
+    return skill!.content;
+  }
+
+  it('interview classifies first, asks one question at a time, gates approvals and self-reviews', () => {
+    const content = skillContent('interview');
+    // Classify-first paths, with the heavier path on doubt and upgrade-only rule.
+    for (const phrase of [
+      '## Classify first',
+      '**Spike**',
+      '**Bounded**',
+      '**Architectural**',
+      'take the heavier path',
+      'nothing downgrades',
+      'Let the user override',
+    ]) {
+      expect(content).toContain(phrase);
+    }
+    // Shared-understanding write-back separates assumptions from what the user said.
+    expect(content).toContain('## Write back shared understanding');
+    expect(content).toContain('Intended outcome');
+    expect(content).toContain('Success criteria');
+    expect(content).toContain('assumptions separately from what the user actually said');
+    // One question at a time through the question tool, with a text fallback.
+    expect(content).toContain('## One question at a time');
+    expect(content).toContain('question tool');
+    expect(content).toContain('2-4 concrete options');
+    expect(content).toContain('recommended option first');
+    expect(content).toContain('multi-select only when the choices are independent');
+    expect(content).toContain('fall back to the same numbered options as plain text');
+    // Hard per-path approval gates.
+    expect(content).toContain('## Approval gates');
+    expect(content).toContain('one approval never authorizes the next stage');
+    expect(content).toContain('approves the question and the probe');
+    expect(content).toContain('approves the short in-chat design');
+    expect(content).toContain('approves the sectioned design');
+    // Architectural depth: approaches with trade-offs, sectioned design.
+    expect(content).toContain('## Architectural depth');
+    expect(content).toContain('2-3 approaches with their trade-offs');
+    expect(content).toContain('check in after each section');
+    // Output contract and pre-handover self-review.
+    expect(content).toContain('.guild/plans/<name>.md');
+    expect(content).toContain('guild-graph');
+    expect(content).toContain('## Before handover');
+    expect(content).toContain('Self-review the plan first');
+    expect(content).toContain('placeholders');
+    expect(content).toContain('contradictions');
+    expect(content).toContain('scope creep');
+    // The old round-based pacing is gone.
+    expect(content).not.toContain('Ask the whole frontier in one round');
+  });
+
+  it('to-graph states the goal, constraints and review focus, bans placeholders and names interfaces', () => {
+    const content = skillContent('to-graph');
+    expect(content).toContain('**Goal**');
+    expect(content).toContain('Global constraints');
+    expect(content).toContain('Review focus');
+    expect(content).toContain('No placeholders in a node goal');
+    expect(content).toContain('TBD');
+    expect(content).toContain('name the interface in the goal');
+    expect(content).toContain('exact symbols, types and signatures');
+    // Handover self-review extended with coverage, placeholders, consistency and focus.
+    expect(content).toContain('Spec coverage');
+    expect(content).toContain('Placeholder scan');
+    expect(content).toContain('Cross-node consistency');
+    expect(content).toContain('Review-focus coverage');
   });
 });
 
