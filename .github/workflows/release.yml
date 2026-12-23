@@ -1,0 +1,56 @@
+# Publishes @hamzahraihan/guildhall to npm when a version tag (v*) is pushed.
+# The publish step uses npm provenance (OIDC id-token), signed by npm's
+# Sigstore-based attestation, so the package is verifiably built from this
+# repo and workflow. A tag push never fails for lack of an NPM_TOKEN secret:
+# the publish step is skipped until the secret is configured.
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+  id-token: write # required for npm provenance via OIDC
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: publish (npm provenance)
+    runs-on: ubuntu-latest
+    env:
+      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # complete history so the tag commit is fully resolved
+
+      - name: Set up Bun 1.4
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+
+      - name: Set up Node 26
+        uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+          registry-url: https://registry.npmjs.org
+
+      - name: Install dependencies (bun install --frozen-lockfile)
+        run: bun install --frozen-lockfile
+
+      - name: bun run check
+        run: bun run check
+
+      # Skipped when NPM_TOKEN is not configured, so a tag push still passes.
+      # prepack (package.json) builds dist/ before the tarball is packed.
+      - name: Publish to npm with provenance
+        if: ${{ env.NPM_TOKEN != '' }}
+        run: npm publish --provenance --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
