@@ -137,6 +137,13 @@ External trigger inbox (backlog #1, altered form): an operator-owned forwarder (
 
 No UI, so status is text: `graph status` and `/guild status` print a header line with the active execution environment (for example `execution: unsandboxed, shared tree (writes serialized on overlap)`) followed by a compact table (node, state, attempts, model, tokens). Per-node token usage and cost go into the ledger, which M6a and Gauntlet read.
 
+### Help and status surfaces
+
+- `/help` lists every registered command (`/plan`, `/execute`, `/stop`, `/stop-all`, `/preset`, `/quest`, `/help`, `/status`), every registered tool (`guild_graph`, `guild_report`, and `guild_task` when the host wires a session spawner) and every `guildhall.jsonc` key, each with a one-line purpose. Command and config-key lines are rendered from `COMMAND_HELP`/`CONFIG_KEY_HELP` (`src/core/help.ts`, `formatHelpText`) and tool lines from the adapter's live tool descriptors, so the text cannot drift from what is actually registered.
+- `/status` prints one truthful snapshot through `formatStatusLines` (`src/core/status.ts`): the active run (id and state folded from the ledger, or `none`), the active preset and its source (`built-in` or `user`), the loaded config files (or `none`), the integration modes (`sandbox=…, workspace=…`) with any degraded ones named, and the plugin version. The installer CLI's `doctor` reports through the same check evaluator, so the two surfaces cannot disagree.
+- Onboarding: when no `guildhall.jsonc` existed before plugin setup created one, `/help` and `/status` append the one-line `ONBOARDING_HINT_LINE`, and setup shows the same line once as a toast where the host exposes a toast surface. An existing config file suppresses it.
+- Sidebar preset picker: where the host TUI API delivers keyboard input to the widget and supports selection, an open picker navigates with the arrow keys, switches on Enter and closes on Escape (Enter takes the same persist-and-reload path as a click). Capability is probed structurally and keyboard-hook registration is guarded, so a host without it degrades to the mouse-only picker (a click cycles to the next preset); no key handling is assumed. Slot content has no focus mechanism, so opening the picker stays mouse-driven.
+
 ## 12. Testing
 
 - **Core:** unit tests, plus property tests over random DAGs: valid topological order, no node runs before its dependencies, resume is idempotent, ledger folds are deterministic.

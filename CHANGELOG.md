@@ -46,6 +46,23 @@ All notable changes to Guildhall are documented here, following
   `uninstall` removes the entry and keeps `guildhall.jsonc` unless
   `--purge`. `--dry-run` writes nothing, `--yes` skips prompts, and
   `--version`/`-h`/`--help` print the version or usage.
+- `/help` and `/status` commands backed by shared registries: `/help` lists
+  every command, registered tool and `guildhall.jsonc` key with a one-line
+  purpose from `COMMAND_HELP`/`CONFIG_KEY_HELP` (`src/core/help.ts`) plus
+  the adapter's live tool descriptors, so it cannot drift; `/status` prints
+  one truthful snapshot - active run (id + state from the ledger, or none),
+  active preset and its source, loaded config files, integration modes with
+  any degradations, and the version - through `src/core/status.ts`, the
+  same check evaluator the installer CLI's `doctor` uses. A first-run
+  onboarding hint (`ONBOARDING_HINT_LINE`) appears in both when no
+  `guildhall.jsonc` existed before setup created one, and once as a setup
+  toast where the host has a toast surface.
+- The sidebar Preset picker takes keyboard navigation where the host TUI
+  API supports it: once open, ArrowUp/ArrowDown move the selection, Enter
+  switches (the same persist-and-reload path as a click) and Escape closes.
+  Capability is probed structurally; a host without keyboard delivery
+  degrades to the mouse-only picker that cycles to the next preset on
+  click.
 
 ### Fixed
 

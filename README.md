@@ -142,9 +142,11 @@ npm run sim -- path/to/plan.md [--isolated] [--fail ids] [--fail-once ids] \
 
 ## Configure in OpenCode
 
-The plugin registers two tools, `guild_graph` (next/status/brief) and
-`guild_report`, a prompt hook that expands the quest cue, and the `/plan`,
-`/execute`, `/stop`, `/stop-all`, `/quest` and `/preset` commands. It also
+The plugin registers the `guild_graph` (next/status/brief) and
+`guild_report` tools (plus `guild_task` when the host wires a session
+spawner), a prompt hook that expands the quest cue, and the `/plan`,
+`/execute`, `/stop`, `/stop-all`, `/quest`, `/preset`, `/help` and `/status`
+commands. It also
 registers the Guildmaster, Scout and Construct agents itself through the
 agent editor (v2 has no agent markdown directory), and defines the
 specialist subagents in the same registry: Journeyman (general-purpose
@@ -289,15 +291,41 @@ run as the Guildmaster.
   holding the folded body - so you can share it or paste it back to fork it
   under a new name.
 - The sidebar Preset row is the same picker in the TUI: click it to expand
-  the preset list and choose one (keyboard and mouse where the host supports
-  them; a host without selection just cycles to the next preset on each
-  click). Selecting one takes the same persist-and-reload path as
+  the preset list and choose one. Once open, the arrow keys move the
+  selection, Enter switches and Escape closes, where the host renderer
+  delivers keyboard input to the widget; a host without that degrades to the
+  mouse-only picker and just cycles to the next preset on each click.
+  Selecting one takes the same persist-and-reload path as
   `/preset <name>`.
 - Example galleries live in the `preset galleries` section of
   `guildhall.example.jsonc` at the repo root: copyable presets that use
   `description`, `extends`, per-agent model chains and variants. They are
   not auto-discovered - copy the file to a `guildhall.jsonc` path to use
   them.
+
+### `/help` and `/status`
+
+Both read the live registries, so their output cannot drift from what the
+plugin actually registers:
+
+- `/help` lists every command (`/plan`, `/execute`, `/stop`, `/stop-all`,
+  `/preset`, `/quest`, `/help`, `/status`), every registered tool
+  (`guild_graph`, `guild_report`, and `guild_task` when it is available) and
+  every `guildhall.jsonc` key, each with a one-line purpose. Command and
+  config-key lines come from `COMMAND_HELP`/`CONFIG_KEY_HELP`
+  (`src/core/help.ts`); tool lines come from the adapter's live tool
+  descriptors, so a newly registered tool appears without a doc edit.
+- `/status` prints one truthful snapshot: the active run (id and state from
+  the ledger, or `none`), the active preset and whether it is `built-in` or
+  a file, the loaded `guildhall.jsonc` files (or none), the integration
+  modes (sandbox/workspace) with any degraded ones named, and the plugin
+  version. The installer CLI's `doctor` evaluates the same checks
+  (`src/core/status.ts`), so the two surfaces agree.
+
+**First run.** When no `guildhall.jsonc` existed before the plugin created
+one, `/help` and `/status` end with a one-line onboarding hint
+(`ONBOARDING_HINT_LINE`), and setup shows it once as a toast on hosts that
+expose a toast surface. An existing config file suppresses it.
 
 ### Quest mode
 
@@ -738,9 +766,11 @@ a session to open that subagent's view — and the resolved `guildhall.jsonc`
 built-in `default` is auto-active when nothing else is selected - tier
 chains, caps, sandbox/workspace modes, arbiter/cartographer toggles,
 cue word), refreshed by a 2 s poll. The Preset row is a picker: expand it to
-choose a preset (keyboard and mouse where the host supports them; otherwise
-it cycles to the next preset on click), and the choice persists and reloads
-exactly like `/preset <name>` (see "`/preset`" above). A malformed config
+choose a preset (once open, arrow keys move the selection, Enter switches
+and Escape closes where the host delivers keyboard input; otherwise it
+degrades to mouse-only and cycles to the next preset on click), and the
+choice persists and reloads exactly like `/preset <name>` (see "`/preset`"
+above). A malformed config
 renders as an error line in the block instead of breaking the TUI. The entry
 registers no agents or tools, so the cold-start budget is unaffected.
 `solid-js` is pinned to 1.x (2.x dropped `onMount`, which `@opentui/solid`

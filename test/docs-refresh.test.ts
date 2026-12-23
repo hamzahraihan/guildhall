@@ -49,4 +49,11 @@ describe('docs refresh stale phrases', () => {
     expect(glossary).toContain('Artificer');
     expect(glossary).toContain('Chronicler');
   });
+
+  it('README documents /help and /status and their capability-guarded degradation', () => {
+    expect(readme).toContain('/help');
+    expect(readme).toContain('/status');
+    expect(readme).toMatch(/degrad/i);
+    expect(readme).toMatch(/mouse-only|cycles to the next preset/);
+  });
 });

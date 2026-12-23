@@ -124,6 +124,23 @@ Registration is `transform(editor, callback)` for each domain and `hook(name, ca
   not captured headlessly (no interactive TUI in the demo environment), so
   visual verification is unit/mock evidence. `@opentui/solid` needs
   solid-js 1.x (`onMount`); solid-js 2.x breaks the import.
+- **Preset-picker keyboard navigation (issue #21, stories 24-25):** probed
+  2026-12-23 against the installed packages, not a live TUI session. The
+  `@opentui/solid` export `useKeyboard` exists at runtime (imported from
+  `node_modules/@opentui/solid`, exported as a function; it subscribes to
+  `renderer.keyInput`'s `keypress`/`keyrelease` events). The host renderer
+  type (`CliRenderer`) exposes `keyInput` with `on`/`off` (SDK type
+  declarations; present on the opentui test renderer). `ctx.keymap` and
+  `ctx.ui.dialog` exist in the installed host type declarations
+  (`@opencode/plugin/dist/tui/context.d.ts`) but are **unverified** at
+  runtime - this widget does not consume them. Guildhall's sidebar registers
+  the keyboard hook only when both `useKeyboard` and `renderer.keyInput` are
+  present (structural probe, like `useMouse`); with the picker open,
+  ArrowUp/ArrowDown move the selection, Enter switches through the same
+  `writePreset` path as a click, and Escape closes it. Without those slices
+  the picker keeps its mouse-only behavior byte-for-byte. Slot content has no
+  focus mechanism, so the picker still opens by mouse only. No live
+  interactive TUI was available, so this is unit/test-renderer evidence.
 - **Token usage accounting (verified live, 2026-12-10):** the plugin API's
   `context.session.get({ sessionID })` returns `Session.Info` with
   `tokens: TokenUsageInfo` (`{ input, output, reasoning, cache: { read,
