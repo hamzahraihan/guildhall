@@ -19,11 +19,24 @@
   },
   "files": [
     "dist",
+    "guildhall.schema.json",
     "README.md",
     "LICENSE"
   ],
   "license": "MIT",
   "description": "OpenCode v2 plugin that plans work as a dependency graph, runs nodes through background subagents, verifies deterministically and keeps an append-only ledger.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hamzahraihan/guildhall.git"
+  },
+  "homepage": "https://github.com/hamzahraihan/guildhall#readme",
+  "bugs": {
+    "url": "https://github.com/hamzahraihan/guildhall/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
   "scripts": {
     "test": "vitest run --maxWorkers=2",
     "test:integration": "vitest run test/integration.test.ts",
