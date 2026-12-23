@@ -14,12 +14,19 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename } from 'node:path';
+import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ensureGlobalConfigFile, globalConfigPath } from '../adapter/agentState.ts';
 import { loadGuildhallConfig } from '../adapter/config.ts';
 import { GUILDHALL_PLUGIN_ENTRY, planInstall, type InstallScope } from '../core/install-planner.ts';
+import type { StatusIntegrations } from '../core/status.ts';
 import { parseArgs, UsageError, type CliOptions } from './args.ts';
+import {
+  evaluateDoctor,
+  formatDoctorLines,
+  type DoctorConfigInput,
+  type DoctorRegistration,
+} from './doctor.ts';
 import {
   hostConfigCandidates,
   readHostConfig,
@@ -204,18 +211,66 @@ function runUninstall(options: CliOptions, context: CliContext): number {
   return 0;
 }
 
+/**
+ * Probe-then-format wrapper: gather the host facts here, let the pure
+ * evaluator (src/cli/doctor.ts) decide and format. Exit code is unchanged:
+ * 0 only when the plugin is registered and the guildhall config is valid.
+ */
 function runDoctor(options: CliOptions, context: CliContext): number {
   const home = context.homeDir ?? homedir();
   const scope = scopeOf(options);
-  const version = (context.hostVersion ?? probeHostVersion)();
-  context.stdout('guildhall doctor');
-  context.stdout(`host: ${version === undefined ? 'opencode not found on PATH (version unknown)' : `opencode ${version}`}`);
+  const hostVersion = (context.hostVersion ?? probeHostVersion)();
+  const registration = probeRegistration(scope, home, context.cwd);
 
-  const candidates = hostConfigCandidates(scope, home, context.cwd);
+  let config: DoctorConfigInput;
+  let integrations: StatusIntegrations = { sandbox: 'unknown', workspace: 'unknown', degraded: [] };
+  try {
+    const loaded = loadGuildhallConfig({ workspaceRoot: context.cwd, homeDir: home });
+    const presetName = loaded.config.preset;
+    const preset =
+      presetName === undefined
+        ? undefined
+        : {
+            name: presetName,
+            source: loaded.config.presetMetadata?.[presetName]?.source ?? 'built-in',
+          };
+    config = {
+      kind: 'valid',
+      sources: loaded.sources,
+      warnings: loaded.warnings,
+      ...(preset !== undefined ? { preset } : {}),
+    };
+    integrations = {
+      sandbox: `${loaded.config.integrations.sandbox} (configured)`,
+      workspace: `${loaded.config.integrations.workspace} (configured)`,
+      degraded: [],
+    };
+  } catch (error) {
+    config = {
+      kind: 'invalid',
+      message: messageOf(error),
+      sources: existingGuildhallConfigFiles(home, context.cwd),
+    };
+  }
+
+  const result = evaluateDoctor({
+    hostVersion,
+    registration,
+    config,
+    integrations,
+    version: packageVersion(),
+  });
+  for (const line of formatDoctorLines(result)) context.stdout(line);
+  return result.ok ? 0 : 1;
+}
+
+/** Registration state for `scope`: the first host config already listing the plugin. */
+function probeRegistration(scope: InstallScope, home: string, cwd: string): DoctorRegistration {
+  const candidates = hostConfigCandidates(scope, home, cwd);
   const existing = candidates.filter((path) => existsSync(path));
   let hostPath = existing[0] ?? candidates[0]!;
   let registered = false;
-  let hostIssue: string | undefined;
+  let issue: string | undefined;
   for (const path of existing) {
     const text = readFileSync(path, 'utf8');
     const plan = planInstall(text, scope, { guildhallConfigExists: true, source: basename(path) });
@@ -224,26 +279,17 @@ function runDoctor(options: CliOptions, context: CliContext): number {
       hostPath = path;
       break;
     }
-    if (plan.kind === 'manual' && hostIssue === undefined) hostIssue = `${path}: ${plan.reason}`;
+    if (plan.kind === 'manual' && issue === undefined) issue = `${path}: ${plan.reason}`;
   }
-  context.stdout(`host config: ${hostPath} (${registered ? 'registered' : 'not registered'})`);
-  if (hostIssue !== undefined) context.stdout(`host config problem: ${hostIssue}`);
+  return { path: hostPath, registered, ...(issue !== undefined ? { issue } : {}) };
+}
 
-  let configValid = true;
-  let preset = '(none)';
-  try {
-    const loaded = loadGuildhallConfig({ workspaceRoot: context.cwd, homeDir: home });
-    preset = loaded.config.preset ?? '(none)';
-    const files = loaded.sources.length > 0 ? loaded.sources.join(', ') : 'no guildhall.jsonc found (defaults apply)';
-    context.stdout(`guildhall config: valid (${files})`);
-    for (const warning of loaded.warnings) context.stdout(`warning: ${warning}`);
-  } catch (error) {
-    configValid = false;
-    context.stdout(`guildhall config: invalid: ${messageOf(error)}`);
-  }
-  context.stdout(`preset: ${preset}`);
-
-  return registered && configValid ? 0 : 1;
+/** Existing guildhall.jsonc files (global first), for the status block when the config fails to load. */
+function existingGuildhallConfigFiles(home: string, cwd: string): string[] {
+  return [
+    join(home, '.config', 'opencode', 'guildhall.jsonc'),
+    join(cwd, '.opencode', 'guildhall.jsonc'),
+  ].filter((path) => existsSync(path));
 }
 
 /** Best effort `opencode --version`; undefined when the host is not on PATH. */

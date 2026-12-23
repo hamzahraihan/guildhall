@@ -35,15 +35,28 @@ function tempWorkspace(): string {
 /**
  * Minimal sidebar context. `mouse` controls the renderer slice the picker
  * probes: true = mouse-capable host (picker), false = renderer without mouse
- * delivery (cycle fallback), omitted = no renderer exposed at all.
+ * delivery (cycle fallback), omitted = no renderer exposed at all. `keyboard`
+ * adds the renderer's key-handler slice (`keyInput`) the keyboard navigation
+ * probes; omitted means the renderer exposes no key input.
  */
-function makeCtx(options: { readonly mouse?: boolean } = {}): {
+function makeCtx(options: { readonly mouse?: boolean; readonly keyboard?: boolean } = {}): {
   ctx: SidebarContextLike;
   toasts: ToastCall[];
   claim: () => Claim | undefined;
 } {
   let captured: Claim | undefined;
   const toasts: ToastCall[] = [];
+  const renderer = {
+    ...(options.mouse !== undefined ? { useMouse: options.mouse } : {}),
+    ...(options.keyboard === true
+      ? {
+          keyInput: {
+            on: () => undefined,
+            off: () => undefined,
+          },
+        }
+      : {}),
+  };
   const ctx = {
     data: {
       session: {
@@ -62,7 +75,7 @@ function makeCtx(options: { readonly mouse?: boolean } = {}): {
         },
       },
     },
-    ...(options.mouse !== undefined ? { renderer: { useMouse: options.mouse } } : {}),
+    ...(options.mouse !== undefined || options.keyboard !== undefined ? { renderer } : {}),
   } as unknown as SidebarContextLike;
   return { ctx, toasts, claim: () => captured };
 }
@@ -104,6 +117,20 @@ async function ready(setup: Setup): Promise<void> {
   await settle(setup);
   await setup.waitForFrame((frame) => frame.includes('▸1'));
   await settle(setup);
+}
+
+/**
+ * Settle until `predicate` holds on the captured frame. Key-driven signal
+ * changes flush on the renderer's frame clock rather than synchronously, so a
+ * single settle can capture a stale frame; small real-time waits between
+ * passes let the queue drain (bounded, then the assertion reports the frame).
+ */
+async function settleUntil(setup: Setup, predicate: () => boolean, attempts = 50): Promise<void> {
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    await settle(setup);
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
 }
 
 function lines(setup: Setup): string[] {
@@ -237,6 +264,121 @@ describe('TUI preset picker', () => {
       // The old behavior: one click cycles to the next preset, no list opens.
       expect(readConfig(configPath)?.['preset']).toBe('deep-free');
       expect(lines(setup).some((line) => line.trim() === 'default')).toBe(false);
+    } finally {
+      if (setup !== undefined) await setup.dispose().catch(() => undefined);
+      cleanup?.();
+    }
+  }, 30_000);
+
+  it('navigates the open picker with arrow keys and switches on Enter', async () => {
+    const root = tempWorkspace();
+    const home = join(root, 'home');
+    const configPath = writeGlobalConfig(home);
+    const { ctx, toasts, claim } = makeCtx({ mouse: true, keyboard: true });
+    (ctx as unknown as { location: unknown }).location = { directory: root };
+    let cleanup: (() => void) | undefined;
+    let setup: Setup | undefined;
+    try {
+      cleanup = setupSidebar(ctx, { homeDir: home });
+      setup = await renderOrSkip(claim);
+      if (setup === undefined) return;
+      await ready(setup);
+
+      const headerY = lineIndex(setup, (line) => line.includes('Preset'));
+      await setup.mockMouse.moveTo(2, headerY);
+      await settle(setup);
+      await setup.mockMouse.click(2, headerY);
+      await settle(setup);
+      expect(lines(setup).some((line) => line.includes('deep-free'))).toBe(true);
+
+      // Sorted presets are cheap (active), deep-free, default. ArrowUp from
+      // the active row wraps to the last one, ArrowDown wraps back and moves
+      // one further, landing on deep-free.
+      setup.mockInput.pressArrow('up');
+      await settle(setup);
+      setup.mockInput.pressArrow('down');
+      await settle(setup);
+      setup.mockInput.pressArrow('down');
+      await settle(setup);
+      setup.mockInput.pressEnter();
+      await setup.waitFor(() => readConfig(configPath)?.['preset'] === 'deep-free', { maxPasses: 50 });
+      await settle(setup);
+      expect(readConfig(configPath)?.['preset']).toBe('deep-free');
+      expect(
+        toasts.some((toast) => toast.variant === 'success' && toast.message.includes('deep-free')),
+      ).toBe(true);
+      expect(lines(setup)[lineIndex(setup, (line) => line.includes('Preset'))]).toContain('deep-free');
+    } finally {
+      if (setup !== undefined) await setup.dispose().catch(() => undefined);
+      cleanup?.();
+    }
+  }, 30_000);
+
+  it('closes the open picker on Escape without writing the preset', async () => {
+    const root = tempWorkspace();
+    const home = join(root, 'home');
+    const configPath = writeGlobalConfig(home);
+    const { ctx, toasts, claim } = makeCtx({ mouse: true, keyboard: true });
+    (ctx as unknown as { location: unknown }).location = { directory: root };
+    let cleanup: (() => void) | undefined;
+    let setup: Setup | undefined;
+    try {
+      cleanup = setupSidebar(ctx, { homeDir: home });
+      setup = await renderOrSkip(claim);
+      if (setup === undefined) return;
+      await ready(setup);
+
+      const headerY = lineIndex(setup, (line) => line.includes('Preset'));
+      await setup.mockMouse.moveTo(2, headerY);
+      await settle(setup);
+      await setup.mockMouse.click(2, headerY);
+      await settle(setup);
+      expect(lines(setup).some((line) => line.includes('deep-free'))).toBe(true);
+
+      setup.mockInput.pressEscape();
+      const view = setup;
+      await settleUntil(view, () => !lines(view).some((line) => line.includes('deep-free')));
+      expect(lines(view).some((line) => line.includes('deep-free'))).toBe(false);
+      expect(readConfig(configPath)?.['preset']).toBe('cheap');
+      expect(toasts.length).toBe(0);
+    } finally {
+      if (setup !== undefined) await setup.dispose().catch(() => undefined);
+      cleanup?.();
+    }
+  }, 30_000);
+
+  it('ignores keyboard navigation when the renderer exposes no key handler', async () => {
+    const root = tempWorkspace();
+    const home = join(root, 'home');
+    const configPath = writeGlobalConfig(home);
+    // Mouse-capable host without the keyInput slice: the picker opens by
+    // click, but no keyboard handler is attached, so keys change nothing.
+    const { ctx, toasts, claim } = makeCtx({ mouse: true });
+    (ctx as unknown as { location: unknown }).location = { directory: root };
+    let cleanup: (() => void) | undefined;
+    let setup: Setup | undefined;
+    try {
+      cleanup = setupSidebar(ctx, { homeDir: home });
+      setup = await renderOrSkip(claim);
+      if (setup === undefined) return;
+      await ready(setup);
+
+      const headerY = lineIndex(setup, (line) => line.includes('Preset'));
+      await setup.mockMouse.moveTo(2, headerY);
+      await settle(setup);
+      await setup.mockMouse.click(2, headerY);
+      await settle(setup);
+      expect(lines(setup).some((line) => line.includes('deep-free'))).toBe(true);
+
+      setup.mockInput.pressArrow('down');
+      setup.mockInput.pressEnter();
+      setup.mockInput.pressEscape();
+      // Drain any pending frame work without expecting a change.
+      await settleUntil(setup, () => false, 5);
+      // Still open and unchanged: no write, no toast, picker rows still shown.
+      expect(readConfig(configPath)?.['preset']).toBe('cheap');
+      expect(toasts.length).toBe(0);
+      expect(lines(setup).some((line) => line.includes('deep-free'))).toBe(true);
     } finally {
       if (setup !== undefined) await setup.dispose().catch(() => undefined);
       cleanup?.();

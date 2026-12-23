@@ -32,7 +32,8 @@
  * null/undefined are rejected. Unreadable roles stay undefined and the
  * host's default rendering applies.
  */
-import type { ColorInput } from '@opentui/core';
+import type { ColorInput, KeyEvent } from '@opentui/core';
+import * as opentuiSolid from '@opentui/solid';
 import { Plugin } from '@opencode/plugin/tui';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -50,6 +51,7 @@ import {
   agentRowModelLabel,
   clampPresetPickerIndex,
   formatPresetPickerRows,
+  movePresetPickerSelection,
   presetPickerIndex,
   relativeTimeLabel,
   toggleExpandedAgent,
@@ -775,12 +777,18 @@ export interface SidebarContextLike {
   readonly theme?: unknown;
   /**
    * Renderer slice the widget probes for interaction capabilities: mouse
-   * delivery (`useMouse`) gates the inline preset picker. Optional because a
-   * host may not hand the renderer to plugins; without it the picker degrades
-   * to the preset row's original cycle-on-click behavior.
+   * delivery (`useMouse`) gates the inline preset picker, and the keyboard
+   * event source (`keyInput`, structural slice of the host renderer's
+   * `on`/`off` handler) gates keyboard navigation of an open picker. Optional
+   * because a host may not hand the renderer to plugins; without it the picker
+   * degrades to the preset row's original mouse-only/cycle-on-click behavior.
    */
   readonly renderer?: {
     readonly useMouse?: boolean;
+    readonly keyInput?: {
+      readonly on?: unknown;
+      readonly off?: unknown;
+    };
   };
   readonly data?: {
     /**
@@ -1121,6 +1129,32 @@ export function openSession(ctx: SidebarContextLike, sessionID: string): boolean
     // Degrade silently: the row simply does not navigate.
   }
   return false;
+}
+
+/** Runtime shape of `@opentui/solid`'s `useKeyboard` hook. */
+type SidebarKeyboardHook = (callback: (event: KeyEvent) => void) => void;
+
+/**
+ * `useKeyboard` from the installed `@opentui/solid`, or undefined when the
+ * host's copy does not export it. Accessed through the module namespace so a
+ * missing export stays a runtime absence instead of a module-load failure.
+ */
+function sidebarKeyboardHook(): SidebarKeyboardHook | undefined {
+  const candidate = (opentuiSolid as { readonly useKeyboard?: unknown }).useKeyboard;
+  return typeof candidate === 'function' ? (candidate as SidebarKeyboardHook) : undefined;
+}
+
+/**
+ * True only when the host supports keyboard delivery to this widget: the
+ * `@opentui/solid` `useKeyboard` hook is exported and the host renderer
+ * exposes a key handler (`keyInput` with `on`/`off`). Structural probe
+ * mirroring the `useMouse` guard; any absent slice keeps the existing
+ * mouse-only behavior.
+ */
+function sidebarKeyboardSupported(ctx: SidebarContextLike): boolean {
+  if (sidebarKeyboardHook() === undefined) return false;
+  const keyInput = ctx.renderer?.keyInput;
+  return typeof keyInput?.on === 'function' && typeof keyInput?.off === 'function';
 }
 
 const MAX_SESSION_ROWS = 8;
@@ -1605,6 +1639,54 @@ export function setupSidebar(
       }
       switchTo(name);
     };
+    // Keyboard navigation for the open picker (only while open, so keys meant
+    // for the host's input are never hijacked when closed): ArrowUp/ArrowDown
+    // move the selection with the pure helpers, Enter switches through
+    // `choose` (the same writePreset path, in-flight guard, toast and refresh
+    // as a click), Escape closes the picker. Capability is probed structurally
+    // and the hook is registered only when both slices exist; any absence
+    // keeps the picker exactly mouse-only. A host rendering the slot outside
+    // the opentui renderer context throws on the hook call and degrades the
+    // same way. There is no focus mechanism for slot content, so the picker
+    // still opens by mouse only.
+    const handleKey = (event: KeyEvent): void => {
+      if (!pickerOpen()) return;
+      if (event.ctrl || event.meta || event.option) return;
+      const keyName = event.name;
+      const presets = data().presets;
+      if (keyName === 'up' || keyName === 'down') {
+        event.preventDefault();
+        event.stopPropagation();
+        const delta = keyName === 'up' ? -1 : 1;
+        setSelected((current) =>
+          clampPresetPickerIndex(presets, movePresetPickerSelection(presets, current, delta)),
+        );
+        return;
+      }
+      if (keyName === 'return' || keyName === 'enter') {
+        event.preventDefault();
+        event.stopPropagation();
+        const index = clampPresetPickerIndex(presets, selected());
+        const target = presets[index];
+        if (target === undefined) return;
+        setSelected(index);
+        choose(target);
+        return;
+      }
+      if (keyName === 'escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        setPickerOpen(false);
+      }
+    };
+    if (sidebarKeyboardSupported(ctx)) {
+      const hook = sidebarKeyboardHook();
+      try {
+        hook?.(handleKey);
+      } catch {
+        // No renderer context in the slot tree: keep the mouse-only behavior.
+      }
+    }
     return (
       <box flexDirection="column">
         {() => (

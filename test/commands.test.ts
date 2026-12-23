@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import plugin from '../src/adapter/plugin.ts';
 import { parsePresetCommand } from '../src/adapter/commands.ts';
+import { COMMAND_HELP, ONBOARDING_HINT_LINE } from '../src/core/help.ts';
 import {
   executePrompt,
   executeUsageText,
@@ -109,15 +110,17 @@ interface CapturedCommand {
 }
 
 describe('command registration through the plugin', () => {
-  async function setup() {
+  async function setup(options: { projectConfig?: boolean; homeDir?: string } = {}) {
     const root = mkdtempSync(join(tmpdir(), 'guildhall-commands-'));
-    mkdirSync(join(root, '.opencode'), { recursive: true });
-    writeFileSync(join(root, '.opencode', 'guildhall.jsonc'), '{ "integrations": { "sandbox": "off" } }', 'utf8');
+    if (options.projectConfig !== false) {
+      mkdirSync(join(root, '.opencode'), { recursive: true });
+      writeFileSync(join(root, '.opencode', 'guildhall.jsonc'), '{ "integrations": { "sandbox": "off" } }', 'utf8');
+    }
     const commands: CapturedCommand[] = [];
     const prompts: Array<{ sessionID: string; text: string; delivery?: string }> = [];
     const context = {
       app: { version: '2.4.3' },
-      options: {},
+      options: options.homeDir !== undefined ? { homeDir: options.homeDir } : {},
       location: { directory: root },
       agent: { transform: () => ({ dispose() {} }) },
       command: {
@@ -141,8 +144,27 @@ describe('command registration through the plugin', () => {
 
   it('registers plan, execute and quest commands', async () => {
     const { commands } = await setup();
-    expect(commands.map((command) => command.name).sort()).toEqual(['execute', 'plan', 'preset', 'quest', 'stop', 'stop-all']);
+    expect(commands.map((command) => command.name).sort()).toEqual([
+      'execute',
+      'help',
+      'plan',
+      'preset',
+      'quest',
+      'status',
+      'stop',
+      'stop-all',
+    ]);
     for (const command of commands) expect(command.description).toBeTruthy();
+  });
+
+  it('registers every command from COMMAND_HELP with its purpose', async () => {
+    const { commands } = await setup();
+    for (const command of commands) {
+      const entry = COMMAND_HELP.find((candidate) => candidate.name === command.name);
+      expect(entry, command.name).toBeDefined();
+      expect(entry!.purpose.length).toBeGreaterThan(0);
+      expect(command.description).toBe(entry!.purpose);
+    }
   });
 
   it('/plan prompts the session with the planning template', async () => {
@@ -182,4 +204,47 @@ describe('command registration through the plugin', () => {
     await quest.execute({ sessionID: 's-quest', prompt: { text: 'Quest (cue "quest"): ...' }, delivery: 'steer' });
     expect(prompts).toHaveLength(1);
   });
+
+  it('/help renders the command registry, registered tools and config keys', async () => {
+    const { commands, prompts } = await setup();
+    const help = commands.find((command) => command.name === 'help')!;
+    await help.execute({ sessionID: 's-help', prompt: { text: '' }, delivery: 'queue' });
+    const text = prompts[0]!.text;
+    expect(text).toContain('Guildhall help');
+    expect(text).toContain('/plan - ');
+    expect(text).toContain('/status - ');
+    // Tools are the ones this host registered: no spawner here, so no guild_task.
+    expect(text).toContain('guild_graph - ');
+    expect(text).toContain('guild_report - ');
+    expect(text).not.toContain('guild_task - ');
+    expect(text).toContain('Config keys:');
+    expect(text).toContain('cue - ');
+    // A config file existed before setup, so no onboarding hint.
+    expect(text).not.toContain(ONBOARDING_HINT_LINE);
+  });
+
+  it('/status prints the run, preset, config files, integrations and version snapshot', async () => {
+    const { root, commands, prompts } = await setup();
+    const status = commands.find((command) => command.name === 'status')!;
+    await status.execute({ sessionID: 's-status', prompt: { text: '' }, delivery: 'queue' });
+    const text = prompts[0]!.text;
+    expect(text).toContain('Run: none');
+    expect(text).toContain('Preset: default (built-in)');
+    expect(text).toContain('Config files: ');
+    expect(text).toContain(join(root, '.opencode', 'guildhall.jsonc'));
+    expect(text).toContain('Integrations: sandbox=none, workspace=shared; degraded: no_sandbox, no_workspace_isolation');
+    expect(text).toMatch(/Version: \d+\.\d+\.\d+/);
+    expect(text).not.toContain(ONBOARDING_HINT_LINE);
+  });
+
+  it('/help and /status show the onboarding hint only when no config file existed', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'guildhall-commands-home-'));
+    const { commands, prompts } = await setup({ projectConfig: false, homeDir: home });
+    const help = commands.find((command) => command.name === 'help')!;
+    const status = commands.find((command) => command.name === 'status')!;
+    await help.execute({ sessionID: 's-first-help', prompt: { text: '' }, delivery: 'queue' });
+    await status.execute({ sessionID: 's-first-status', prompt: { text: '' }, delivery: 'queue' });
+    expect(prompts[0]!.text).toContain(ONBOARDING_HINT_LINE);
+    expect(prompts[1]!.text).toContain(ONBOARDING_HINT_LINE);
+  }, 30_000);
 });

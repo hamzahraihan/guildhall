@@ -10,6 +10,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { Plugin } from '@opencode/plugin';
 import {
   ConfigError,
@@ -23,9 +24,21 @@ import {
   type ResolvedPreset,
 } from '../core/config.ts';
 import { formatAgentChainView, formatConfigSidebarLines } from '../core/sidebar.ts';
+import {
+  COMMAND_HELP,
+  CONFIG_KEY_HELP,
+  ONBOARDING_HINT_LINE,
+  formatHelpText,
+  type HelpToolDescriptor,
+} from '../core/help.ts';
+import {
+  buildStatusReport,
+  formatStatusLines,
+  type StatusPreset,
+} from '../core/status.ts';
 import { globalConfigPath } from './agentState.ts';
 import { loadGuildhallConfig, readGuildhallConfigSources } from './config.ts';
-import type { GuildNotifier, GuildToast } from './tools.ts';
+import type { GuildStatusSnapshot, GuildNotifier, GuildToast } from './tools.ts';
 import {
   executePrompt,
   executeUsageText,
@@ -82,10 +95,50 @@ export interface GuildCommandsOptions {
    * the switch or the command.
    */
   notify?: GuildNotifier;
+  /** Metadata-only descriptors of the tools this host registered, for `/help`. */
+  tools?: readonly HelpToolDescriptor[];
+  /**
+   * True when no guildhall.jsonc existed before setup materialized the
+   * global one: `/help` and `/status` then append the onboarding hint.
+   */
+  firstRun?: boolean;
+  /**
+   * Ledger-backed run and integration snapshot for `/status`, wired by the
+   * plugin from existing state only (`statusSnapshot` in tools.ts). Absent
+   * in a bare host: `/status` then reports the run as none and the
+   * integrations as unknown rather than inventing values.
+   */
+  statusSnapshot?: () => GuildStatusSnapshot;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * The registered name/description pair for one command, read from
+ * COMMAND_HELP so the command surface and `/help` cannot drift. A missing
+ * entry is a programming error, not a user-facing condition.
+ */
+function commandHelpFields(name: string): { name: string; description: string } {
+  const entry = COMMAND_HELP.find((candidate) => candidate.name === name);
+  if (!entry) throw new Error(`COMMAND_HELP has no entry for ${name}`);
+  return { name: entry.name, description: entry.purpose };
+}
+
+/**
+ * Guildhall version from the package manifest for `/status`. The CLI's copy
+ * is not importable from the adapter (core/ stays host-free, cli/ is the
+ * binary), so this reads the same manifest relative to the adapter module.
+ */
+export function guildhallVersion(): string {
+  try {
+    const path = fileURLToPath(new URL('../../package.json', import.meta.url));
+    const parsed = JSON.parse(readFileSync(path, 'utf8')) as { version?: unknown };
+    return typeof parsed.version === 'string' && parsed.version.length > 0 ? parsed.version : 'unknown';
+  } catch {
+    return 'unknown';
+  }
 }
 
 /**
@@ -281,8 +334,7 @@ export function installGuildCommands(
   };
   return context.command.transform((editor) => {
     editor.add({
-      name: 'plan',
-      description: 'Interview and write a validated Guildhall plan (.guild/plans/<name>.md); does not execute it.',
+      ...commandHelpFields('plan'),
       execute: async (invocation) => {
         const args = parsePlanArgs(invocation.prompt.text);
         const text = planPrompt(args, {
@@ -293,8 +345,7 @@ export function installGuildCommands(
       },
     });
     editor.add({
-      name: 'execute',
-      description: 'Execute a Guildhall plan by name (.guild/plans/<name>.md) until every node is terminal.',
+      ...commandHelpFields('execute'),
       execute: async (invocation) => {
         const { name } = parseExecuteArgs(invocation.prompt.text);
         const text = name ? executePrompt(name, { plansDir }) : executeUsageText(plansDir);
@@ -302,8 +353,7 @@ export function installGuildCommands(
       },
     });
     editor.add({
-      name: 'stop',
-      description: 'Halt a Guildhall run immediately: interrupt its child sessions and cancel remaining nodes. With a plan name, stops that run; otherwise the configured run.',
+      ...commandHelpFields('stop'),
       execute: async (invocation) => {
         const { name } = parseExecuteArgs(invocation.prompt.text);
         const result = options.stopRun
@@ -317,8 +367,7 @@ export function installGuildCommands(
       },
     });
     editor.add({
-      name: 'stop-all',
-      description: 'Halts every Guildhall run immediately, interrupting child sessions and cancelling remaining nodes.',
+      ...commandHelpFields('stop-all'),
       execute: async (invocation) => {
         const result = options.stopAllRuns
           ? await options.stopAllRuns()
@@ -332,9 +381,7 @@ export function installGuildCommands(
     });
     if ((options.presets?.length ?? 0) > 0) {
       editor.add({
-        name: 'preset',
-        description:
-          'Guildhall presets: list (default), switch with /preset <name>, or inspect with show <name>, validate or export <name>.',
+        ...commandHelpFields('preset'),
         execute: async (invocation) => {
           // Guarded by contract: the toast, the write and the prompt are
           // each swallowed on failure - /preset never throws into the host.
@@ -438,5 +485,58 @@ export function installGuildCommands(
         },
       });
     }
+    editor.add({
+      ...commandHelpFields('help'),
+      execute: async (invocation) => {
+        const text = formatHelpText({
+          commands: COMMAND_HELP,
+          tools: options.tools ?? [],
+          configKeys: CONFIG_KEY_HELP,
+          ...(options.firstRun ? { firstRunHint: ONBOARDING_HINT_LINE } : {}),
+        });
+        await prompt(
+          invocation.sessionID,
+          `${text}\nTell the user which command, tool or config key fits their task.`,
+          invocation.delivery,
+        );
+      },
+    });
+    editor.add({
+      ...commandHelpFields('status'),
+      execute: async (invocation) => {
+        const snapshot = options.statusSnapshot?.();
+        let configFiles: readonly string[] = [];
+        let preset: StatusPreset | undefined;
+        if (options.workspaceRoot !== undefined) {
+          try {
+            const loaded = loadGuildhallConfig({
+              workspaceRoot: options.workspaceRoot,
+              ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+            });
+            configFiles = loaded.sources;
+            const name = loaded.config.preset;
+            if (name !== undefined) {
+              const meta = loaded.config.presetMetadata?.[name];
+              preset = { name, source: meta?.source ?? 'unknown' };
+            }
+          } catch {
+            // A malformed config degrades the snapshot; /status never throws.
+          }
+        }
+        const report = buildStatusReport({
+          ...(snapshot?.run !== undefined ? { run: snapshot.run } : {}),
+          ...(preset !== undefined ? { preset } : {}),
+          configFiles,
+          integrations: snapshot?.integrations ?? { sandbox: 'unknown', workspace: 'unknown', degraded: [] },
+          version: guildhallVersion(),
+          ...(options.firstRun ? { firstRun: true } : {}),
+        });
+        await prompt(
+          invocation.sessionID,
+          `${formatStatusLines(report).join('\n')}\nTell the user the active run, preset, config files, integration modes and version.`,
+          invocation.delivery,
+        );
+      },
+    });
   });
 }

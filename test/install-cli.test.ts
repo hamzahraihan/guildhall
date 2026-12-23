@@ -10,6 +10,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ensureGlobalConfigFile, globalConfigPath } from '../src/adapter/agentState.ts';
+import { evaluateDoctor, formatDoctorLines, type DoctorInput } from '../src/cli/doctor.ts';
 import { packageVersion, runCli, type CliContext } from '../src/cli/run.ts';
 import { parseJsonc } from '../src/core/config.ts';
 import { GUILDHALL_PLUGIN_ENTRY } from '../src/core/install-planner.ts';
@@ -304,6 +305,112 @@ describe('guildhall doctor', () => {
 
     expect(result.code).toBe(1);
     expect(result.out).toContain('guildhall config: invalid');
+  });
+});
+
+describe('doctor check evaluation', () => {
+  const hostConfig = 'C:/home/.config/opencode/opencode.jsonc';
+  const guildhallConfig = 'C:/home/.config/opencode/guildhall.jsonc';
+  const baseInput: DoctorInput = {
+    hostVersion: '9.9.9',
+    registration: { path: hostConfig, registered: true },
+    config: { kind: 'valid', sources: [guildhallConfig], warnings: [] },
+    integrations: { sandbox: 'off (null)', workspace: 'off (null)', degraded: [] },
+    version: '1.3.5',
+  };
+
+  function linesFor(input: DoctorInput): string {
+    return formatDoctorLines(evaluateDoctor(input)).join('\n');
+  }
+
+  it('passes when the plugin is registered and the config is valid', () => {
+    const result = evaluateDoctor(baseInput);
+
+    expect(result.ok).toBe(true);
+    expect(result.report.configFiles).toEqual([guildhallConfig]);
+    const lines = linesFor(baseInput);
+    expect(lines).toContain('host: opencode 9.9.9');
+    expect(lines).toContain(`host config: ${hostConfig} (registered)`);
+    expect(lines).toContain(`guildhall config: valid (${guildhallConfig})`);
+    expect(lines).toContain('Version: 1.3.5');
+  });
+
+  it('fails when the plugin is not registered', () => {
+    const result = evaluateDoctor({ ...baseInput, registration: { path: hostConfig, registered: false } });
+
+    expect(result.ok).toBe(false);
+    expect(linesFor({ ...baseInput, registration: { path: hostConfig, registered: false } })).toContain(
+      'not registered',
+    );
+  });
+
+  it('shows an unsafe host config problem without claiming registration', () => {
+    const lines = linesFor({
+      ...baseInput,
+      registration: { path: hostConfig, registered: false, issue: `${hostConfig}: malformed JSONC` },
+    });
+
+    expect(lines).toContain(`host config problem: ${hostConfig}: malformed JSONC`);
+  });
+
+  it('fails on an invalid guildhall config and still names the config files', () => {
+    const input: DoctorInput = {
+      ...baseInput,
+      config: { kind: 'invalid', message: 'preset: expected a non-empty preset name', sources: [guildhallConfig] },
+    };
+    const result = evaluateDoctor(input);
+
+    expect(result.ok).toBe(false);
+    expect(result.config.valid).toBe(false);
+    expect(result.config.error).toBe('preset: expected a non-empty preset name');
+    const lines = linesFor(input);
+    expect(lines).toContain('guildhall config: invalid: preset: expected a non-empty preset name');
+    expect(lines).toContain(`Config files: ${guildhallConfig}`);
+    expect(lines).toContain('Preset: none');
+  });
+
+  it('carries the preset and its source into the shared status line', () => {
+    const input: DoctorInput = {
+      ...baseInput,
+      config: { kind: 'valid', sources: [], warnings: [], preset: { name: 'custom', source: 'user' } },
+    };
+
+    expect(evaluateDoctor(input).report.preset).toEqual({ name: 'custom', source: 'user' });
+    const lines = linesFor(input);
+    expect(lines).toContain('Preset: custom (user)');
+    expect(lines).toContain('preset: custom');
+  });
+
+  it('says the host version is unknown when the probe found nothing', () => {
+    const lines = linesFor({ ...baseInput, hostVersion: undefined });
+
+    expect(lines).toContain('host: opencode not found on PATH (version unknown)');
+  });
+
+  it('reports configured integration modes and degradations truthfully', () => {
+    const lines = linesFor({
+      ...baseInput,
+      integrations: {
+        sandbox: 'agentbox',
+        workspace: 'antakarsa',
+        degraded: ['sandbox-fallback', 'workspace-unavailable'],
+      },
+    });
+
+    expect(lines).toContain(
+      'Integrations: sandbox=agentbox, workspace=antakarsa; degraded: sandbox-fallback, workspace-unavailable',
+    );
+  });
+
+  it('shows config warnings and defaults when no config file is loaded', () => {
+    const lines = linesFor({
+      ...baseInput,
+      config: { kind: 'valid', sources: [], warnings: ['unknown key "bogus"'] },
+    });
+
+    expect(lines).toContain('guildhall config: valid (no guildhall.jsonc found (defaults apply))');
+    expect(lines).toContain('warning: unknown key "bogus"');
+    expect(lines).toContain('Config files: none');
   });
 });
 

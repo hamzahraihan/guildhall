@@ -17,6 +17,7 @@ import {
 import { agentModelChainFor, buildDispatchChain, type TierChain } from '../core/tiers.ts';
 import { InjectionGate } from '../core/gate.ts';
 import { DATA_BLOCK_WARNING } from '../core/brief.ts';
+import { ONBOARDING_HINT_LINE } from '../core/help.ts';
 import { redactValue } from '../core/redact.ts';
 import { questPrompt } from '../core/quest.ts';
 import type { RunSummaryTrigger } from '../core/artifact.ts';
@@ -27,7 +28,7 @@ import {
   type TriggerPayload,
 } from '../core/trigger.ts';
 import { loadGuildhallConfig } from './config.ts';
-import { ensureGlobalConfigFile } from './agentState.ts';
+import { ensureGlobalConfigFile, globalConfigPath, projectConfigPath } from './agentState.ts';
 import { installGuildCommands, type GuildCommandsOptions } from './commands.ts';
 import {
   applyVariantStripSet,
@@ -64,6 +65,8 @@ import {
   resolveRunDeps,
   stopRun,
   stopAllRuns,
+  statusSnapshot,
+  toolDescriptors,
   trustGateRefusalForParsedBrief,
   type AgentPromptOverrideLike,
   type CustomAgentLike,
@@ -1015,7 +1018,11 @@ export default Plugin.define({
     // Materialize the global config selector when missing (best effort) before
     // the first load, so a fresh install is discoverable and editable. The
     // project file is never written; resolution is unchanged because the
-    // built-in `default` preset is already auto-active.
+    // built-in `default` preset is already auto-active. First run is decided
+    // BEFORE materialization: no global and no project file means the user has
+    // never configured Guildhall, so /help and /status append the hint.
+    const firstRun =
+      !existsSync(globalConfigPath(options.homeDir)) && !existsSync(projectConfigPath(workspaceRoot));
     ensureGlobalConfigFile(options.homeDir);
     const { config, warnings } = loadGuildhallConfig({ workspaceRoot });
     for (const warning of warnings) {
@@ -1136,6 +1143,16 @@ export default Plugin.define({
     // surface. Absent surface = silent no-op; the tools' guarded caller
     // also swallows any throw/rejection from `show`.
     const toastSurface = hostToastSurface(context);
+    // Onboarding (first run only): the one-line hint once through the same
+    // guarded toast surface as the lifecycle notifications. A host without
+    // one stays silent, and a failing toast never blocks setup.
+    if (firstRun && toastSurface) {
+      try {
+        await toastSurface.show({ title: 'Guildhall', message: ONBOARDING_HINT_LINE, variant: 'info' });
+      } catch {
+        // A failing toast never blocks setup.
+      }
+    }
     // Free-model visibility (backlog #9), warn-only by explicit user
     // decision: every configured model ref is classified against the host
     // pricing registry; paid and unpriced ones are warned about (console +
@@ -1624,6 +1641,12 @@ export default Plugin.define({
       presets: config.presets,
       supportedVariants: supportedVariantNames,
       ...(toolDeps.notify ? { notify: toolDeps.notify } : {}),
+      // /help lists exactly the tools this host registered, and /status reads
+      // the same folded ledger state the graph status does. Both are live
+      // closures so later config polls and run progress are reflected.
+      tools: toolDescriptors(tools),
+      firstRun,
+      statusSnapshot: () => statusSnapshot(toolDeps),
     };
     const questHookOptions: QuestHookOptions = {
       sessions: questSessions,

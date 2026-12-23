@@ -27,6 +27,8 @@ import { isPlanName, planFilePath } from '../core/commands.ts';
 import type { Caps } from '../core/caps.ts';
 import type { GuildhallConfig } from '../core/config.ts';
 import type { ConfiguredModelReport } from '../core/free-models.ts';
+import type { HelpToolDescriptor } from '../core/help.ts';
+import type { StatusIntegrations, StatusRun } from '../core/status.ts';
 import { classifyDoneCommand, decideDone, DONE_TIMEOUT_MS, scrubEnv } from '../core/done-policy.ts';
 import { fingerprintNode } from '../core/fingerprint.ts';
 import { dispatch, next, reportReceived, verify } from '../core/graph.ts';
@@ -672,6 +674,16 @@ export function createGuildTools(deps: GuildToolDeps, toolsState?: ToolsState): 
   // graph/report pair runs, exactly as before. Total tools stay at 3 of 4.
   if (deps.spawnTaskSession) tools.push(taskTool(deps, state));
   return tools;
+}
+
+/**
+ * Metadata-only descriptors (name + description) of the tools actually
+ * registered, for `/help`. Derived from the live tool objects so the help
+ * text and the tool surface cannot drift; `guild_task` appears only when it
+ * was registered.
+ */
+export function toolDescriptors(tools: readonly GuildTool[]): HelpToolDescriptor[] {
+  return tools.map((tool) => ({ name: tool.name, description: tool.description }));
 }
 
 export function createSerializer(): ToolsState['serialize'] {
@@ -3140,12 +3152,62 @@ function correctionLinesForStatus(deps: GuildToolDeps, run: RunState, runs: read
   return lines;
 }
 
-function formatStatus(deps: GuildToolDeps, run: RunState): string {
+/** Execution modes the tools know for this process (shared by graph status and `/status`). */
+function integrationModes(deps: GuildToolDeps): { sandbox: string; workspace: string } {
   const integ = deps.guildhallConfig?.integrations;
-  const sandbox = deps.sandboxed
-    ? (deps.sandboxName ?? (integ?.sandbox !== 'auto' ? integ?.sandbox : undefined) ?? 'sandbox')
-    : 'none';
-  const workspace = deps.isolated ? 'isolated' : 'shared';
+  return {
+    sandbox: deps.sandboxed
+      ? (deps.sandboxName ?? (integ?.sandbox !== 'auto' ? integ?.sandbox : undefined) ?? 'sandbox')
+      : 'none',
+    workspace: deps.isolated ? 'isolated' : 'shared',
+  };
+}
+
+/** The `/status` snapshot: the folded run (when one was seeded) and integration modes. */
+export interface GuildStatusSnapshot {
+  readonly run?: StatusRun;
+  readonly integrations: StatusIntegrations;
+}
+
+/**
+ * Read `/status` facts from existing state only: the folded ledger run (the
+ * same `openStore`/`fold` path the graph status formatter uses), the
+ * integration modes from capability flags and config toggles, and the
+ * degradation kinds the ledger recorded plus the ones the flags imply.
+ * Never seeds, writes or throws: an absent or unreadable ledger reports no
+ * run.
+ */
+export function statusSnapshot(deps: GuildToolDeps): GuildStatusSnapshot {
+  const { sandbox, workspace } = integrationModes(deps);
+  const degraded = new Set<string>();
+  if (!deps.sandboxed) degraded.add('no_sandbox');
+  if (!deps.isolated) degraded.add('no_workspace_isolation');
+  if (deps.antakarsaWorkspaceUnavailable) degraded.add('antakarsa_workspace_unavailable');
+  let run: StatusRun | undefined;
+  try {
+    if (existsSync(deps.runDir)) {
+      const folded = openStore(deps).fold();
+      if (Object.keys(folded.nodes).length > 0) {
+        run = {
+          id: folded.runId,
+          state: folded.stopped ? 'stopped' : folded.finished ? 'finished' : 'running',
+          finished: folded.finished,
+          stopped: folded.stopped,
+        };
+        for (const kind of folded.degradations) degraded.add(kind);
+      }
+    }
+  } catch {
+    // An unreadable ledger: report no run rather than fail /status.
+  }
+  return {
+    ...(run !== undefined ? { run } : {}),
+    integrations: { sandbox, workspace, degraded: [...degraded].sort() },
+  };
+}
+
+function formatStatus(deps: GuildToolDeps, run: RunState): string {
+  const { sandbox, workspace } = integrationModes(deps);
   const degraded = !deps.sandboxed || !deps.isolated;
   const lines: string[] = [
     `run ${run.runId}${run.finished ? ' (finished)' : ''}${run.stopped ? ' (stopped)' : ''}`,

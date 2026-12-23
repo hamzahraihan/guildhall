@@ -5,6 +5,7 @@
  */
 import type { Plugin } from '@opencode/plugin';
 import { detectQuestCue } from '../core/cue.ts';
+import { COMMAND_HELP } from '../core/help.ts';
 import { questPrompt } from '../core/quest.ts';
 import type { Injector } from './inject.ts';
 
@@ -107,9 +108,11 @@ export function installQuestCommand(
   options: QuestHookOptions,
 ) {
   return context.command.transform((editor) => {
+    const questHelp = COMMAND_HELP.find((entry) => entry.name === 'quest');
+    if (!questHelp) throw new Error('COMMAND_HELP has no entry for quest');
     editor.add({
-      name: 'quest',
-      description: 'Run one request end to end as a Guildhall quest (scout, plan, execute, verify).',
+      name: questHelp.name,
+      description: questHelp.purpose,
       execute: async (invocation) => {
         options.sessions.mark(invocation.sessionID);
         const request = invocation.prompt.text;

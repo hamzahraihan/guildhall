@@ -30,6 +30,7 @@ import { loadGuildhallConfig } from '../src/adapter/config.ts';
 import { globalConfigPath } from '../src/adapter/agentState.ts';
 import { installGuildCommands } from '../src/adapter/commands.ts';
 import { resolveGuildhallConfig } from '../src/core/config.ts';
+import { ONBOARDING_HINT_LINE } from '../src/core/help.ts';
 import { agentModelChainFor } from '../src/core/tiers.ts';
 import { QuestSessions, installQuestHook } from '../src/adapter/quest.ts';
 import {
@@ -2111,6 +2112,152 @@ describe('adapter tools', () => {
       ).resolves.toBeUndefined();
       expect(readFileSync(configPath, 'utf8')).toBe(broken);
       expect(prompts.at(-1)!.text).toContain('failed');
+    });
+  });
+
+  describe('command surfaces (/help, /status, onboarding)', () => {
+    const STATUS_PLAN = `# Status plan
+
+\`\`\`guild-graph
+nodes:
+  - id: a
+    role: scout
+    goal: Look around.
+\`\`\`
+`;
+
+    interface CapturedCommand {
+      name: string;
+      description?: string;
+      execute: (invocation: { sessionID: string; prompt: { text: string }; delivery: string }) => Promise<void>;
+    }
+
+    interface CapturedTool {
+      name: string;
+      description: string;
+      execute: (
+        input: Record<string, unknown>,
+        context: Record<string, unknown>,
+      ) => Promise<{ output: string }>;
+    }
+
+    async function commandHost(options: { config?: boolean; homeDir?: string } = {}) {
+      const root = mkdtempSync(join(tmpdir(), 'guildhall-adapter-commands-'));
+      const planPath = join(root, 'plan.md');
+      writeFileSync(planPath, STATUS_PLAN, 'utf8');
+      if (options.config !== false) {
+        mkdirSync(join(root, '.opencode'), { recursive: true });
+        writeFileSync(
+          join(root, '.opencode', 'guildhall.jsonc'),
+          JSON.stringify({ integrations: { sandbox: 'off' }, presets: { default: {} } }),
+          'utf8',
+        );
+      }
+      const commands: CapturedCommand[] = [];
+      const prompts: Array<{ sessionID: string; text: string }> = [];
+      const addedTools: CapturedTool[] = [];
+      const toasts: GuildToast[] = [];
+      const context = {
+        app: { version: '2.4.3' },
+        options: {
+          runId: 'status-run',
+          planPath,
+          agentPollMs: 0,
+          ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+        },
+        location: { directory: root },
+        ui: {
+          toast: {
+            show: (toast: GuildToast) => {
+              toasts.push(toast);
+            },
+          },
+        },
+        agent: { transform: () => ({ dispose() {} }) },
+        command: {
+          transform: (callback: (editor: { add(command: CapturedCommand): void }) => void) => {
+            callback({ add: (command) => commands.push(command) });
+            return { dispose() {} };
+          },
+        },
+        session: {
+          hook: () => ({ dispose() {} }),
+          prompt: async (input: { sessionID: string; text: string }) => {
+            prompts.push(input);
+          },
+        },
+        tool: {
+          transform: (callback: (editor: { add(tool: unknown): void }) => void) => {
+            callback({ add: (entry) => addedTools.push(entry as CapturedTool) });
+          },
+          hook: () => ({ dispose() {} }),
+        },
+        shell: { hook: () => ({ dispose() {} }) },
+      };
+      const cleanup = (await plugin.setup(context as never)) as (() => void) | undefined;
+      return { root, commands, prompts, addedTools, toasts, cleanup: () => cleanup?.() };
+    }
+
+    it("lists every registered tool in /help with the tool's live description", async () => {
+      const host = await commandHost({ homeDir: mkdtempSync(join(tmpdir(), 'guildhall-adapter-home-')) });
+      try {
+        const help = host.commands.find((command) => command.name === 'help')!;
+        await help.execute({ sessionID: 's-help', prompt: { text: '' }, delivery: 'queue' });
+        const text = host.prompts[0]!.text;
+        expect(host.addedTools.length).toBeGreaterThan(0);
+        for (const entry of host.addedTools) {
+          expect(text).toContain(`${entry.name} - ${entry.description}`);
+        }
+      } finally {
+        host.cleanup();
+      }
+    });
+
+    it('shows the onboarding hint in /help, /status and one toast only when no config file existed', async () => {
+      const first = await commandHost({
+        config: false,
+        homeDir: mkdtempSync(join(tmpdir(), 'guildhall-adapter-home-')),
+      });
+      try {
+        const help = first.commands.find((command) => command.name === 'help')!;
+        const status = first.commands.find((command) => command.name === 'status')!;
+        await help.execute({ sessionID: 's-help', prompt: { text: '' }, delivery: 'queue' });
+        await status.execute({ sessionID: 's-status', prompt: { text: '' }, delivery: 'queue' });
+        expect(first.prompts[0]!.text).toContain(ONBOARDING_HINT_LINE);
+        expect(first.prompts[1]!.text).toContain(ONBOARDING_HINT_LINE);
+        expect(first.toasts.filter((toast) => toast.message === ONBOARDING_HINT_LINE)).toHaveLength(1);
+      } finally {
+        first.cleanup();
+      }
+      const configured = await commandHost();
+      try {
+        const help = configured.commands.find((command) => command.name === 'help')!;
+        await help.execute({ sessionID: 's-help', prompt: { text: '' }, delivery: 'queue' });
+        expect(configured.prompts[0]!.text).not.toContain(ONBOARDING_HINT_LINE);
+        expect(configured.toasts.some((toast) => toast.message === ONBOARDING_HINT_LINE)).toBe(false);
+      } finally {
+        configured.cleanup();
+      }
+    }, 30_000);
+
+    it('/status reports the folded run and integration snapshot from existing state', async () => {
+      const host = await commandHost({ homeDir: mkdtempSync(join(tmpdir(), 'guildhall-adapter-home-')) });
+      try {
+        const graph = host.addedTools.find((entry) => entry.name === 'guild_graph')!;
+        await graph.execute({ action: 'next' }, {});
+        const status = host.commands.find((command) => command.name === 'status')!;
+        await status.execute({ sessionID: 's-status', prompt: { text: '' }, delivery: 'queue' });
+        const text = host.prompts[0]!.text;
+        expect(text).toContain('Run: status-run (running)');
+        expect(text).toContain('Preset: default (user)');
+        expect(text).toContain(join(host.root, '.opencode', 'guildhall.jsonc'));
+        expect(text).toContain(
+          'Integrations: sandbox=none, workspace=shared; degraded: no_sandbox, no_workspace_isolation',
+        );
+        expect(text).toMatch(/Version: \d+\.\d+\.\d+/);
+      } finally {
+        host.cleanup();
+      }
     });
   });
 
