@@ -14,6 +14,7 @@ import { loadGuildhallConfig } from '../src/adapter/config.ts';
 import plugin from '../src/adapter/plugin.ts';
 import { ConfigError, SKILL_GRANT_AGENTS, formatPresetJsonc, inspectPreset, parseJsonc, resolveGuildhallConfig as resolveGuildhallConfigBase, validatePresets, type ConfigSource, type ResolveGuildhallConfigOptions } from '../src/core/config.ts';
 import { DEFAULT_DONE_ALLOWLIST } from '../src/core/done-policy.ts';
+import { CONFIG_KEY_HELP } from '../src/core/help.ts';
 import { parsePlanFile } from '../src/core/plan.ts';
 
 /**
@@ -1901,6 +1902,48 @@ describe('guildhall.schema.json parity with the core validator', () => {
     expect(sorted(Object.keys(defProperties('ledger')))).toEqual(sorted(keySetContaining('snapshotEvery')));
     expect(sorted(Object.keys(defProperties('trust')))).toEqual(sorted(keySetContaining('minOneShotRate')));
     expect(sorted(Object.keys(defProperties('integrations')))).toEqual(sorted(keySetContaining('workspace')));
+  });
+
+  it('keeps CONFIG_KEY_HELP aligned with the validator key sets and schema descriptions', () => {
+    const topLevel = namedKeySet('TOP_LEVEL_KEYS');
+    const presetEntry = namedKeySet('PRESET_ENTRY_KEYS');
+    const extras = presetEntry.filter((key) => !topLevel.includes(key));
+    expect(sorted(extras)).toEqual(['description', 'extends']);
+    const helpKeys = CONFIG_KEY_HELP.map((entry) => entry.key);
+    expect(new Set(helpKeys).size).toBe(helpKeys.length);
+    expect(sorted(helpKeys)).toEqual(sorted([...topLevel, ...extras]));
+    // Schema property names where the schema has them: every help key is a
+    // schema top-level property or a presetEntry property, and vice versa.
+    const schemaKeys = new Set([
+      ...Object.keys(schema.properties).filter((key) => key !== '$schema'),
+      ...Object.keys(defProperties('presetEntry')),
+    ]);
+    expect(sorted(helpKeys)).toEqual(sorted(schemaKeys));
+    for (const entry of CONFIG_KEY_HELP) {
+      expect(entry.purpose.length, entry.key).toBeGreaterThan(0);
+      expect(entry.purpose, entry.key).toBe(entry.purpose.trim());
+      expect(entry.purpose.includes('\n'), entry.key).toBe(false);
+      expect(entry.purpose.includes('\r'), entry.key).toBe(false);
+    }
+    // Where the schema carries a description, the help purpose matches it verbatim.
+    const descriptionFor = (key: string): string | undefined => {
+      const top = schema.properties[key] as { $ref?: string; description?: string } | undefined;
+      if (top?.description !== undefined) return top.description;
+      if (top?.$ref !== undefined) {
+        const def = schema.$defs[top.$ref.replace('#/$defs/', '')] as { description?: string } | undefined;
+        if (def?.description !== undefined) return def.description;
+      }
+      const presetProp = defProperties('presetEntry')[key] as { description?: string } | undefined;
+      return presetProp?.description;
+    };
+    let checked = 0;
+    for (const entry of CONFIG_KEY_HELP) {
+      const description = descriptionFor(entry.key);
+      if (description === undefined) continue;
+      checked += 1;
+      expect(entry.purpose, entry.key).toBe(description);
+    }
+    expect(checked).toBeGreaterThanOrEqual(10);
   });
 
   it('rejects unknown keys in every object section (additionalProperties: false)', () => {
