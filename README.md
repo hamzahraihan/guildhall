@@ -82,7 +82,14 @@ or add it to `plugins` in `opencode.jsonc` (project or global):
 }
 ```
 
-Then, in any session:
+The bundled installer CLI does the same and checks the setup (`install` is its default command):
+
+```sh
+bunx @hamzahraihan/guildhall install   # register the plugin
+bunx @hamzahraihan/guildhall doctor    # check host version, registration, config, preset
+```
+
+Start your first Run - `/quest` plans and executes in one go:
 
 ```
 /quest add retry logic to the flaky checkout test
@@ -95,11 +102,15 @@ or plan and run it as separate steps:
 /execute checkout-retry
 ```
 
+Browse presets with `/preset` (the sidebar Preset row is the same picker):
+`/preset` lists them, `/preset <name>` applies one live.
+
 Requires OpenCode >= 2.4.3; the plugin refuses to load on older hosts.
 Optional integrations are never required: agentbox (sandbox) and Antakarsa (worktrees) are detected at startup, and Gauntlet runs offline against the ledger and run summary.
 
 ## Reference
 
+Topic index: [`docs/index.md`](docs/index.md).
 Full specification: [`docs/spec.md`](docs/spec.md). Host contract:
 [`docs/m0-contract.md`](docs/m0-contract.md). Decisions: [`docs/adr/`](docs/adr).
 Vocabulary: [`GLOSSARY.md`](GLOSSARY.md).

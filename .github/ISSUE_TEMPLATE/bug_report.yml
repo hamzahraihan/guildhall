@@ -1,0 +1,80 @@
+name: Bug report
+description: Something broke, misbehaved or crashed.
+title: "bug: "
+labels: [needs-triage]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Search existing issues first, and remove secrets from logs before pasting them.
+  - type: input
+    id: guildhall-version
+    attributes:
+      label: Guildhall version
+      description: The plugin version. `/status` shows it.
+      placeholder: 1.3.5
+    validations:
+      required: true
+  - type: input
+    id: opencode-version
+    attributes:
+      label: OpenCode version
+      description: The host version Guildhall is running in.
+      placeholder: 2.4.3
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: OS / shell
+      options:
+        - Windows - pwsh
+        - Windows - cmd
+        - macOS - zsh/bash
+        - Linux - bash/zsh
+        - WSL
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: How were you running it?
+      options:
+        - /quest
+        - /plan then /execute
+        - Direct tool or command use
+        - Not run-related (install, config, TUI)
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction
+      description: Steps, config or plan needed to trigger it. A minimal plan or guildhall.jsonc helps most.
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Include the exact error message or exit code when there is one.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and output
+      description: Redacted terminal output, ledger events from `graph status`, or the run's summary.json.
+      render: shell
+    validations:
+      required: false

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Documentation
+    url: https://github.com/hamzahraihan/guildhall/blob/main/docs/index.md
+    about: Setup, configuration, commands and architecture - start at the docs index.
+  - name: Report a security vulnerability
+    url: https://github.com/hamzahraihan/guildhall/security/advisories/new
+    about: Report privately through GitHub Security Advisories, never a public issue.

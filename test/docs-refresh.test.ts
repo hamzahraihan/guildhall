@@ -3,7 +3,7 @@
  * the stale phrases the audit-state checklist identified, and the refreshed
  * claims (opt-in trust gate, complete agent roster) must be present.
  */
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
@@ -11,11 +11,22 @@ function readDoc(relativePath: string): string {
   return readFileSync(fileURLToPath(new URL(relativePath, import.meta.url)), 'utf8');
 }
 
+/** Relative file links in a markdown doc, with any `#anchor` fragment stripped. */
+function relativeLinkTargets(markdown: string): string[] {
+  const targets: string[] = [];
+  for (const match of markdown.matchAll(/\]\(([^)#\s]+)(?:#[^)]*)?\)/g)) {
+    const target = match[1];
+    if (target && !/^[a-z][a-z0-9+.-]*:/i.test(target)) targets.push(target);
+  }
+  return targets;
+}
+
 const spec = readDoc('../docs/spec.md');
 const softwareFactory = readDoc('../docs/software-factory.md');
 const glossary = readDoc('../GLOSSARY.md');
 const changelog = readDoc('../CHANGELOG.md');
 const readme = readDoc('../README.md');
+const docsIndex = readDoc('../docs/index.md');
 
 describe('docs refresh stale phrases', () => {
   it('spec.md carries no draft-status or restart-on-toggle claim', () => {
@@ -55,5 +66,46 @@ describe('docs refresh stale phrases', () => {
     expect(readme).toContain('/status');
     expect(readme).toMatch(/degrad/i);
     expect(readme).toMatch(/mouse-only|cycles to the next preset/);
+  });
+});
+
+describe('docs index and quick start', () => {
+  it('README links the docs index from its Reference section', () => {
+    expect(readme).toContain('](docs/index.md)');
+  });
+
+  it('docs/index.md links back to the README and the specification', () => {
+    expect(docsIndex).toContain('../README.md');
+    expect(docsIndex).toContain('spec.md');
+  });
+
+  it('every relative link in docs/index.md points at an existing file', () => {
+    const targets = relativeLinkTargets(docsIndex);
+    expect(targets.length).toBeGreaterThan(0);
+    for (const target of targets) {
+      const resolved = fileURLToPath(new URL(`../docs/${target}`, import.meta.url));
+      expect(existsSync(resolved), `docs/index.md link target ${target}`).toBe(true);
+    }
+  });
+
+  it('the quick start covers install, a first Run and presets', () => {
+    const start = readme.indexOf('## Quick start');
+    const end = readme.indexOf('## Reference');
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(end).toBeGreaterThan(start);
+    const quickStart = readme.slice(start, end);
+
+    // install: the OpenCode CLI, the plugins array form, and the installer CLI
+    expect(quickStart).toContain('opencode plugin add @hamzahraihan/guildhall');
+    expect(quickStart).toContain('"plugins": ["@hamzahraihan/guildhall"]');
+    expect(quickStart).toContain('bunx @hamzahraihan/guildhall install');
+    // a first Run: /quest in one go, or /plan then /execute
+    expect(quickStart).toContain('/quest');
+    expect(quickStart).toContain('/plan');
+    expect(quickStart).toContain('/execute');
+    // presets
+    expect(quickStart).toContain('/preset');
+    // the host requirement line stays
+    expect(quickStart).toContain('Requires OpenCode >= 2.4.3');
   });
 });

@@ -1,0 +1,61 @@
+name: Feature request
+description: A new capability, or a change to how Guildhall works.
+title: "feat: "
+labels: [needs-triage]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the idea. Describe the problem first - the shape of the solution is easier to agree on once the problem is clear.
+  - type: input
+    id: guildhall-version
+    attributes:
+      label: Guildhall version
+      description: The plugin version you are on. `/status` shows it.
+      placeholder: 1.3.5
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Graph engine / planning
+        - Host wiring (tools, commands, hooks)
+        - Done policy and gates
+        - Worktrees and workspace
+        - Models, tiers and presets
+        - TUI / sidebar
+        - CLI / installer
+        - Docs
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to do, and what gets in the way today?
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+      description: What should Guildhall do instead? Config keys, commands or examples welcome.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Workarounds you tried, or other designs you weighed.
+    validations:
+      required: false
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Logs, screenshots, links to related issues.
+    validations:
+      required: false
