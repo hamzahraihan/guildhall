@@ -124,12 +124,14 @@ describe('bundled skills', () => {
     // The checkout's skills/ directory can also hold host-installed skills
     // (symlinked in a primary checkout, materialized as real directories in
     // a worktree); those are not this plugin's bundled skills, so they are
-    // not part of the drift comparison.
-    const bundledNames = new Set<string>(BUNDLED_SKILL_NAMES);
+    // not part of the drift comparison. Only the two known host-injected
+    // directories are excluded: filtering down to BUNDLED_SKILL_NAMES would
+    // hide a newly added bundled directory that nobody registered.
+    const HOST_INJECTED_SKILLS: readonly string[] = ['design-taste-frontend', 'taste-copywriting'];
     const onDisk = readdirSync(DEFAULT_BUNDLED_SKILLS_DIR, { withFileTypes: true })
       .filter((entry) => entry.isDirectory() && existsSync(join(DEFAULT_BUNDLED_SKILLS_DIR, entry.name, 'SKILL.md')))
       .map((entry) => entry.name)
-      .filter((name) => bundledNames.has(name))
+      .filter((name) => !HOST_INJECTED_SKILLS.includes(name))
       .sort();
     expect([...BUNDLED_SKILL_NAMES].sort()).toEqual(onDisk);
     expect(loadBundledSkills().map((skill) => skill.name).sort()).toEqual(onDisk);
