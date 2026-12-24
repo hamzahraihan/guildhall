@@ -337,7 +337,8 @@ describe('adapter tools', () => {
     expect(cartographer.mode).toBe('primary');
     expect(cartographer.system).toContain('one question at a time');
     expect(cartographer.system).toContain('recommended option first');
-    expect(cartographer.system).toContain('hard gate');
+    expect(cartographer.system).toContain('hard approval gate');
+    expect(cartographer.system).toContain('classify');
     expect(cartographer.system).not.toContain('whole frontier in one round');
   });
 

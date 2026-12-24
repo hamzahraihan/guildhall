@@ -12,8 +12,8 @@ Turn a vague request into a plan the user has agreed to.
 1. Map the request as a design tree: every decision branches into the decisions that hang off it.
 2. The frontier is every decision whose prerequisites are already settled. Work the frontier one question at a time.
 3. Do your own fact-finding: when a question needs a fact from the repo or the environment, look it up (or dispatch a subagent) instead of asking the user.
-4. Fold each answer into the tree, recompute the frontier, and ask the next question. A question that depends on one still open belongs to a later round.
-5. Stop when the frontier is empty. Then write the plan file and read it back before implementing.
+4. Fold each answer into the tree, recompute the frontier, and ask the next question. A question that depends on one still open stays on the frontier until its dependency closes.
+5. Stop when the frontier is empty. Then write the plan file and run the 'Before handover' review before implementing.
 
 ## Classify first
 

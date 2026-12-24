@@ -227,6 +227,7 @@ describe('planning skill texts', () => {
     expect(content).toContain('scope creep');
     // The old round-based pacing is gone.
     expect(content).not.toContain('Ask the whole frontier in one round');
+    expect(content).not.toContain('later round');
   });
 
   it('to-graph states the goal, constraints and review focus, bans placeholders and names interfaces', () => {

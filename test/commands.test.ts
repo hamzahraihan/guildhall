@@ -72,7 +72,8 @@ describe('plan prompt', () => {
   it('paces the interview one question at a time with recommended options', () => {
     expect(prompt).toContain('one question at a time');
     expect(prompt).toContain('recommended option first');
-    expect(prompt).toContain('hard gate');
+    expect(prompt).toContain('hard approval gate');
+    expect(prompt).toContain('use the question tool for selectable questions when it is available');
     expect(prompt).not.toContain('whole frontier in one round');
   });
 
