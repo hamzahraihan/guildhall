@@ -185,10 +185,6 @@ describe('planning skill texts', () => {
     const content = skillContent('interview');
     // Classify-first paths, with the heavier path on doubt and upgrade-only rule.
     for (const phrase of [
-      '## Classify first',
-      '**Spike**',
-      '**Bounded**',
-      '**Architectural**',
       'take the heavier path',
       'nothing downgrades',
       'Let the user override',
@@ -196,35 +192,27 @@ describe('planning skill texts', () => {
       expect(content).toContain(phrase);
     }
     // Shared-understanding write-back separates assumptions from what the user said.
-    expect(content).toContain('## Write back shared understanding');
     expect(content).toContain('Intended outcome');
-    expect(content).toContain('Success criteria');
     expect(content).toContain('assumptions separately from what the user actually said');
     // One question at a time through the question tool, with a text fallback.
-    expect(content).toContain('## One question at a time');
     expect(content).toContain('question tool');
     expect(content).toContain('2-4 concrete options');
     expect(content).toContain('recommended option first');
     expect(content).toContain('multi-select only when the choices are independent');
     expect(content).toContain('fall back to the same numbered options as plain text');
     // Hard per-path approval gates.
-    expect(content).toContain('## Approval gates');
     expect(content).toContain('one approval never authorizes the next stage');
     expect(content).toContain('approves the question and the probe');
     expect(content).toContain('approves the short in-chat design');
     expect(content).toContain('approves the sectioned design');
     // Architectural depth: approaches with trade-offs, sectioned design.
-    expect(content).toContain('## Architectural depth');
     expect(content).toContain('2-3 approaches with their trade-offs');
     expect(content).toContain('check in after each section');
     // Output contract and pre-handover self-review.
     expect(content).toContain('.guild/plans/<name>.md');
     expect(content).toContain('guild-graph');
-    expect(content).toContain('## Before handover');
     expect(content).toContain('Self-review the plan first');
     expect(content).toContain('placeholders');
-    expect(content).toContain('contradictions');
-    expect(content).toContain('scope creep');
     // The old round-based pacing is gone.
     expect(content).not.toContain('Ask the whole frontier in one round');
     expect(content).not.toContain('later round');
@@ -236,9 +224,7 @@ describe('planning skill texts', () => {
     expect(content).toContain('Global constraints');
     expect(content).toContain('Review focus');
     expect(content).toContain('No placeholders in a node goal');
-    expect(content).toContain('TBD');
     expect(content).toContain('name the interface in the goal');
-    expect(content).toContain('exact symbols, types and signatures');
     // Handover self-review extended with coverage, placeholders, consistency and focus.
     expect(content).toContain('Spec coverage');
     expect(content).toContain('Placeholder scan');

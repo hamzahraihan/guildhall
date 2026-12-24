@@ -75,8 +75,9 @@ Current state: the Status table in `README.md`. Exit criteria: `docs/spec.md` se
 - Pin `provider/model` exactly; pass a variant only when that model is verified to support it.
 - Fix nodes also run `npm run typecheck` and report it as evidence; `done` stays the single allowlisted command.
 - Plan `done` commands must fail on the untouched baseline: point each fix node at a test file it creates or extends, never an existing green test.
-- On pwsh, quote git refs like `"@{upstream}..HEAD"`, and pass script args after a `--` separator.
+- On pwsh, quote git refs like `"@{upstream}..HEAD"`, and pass script args after a `--` separator. Never pass multi-line commit messages inline: write the message to a temp file and commit with `git commit -F <file>`.
 - When a gate contradicts a brief, reconcile against the ledger spec and stop; never re-dispatch the same node blindly.
+- Pin a phrase in a test only where a regression could actually hide; never re-pin wording another test already guarantees, and prefer behavioural assertions over verbatim prose.
 
 ## Agent skills
 
