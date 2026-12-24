@@ -8,6 +8,13 @@ All notable changes to Guildhall are documented here, following
 
 ### Added
 
+- Brainstorming-style `/plan` interview: the Cartographer classifies the
+  request, builds shared understanding, asks one question at a time through
+  the question tool with the recommended option first, gates on explicit
+  approval before writing the plan, and self-reviews the finished plan. The
+  `interview` skill describes the same loop, and `to-graph` gains the
+  writing-plans rules for turning an approved design into validated graph
+  nodes.
 - Preset descriptions: `presets.<name>.description` is optional metadata
   (validated as a non-empty string, shown in listings, never part of the
   effective config), and the resolved config exposes `presetMetadata` with

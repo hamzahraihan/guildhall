@@ -332,6 +332,15 @@ describe('adapter tools', () => {
     expect(chronicler.system).toContain('Never spawn subagents');
   });
 
+  it('defines the cartographer /plan interviewer in GUILD_AGENTS', () => {
+    const cartographer = GUILD_AGENTS.cartographer!;
+    expect(cartographer.mode).toBe('primary');
+    expect(cartographer.system).toContain('one question at a time');
+    expect(cartographer.system).toContain('recommended option first');
+    expect(cartographer.system).toContain('hard gate');
+    expect(cartographer.system).not.toContain('whole frontier in one round');
+  });
+
   it('defines the journeyman general-purpose worker in GUILD_AGENTS', () => {
     const journeyman = GUILD_AGENTS.journeyman!;
     expect(journeyman.mode).toBe('subagent');

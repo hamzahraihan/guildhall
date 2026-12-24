@@ -69,6 +69,13 @@ describe('plan prompt', () => {
     expect(prompt).toContain('every done command for review');
   });
 
+  it('paces the interview one question at a time with recommended options', () => {
+    expect(prompt).toContain('one question at a time');
+    expect(prompt).toContain('recommended option first');
+    expect(prompt).toContain('hard gate');
+    expect(prompt).not.toContain('whole frontier in one round');
+  });
+
   it('instructs validation and forbids executing', () => {
     expect(prompt).toContain('Validate before handing over');
     expect(prompt).toContain('no cycles');

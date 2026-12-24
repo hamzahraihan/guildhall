@@ -247,9 +247,12 @@ are never required.
 
 ### `/plan` and `/execute`
 
-- `/plan <name> <request>` interviews, writes `.guild/plans/<name>.md` with
-  one validated `guild-graph` block, warns on the default `writes: **`, and
-  shows every `done` command for review. It does not execute.
+- `/plan <name> <request>` interviews brainstorming-style: it classifies the
+  request, asks one question at a time through the question tool with the
+  recommended option first, and gets your approval of the design before
+  writing `.guild/plans/<name>.md` with one validated `guild-graph` block. It
+  self-reviews the plan, warns on the default `writes: **`, and shows every
+  `done` command for review. It does not execute.
 - `/execute <name>` loads that plan and drives it with
   `guild_graph`/`guild_report` (passing `plan: "<name>"`) until every node
   is terminal, then summarizes the outcome. An invalid plan stops with the
