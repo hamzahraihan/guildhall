@@ -5,9 +5,10 @@
  * description tokens.
  */
 import './fixture-home.ts';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import plugin from '../src/adapter/plugin.ts';
 import {
@@ -116,27 +117,47 @@ describe('bundled skills', () => {
     }
   });
 
-  it('drift guard: registered bundled set equals the skills/ directory listing', () => {
-    // Every bundled skills/<name>/SKILL.md on disk must be registered (and
-    // vice versa): adding a bundled directory without extending
+  it('drift guard: registered bundled set equals the plugin-owned skills/ directories', () => {
+    // Every plugin-owned skills/<name>/SKILL.md must be registered (and vice
+    // versa): adding a bundled directory without extending
     // BUNDLED_SKILL_NAMES / EMBEDDED_SKILLS in src/adapter/skills.ts fails
     // here, as does a registered name with no directory left behind it.
-    // The checkout's skills/ directory can also hold host-installed skills
-    // (symlinked in a primary checkout, materialized as real directories in
-    // a worktree); those are not this plugin's bundled skills, so they are
-    // not part of the drift comparison. Only the two known host-injected
-    // directories are excluded: filtering down to BUNDLED_SKILL_NAMES would
-    // hide a newly added bundled directory that nobody registered.
-    const HOST_INJECTED_SKILLS: readonly string[] = ['design-taste-frontend', 'taste-copywriting'];
-    const onDisk = readdirSync(DEFAULT_BUNDLED_SKILLS_DIR, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory() && existsSync(join(DEFAULT_BUNDLED_SKILLS_DIR, entry.name, 'SKILL.md')))
-      .map((entry) => entry.name)
-      .filter((name) => !HOST_INJECTED_SKILLS.includes(name))
-      .sort();
-    expect([...BUNDLED_SKILL_NAMES].sort()).toEqual(onDisk);
-    expect(loadBundledSkills().map((skill) => skill.name).sort()).toEqual(onDisk);
+    //
+    // Plugin-owned means tracked in the git index and not owned by the host
+    // skill manager (recorded in skills-lock.json, since host skills can be
+    // vendored into the tree). Reading the index instead of the working
+    // directory keeps the guard independent of checkout layout: host skills
+    // may be symlinked in a primary checkout, materialized as real
+    // directories in a worktree, or be different names altogether on a CI
+    // runner, and none of them count as bundled skills. Filtering down to
+    // BUNDLED_SKILL_NAMES would hide a newly added bundled directory that
+    // nobody registered.
+    const repoRoot = dirname(DEFAULT_BUNDLED_SKILLS_DIR);
+    const hostOwned = new Set<string>();
+    const lockfilePath = join(repoRoot, 'skills-lock.json');
+    if (existsSync(lockfilePath)) {
+      const lockfile = JSON.parse(readFileSync(lockfilePath, 'utf8')) as {
+        skills?: Record<string, unknown>;
+      };
+      for (const name of Object.keys(lockfile.skills ?? {})) hostOwned.add(name);
+    }
+    const tracked = execFileSync('git', ['ls-files', '--', 'skills'], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+    });
+    const owned = [
+      ...new Set(
+        tracked
+          .split(/\r?\n/)
+          .map((file) => /^skills\/([^/]+)\/SKILL\.md$/.exec(file.trim())?.[1])
+          .filter((name): name is string => name !== undefined && !hostOwned.has(name)),
+      ),
+    ].sort();
+    expect(owned.length).toBeGreaterThan(0);
+    expect([...BUNDLED_SKILL_NAMES].sort()).toEqual(owned);
+    expect(loadBundledSkills().map((skill) => skill.name).sort()).toEqual(owned);
     // Each directory's frontmatter name agrees with its directory name.
-    for (const name of onDisk) {
+    for (const name of owned) {
       const frontmatter = parseSkillFrontmatter(
         readFileSync(join(DEFAULT_BUNDLED_SKILLS_DIR, name, 'SKILL.md'), 'utf8'),
       );
