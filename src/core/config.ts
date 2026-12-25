@@ -395,6 +395,16 @@ const PRESET_ENTRY_KEYS = new Set([
 const BUILT_IN_AGENT_ID_SET = new Set(['guildmaster', 'scout', 'construct', 'journeyman', 'artificer', 'chronicler', 'cartographer', 'arbiter']);
 
 /**
+ * Reserved agent id: the host's built-in general agent is disabled while
+ * Guildhall is installed, so no config layer may register it (neither as
+ * built-in nor custom). Users are steered to the Guildhall agents instead.
+ */
+const RESERVED_AGENT_ID = 'general';
+
+const RESERVED_AGENT_ID_GUIDANCE =
+  'the built-in general agent is disabled while Guildhall is installed; use guildmaster for planning and dispatch or the journeyman subagent for general-purpose work';
+
+/**
  * Deprecated pre-rename agent ids and their replacements. Back-compat rule
  * for `agents.<old-id>` entries: a boolean or `{enabled, model, variant,
  * prompt, promptAppend}` object maps onto the new id (the new key wins when both are
@@ -993,6 +1003,13 @@ function validateConfigBody(
     for (const key of Object.keys(agents)) {
       const entry = agents[key];
       const basePath = `${p('agents')}.${key}`;
+      // The host's built-in general agent is reserved: reject any shape of
+      // agents.general in the base config and in every preset entry, with
+      // guidance to the Guildhall agents that cover its work.
+      if (key === RESERVED_AGENT_ID) {
+        issues.push(`${basePath}: agent id "general" is reserved: ${RESERVED_AGENT_ID_GUIDANCE}`);
+        continue;
+      }
       // Deprecated pre-rename ids (see LEGACY_AGENT_ID_ALIASES): warn naming
       // the old key. A `system`-bearing object falls through to the custom
       // definition validation below and registers under the old id; any

@@ -79,6 +79,7 @@ import {
   type Tier,
 } from '../core/types.ts';
 import { buildRunSummary, SUMMARY_SCHEMA_VERSION } from '../core/artifact.ts';
+import { GENERAL_AGENT_REFUSAL } from './agents.ts';
 import { isVariantRejection, stripVariantSuffix } from './model-variants.ts';
 import type { RunSummaryTrigger } from '../core/artifact.ts';
 import { mergeBranchOrder, resolveHeadSha, type GitWorkspace } from './workspace.ts';
@@ -401,6 +402,9 @@ export function registeredCustomAgentIds(
 ): ReadonlySet<string> {
   const ids = new Set<string>();
   for (const [id, definition] of Object.entries(customAgentsOf(config))) {
+    // The reserved general agent is never dispatchable, even if an injected
+    // resolved config carries a customAgents.general entry.
+    if (id === 'general') continue;
     if (definition.enabled !== false) ids.add(id);
   }
   return ids;
@@ -427,9 +431,10 @@ export function effectiveAgentSystem(
  * role alias dispatches the arbiter; construct and integrate run as construct
  * (mirrors the Guildmaster's node dispatch rule in agents.ts). Any other
  * (unknown) id falls back through the same mapping, so it lands on construct.
+ * The reserved `general` id is never treated as a registered custom agent.
  */
 export function agentForRole(role: string, customAgentIds?: Iterable<string>): string {
-  if (customAgentIds) {
+  if (role !== 'general' && customAgentIds) {
     const known =
       customAgentIds instanceof Set ? customAgentIds.has(role) : [...customAgentIds].includes(role);
     if (known) return role;
@@ -1600,7 +1605,12 @@ function taskTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
           const role = typeof input.role === 'string' && input.role ? input.role : 'construct';
           // Registered custom agent ids dispatch as themselves; the plan
           // roles keep their mapping and unknown ids fall back through it
-          // (agentForRole's default), never a dispatch-time rejection.
+          // (agentForRole's default). The reserved general agent is refused
+          // before any task record exists or a child session can spawn.
+          const agent = agentForRole(role, registeredCustomAgentIds(deps.guildhallConfig));
+          if (role === 'general' || agent === 'general') {
+            throw new Error(GENERAL_AGENT_REFUSAL);
+          }
           const tier =
             typeof input.tier === 'string' && input.tier ? input.tier : 'standard';
           if (tier !== 'fast' && tier !== 'standard' && tier !== 'deep') {
@@ -1629,7 +1639,7 @@ function taskTool(baseDeps: GuildToolDeps, state: ToolsState): GuildTool {
           const record: BackgroundTaskRecord = {
             taskId: id,
             role,
-            agent: agentForRole(role, registeredCustomAgentIds(deps.guildhallConfig)),
+            agent,
             tier: tier as Tier,
             prompt,
             state: 'running',

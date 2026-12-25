@@ -130,6 +130,15 @@ export function assertHostVersion(version: string): void {
 }
 
 /**
+ * Defense in depth for `guild_task`: the reserved `general` agent must never
+ * reach `session.create`, even if a hand-built or injected resolved config
+ * mapped a role onto it. Every other agent id (including custom agents) passes.
+ */
+export function assertTaskSpawnAgentAllowed(agent: string): void {
+  if (agent === 'general') throw new Error(GENERAL_AGENT_REFUSAL);
+}
+
+/**
  * Options read from the plugin's entry in opencode.json (PluginOptions is
  * free-form). These override `guildhall.jsonc` values for the same fields:
  * the opencode.json entry is the closest, most explicit configuration.
@@ -1407,6 +1416,7 @@ export default Plugin.define({
             prompt: string;
             parentSessionID?: string;
           }) => {
+            assertTaskSpawnAgentAllowed(input.agent);
             const info = await create({
               ...(input.parentSessionID ? { parentID: input.parentSessionID } : {}),
               agent: input.agent,
