@@ -26,6 +26,7 @@ interface MockHost {
   drafts: Map<string, Record<string, unknown>>;
   hooks: Map<string, (event: never) => unknown>;
   updates: string[];
+  removals: string[];
   context: Record<string, unknown>;
 }
 
@@ -36,6 +37,7 @@ function mockHost(root: string, seedGeneral: boolean): MockHost {
   }
   const hooks = new Map<string, (event: never) => unknown>();
   const updates: string[] = [];
+  const removals: string[] = [];
   const editor = {
     get: (id: string) => drafts.get(id),
     update: (id: string, fn: (agent: Record<string, unknown>) => void) => {
@@ -43,6 +45,10 @@ function mockHost(root: string, seedGeneral: boolean): MockHost {
       drafts.set(id, agent);
       fn(agent);
       updates.push(id);
+    },
+    remove: (id: string) => {
+      drafts.delete(id);
+      removals.push(id);
     },
   };
   const context = {
@@ -54,6 +60,7 @@ function mockHost(root: string, seedGeneral: boolean): MockHost {
         callback: (editor: {
           get(id: string): Record<string, unknown> | undefined;
           update(id: string, fn: (agent: Record<string, unknown>) => void): void;
+          remove(id: string): void;
         }) => void,
       ) => {
         callback(editor);
@@ -71,7 +78,7 @@ function mockHost(root: string, seedGeneral: boolean): MockHost {
     },
     shell: { hook: () => ({ dispose() {} }) },
   };
-  return { drafts, hooks, updates, context };
+  return { drafts, hooks, updates, removals, context };
 }
 
 const cleanups: Array<() => void> = [];
@@ -99,14 +106,15 @@ describe('built-in general agent restriction', () => {
     expect(GUILD_AGENTS.guildmaster!.system).toContain('journeyman');
   });
 
-  it('hides the host built-in general agent while Guildhall agents still register', async () => {
+  it('removes the host built-in general agent while Guildhall agents still register', async () => {
     const root = workspace();
     roots.push(root);
     const host = mockHost(root, true);
     const cleanup = (await plugin.setup(host.context as never)) as (() => void) | undefined;
     if (cleanup) cleanups.push(cleanup);
 
-    expect(host.drafts.get('general')?.hidden).toBe(true);
+    expect(host.drafts.has('general')).toBe(false);
+    expect(host.removals).toContain('general');
     for (const id of ['guildmaster', 'journeyman', 'scout', 'construct']) {
       const draft = host.drafts.get(id);
       expect(draft, `${id} registered`).toBeDefined();
