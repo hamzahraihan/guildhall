@@ -73,6 +73,12 @@ All notable changes to Guildhall are documented here, following
 
 ### Changed
 
+- Guildmaster is enforced as the host's default agent while enabled: the
+  agent transform calls `editor.default('guildmaster')` (guarded for hosts
+  whose editor lacks `default`), overriding the host default and re-applying
+  on transform replay/reload. Disabled Guildmaster leaves the host default
+  untouched, and the host's built-in `build`, `plan` and `explore` agents
+  remain available.
 - The host's built-in `general` agent is removed while Guildhall is active:
   the plugin removes the `general` agent registration (falling back to a
   trailing catch-all deny permission rule when the host editor lacks

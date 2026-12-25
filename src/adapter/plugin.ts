@@ -1607,6 +1607,14 @@ export default Plugin.define({
           });
         }
       }
+      // Guildmaster is enforced as the host's default agent while it is
+      // enabled: the transform sets editor.default('guildmaster') (guarded for
+      // older hosts/mocks without default()), and transform replay/reload
+      // re-applies it so the default stays in place. Disabled Guildmaster
+      // leaves the host default untouched; host built-ins stay available.
+      if (((currentAgents as Record<string, boolean>)['guildmaster'] ?? false) && typeof editor.default === 'function') {
+        editor.default('guildmaster');
+      }
     });
     // Bundled skills (interview/to-graph/handoff) register with the host
     // skill domain so agents can load them on demand. User skills shadow

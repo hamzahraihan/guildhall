@@ -173,7 +173,10 @@ host editor lacks remove), and any `subagent` call targeting `general` is
 refused. The `general` id is reserved in Guildhall config: `agents.general`
 cannot be defined. Guildmaster plans and dispatches (it denies edit and shell
 by design), and the Journeyman subagent handles general-purpose subagent work
-including edits and shell commands.
+including edits and shell commands. While Guildhall is active it also selects
+`guildmaster` as the host's default agent whenever Guildmaster is enabled,
+overriding the host default; the host's built-in `build`, `plan` and `explore`
+agents remain available.
 
 ### Install
 
