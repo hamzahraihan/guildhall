@@ -276,16 +276,26 @@ repo registers exactly eight built-ins (`GUILD_AGENTS`,
 
 | Agent | Where | Default |
 | --- | --- | --- |
-| Guildmaster | `src/adapter/agents.ts:50` | on |
+| Guildmaster | `src/adapter/agents.ts:50` | on — plans and dispatches; denies edit and shell by design |
 | Cartographer | `src/adapter/agents.ts:86` | on — `agents.cartographer` defaults true (`src/core/config.ts:132,1440`); `agents.cartographer: false` disables it and the Guildmaster covers `/plan` (`src/adapter/agents.ts:1-6`) |
 | Scout | `src/adapter/agents.ts:114` | on |
 | Construct | `src/adapter/agents.ts:147` | on |
-| Journeyman | `src/adapter/agents.ts:174` | on (general-purpose worker, `craft` skill) |
+| Journeyman | `src/adapter/agents.ts:174` | on (general-purpose worker including edits and shell commands, `craft` skill) |
 | Artificer | `src/adapter/agents.ts:194` | on (specialist; renamed from `designer` in 1.1.0, `CHANGELOG.md:42-44`) |
 | Chronicler | `src/adapter/agents.ts:214` | on (specialist; renamed from `observer`, same CHANGELOG entry) |
 | Arbiter | `src/adapter/agents.ts:236` | on — **sole default-on reviewer** (`src/adapter/agents.ts:2-4`; the old `reviewer` agent was removed in 1.1.0 and `agents.reviewer` aliases to `arbiter`, `CHANGELOG.md:45-47`) |
 
 Defaults: all eight built-ins are on (`src/core/config.ts:1432-1441`).
+
+- **Host built-in `general` agent — unavailable while Guildhall is active.**
+  Guildhall removes the host's built-in `general` agent registration during
+  the agent transform, falling back to a trailing catch-all deny permission
+  rule when the host editor lacks remove; the existing subagent
+  `execute.before` hook still refuses any `general` dispatch. The `general`
+  id is reserved in Guildhall configuration, so `agents.general` cannot be
+  defined. Guildmaster plans and dispatches (it denies edit and shell by
+  design), and Journeyman performs general-purpose subagent work including
+  edits and shell commands.
 
 - **Ranger / Lorekeeper — Not present.** Grep of `src/`, `skills/`,
   and config for `Ranger|Lorekeeper` returns no matches; there is no

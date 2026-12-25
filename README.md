@@ -167,10 +167,13 @@ denied), Artificer (UI/UX lane, edit-scoped within a node's write set,
 screenshots, `subagent` denied; its model is chosen with the per-agent
 `agents.chronicler.model` pin).
 
-While Guildhall is active the host's built-in `general` agent is hidden and
-blocked: use Guildmaster for primary work, or the Journeyman subagent as the
-general-purpose replacement (it is also refused from any parent agent's
-`subagent` call).
+While Guildhall is active the host's built-in `general` agent is removed from
+the agent registry (falling back to a trailing catch-all deny rule when the
+host editor lacks remove), and any `subagent` call targeting `general` is
+refused. The `general` id is reserved in Guildhall config: `agents.general`
+cannot be defined. Guildmaster plans and dispatches (it denies edit and shell
+by design), and the Journeyman subagent handles general-purpose subagent work
+including edits and shell commands.
 
 ### Install
 
