@@ -1583,14 +1583,29 @@ export default Plugin.define({
           agent.hidden = true;
         });
       }
-      // While Guildhall is active the host's built-in general agent is
-      // hidden: Guildmaster replaces it for primary work and Journeyman for
-      // ad-hoc subagents. Guard get(): older hosts/mocks implement only
-      // update, and update() would create a missing agent if called blindly.
+      // While Guildhall is active the host's built-in general agent is removed:
+      // Guildmaster replaces it for primary work and Journeyman for ad-hoc
+      // subagents. Guard get(): older hosts/mocks implement only update, and
+      // update() would create a missing agent if called blindly. When the
+      // editor cannot remove, append a trailing catch-all deny (last-match-wins)
+      // so general stays unusable while preserving its existing rules.
       if (typeof editor.get === 'function' && editor.get('general')) {
-        editor.update('general', (agent) => {
-          agent.hidden = true;
-        });
+        if (typeof editor.remove === 'function') {
+          editor.remove('general');
+        } else {
+          editor.update('general', (agent) => {
+            const permissions = Array.isArray(agent.permissions)
+              ? (agent.permissions as { action: string; resource: string; effect: string }[])
+              : [];
+            const last = permissions.at(-1);
+            const hasCatchAll =
+              last?.action === '*' && last?.resource === '*' && last?.effect === 'deny';
+            agent.permissions = [
+              ...permissions,
+              ...(hasCatchAll ? [] : [{ action: '*', resource: '*', effect: 'deny' }]),
+            ] as never;
+          });
+        }
       }
     });
     // Bundled skills (interview/to-graph/handoff) register with the host
