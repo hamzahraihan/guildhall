@@ -750,15 +750,79 @@ describe('adapter tools', () => {
         expect(host.drafts.get('arbiter')?.['model']).toEqual({ providerID: 'acme', id: 'no-field', variant: 'high' });
         // Model absent from the catalog entirely: preserved (fail-open).
         expect(host.drafts.get('guildmaster')?.['model']).toEqual({ providerID: 'acme', id: 'mystery', variant: 'high' });
-        // The drop is visible, never silent: one warn + one warning toast.
+        // The rewrite is visible, never silent: one warn + one warning toast.
         expect(
           warn.mock.calls.some(
             ([line]) =>
-              String(line).includes('dropped unsupported model variant') &&
+              String(line).includes('unsupported model variant(s) rewritten') &&
               String(line).includes('acme/no-variants#high -> acme/no-variants'),
           ),
         ).toBe(true);
-        expect(host.toasts.filter((toast) => toast.message.includes('dropped unsupported model variant'))).toHaveLength(1);
+        expect(host.toasts.filter((toast) => toast.message.includes('unsupported model variant(s) rewritten'))).toHaveLength(1);
+      } finally {
+        cleanup?.();
+        warn.mockRestore();
+      }
+    }, 30_000);
+
+    it('demotes an unsupported variant to the nearest lower supported ladder variant at setup', async () => {
+      const { root } = fixture();
+      writeFileSync(
+        join(root, '.opencode', 'guildhall.jsonc'),
+        JSON.stringify({
+          integrations: { sandbox: 'off' },
+          agents: {
+            // max -> xhigh: nearest supported rung below max.
+            guildmaster: { model: 'acme/xl#max' },
+            // max -> high: xhigh and medium unsupported, skipped.
+            scout: { model: 'acme/gap#max' },
+            // low on a max-only model: no lower supported rung -> bare.
+            construct: { model: 'acme/onlymax#low' },
+            // Off-ladder variant id cannot be ranked -> bare.
+            arbiter: { model: 'acme/known#turbo' },
+          },
+          presets: { default: {} },
+        }),
+        'utf8',
+      );
+      const zeroCost = [{ input: 0, output: 0, cache: { read: 0, write: 0 } }];
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const host = pricingHost(root, {
+        model: {
+          list: async () => ({
+            data: [
+              {
+                providerID: 'acme',
+                id: 'xl',
+                cost: zeroCost,
+                variants: [{ id: 'low' }, { id: 'medium' }, { id: 'high' }, { id: 'xhigh' }],
+              },
+              { providerID: 'acme', id: 'gap', cost: zeroCost, variants: [{ id: 'low' }, { id: 'high' }] },
+              { providerID: 'acme', id: 'onlymax', cost: zeroCost, variants: [{ id: 'max' }] },
+              { providerID: 'acme', id: 'known', cost: zeroCost, variants: [{ id: 'low' }, { id: 'high' }] },
+            ],
+          }),
+        },
+      });
+      const cleanup = (await plugin.setup(host.context as never)) as (() => void) | undefined;
+      try {
+        expect(host.drafts.get('guildmaster')?.['model']).toEqual({ providerID: 'acme', id: 'xl', variant: 'xhigh' });
+        expect(host.drafts.get('scout')?.['model']).toEqual({ providerID: 'acme', id: 'gap', variant: 'high' });
+        expect(host.drafts.get('construct')?.['model']).toEqual({ providerID: 'acme', id: 'onlymax' });
+        expect(host.drafts.get('arbiter')?.['model']).toEqual({ providerID: 'acme', id: 'known' });
+        expect(
+          warn.mock.calls.some(
+            ([line]) =>
+              String(line).includes('unsupported model variant(s) rewritten') &&
+              String(line).includes('acme/xl#max -> acme/xl#xhigh'),
+          ),
+        ).toBe(true);
+        const toasts = host.toasts.filter((toast) =>
+          toast.message.includes('unsupported model variant(s) rewritten'),
+        );
+        expect(toasts).toHaveLength(1);
+        expect(toasts[0]?.message).toContain('acme/gap#max -> acme/gap#high');
+        expect(toasts[0]?.message).toContain('acme/onlymax#low -> acme/onlymax');
       } finally {
         cleanup?.();
         warn.mockRestore();
@@ -802,7 +866,14 @@ describe('adapter tools', () => {
           text: JSON.stringify({
             tiers: {
               standard: {
-                models: ['acme/no-variants#high', 'acme/no-variants', 'acme/supports#high', 'acme/mystery#high'],
+                models: [
+                  'acme/no-variants#high',
+                  'acme/no-variants',
+                  'acme/supports#high',
+                  'acme/mystery#high',
+                  'acme/ladder#max',
+                  'acme/ladder#xhigh',
+                ],
               },
             },
             // Neutralize the auto-active built-in default: this test strips
@@ -814,6 +885,8 @@ describe('adapter tools', () => {
               // Agent-level variant on a supporting model survives the strip.
               scout: { model: 'acme/supports', variant: 'high' },
               arbiter: { model: ['acme/no-variants#high', 'acme/no-variants', 'acme/supports#low'] },
+              // Chain mixing a demoted head and a dropped fallback.
+              guildmaster: { model: ['acme/ladder#max', 'acme/no-variants#low'] },
               'custom-x': {
                 description: 'X helper.',
                 system: 'You are X.',
@@ -833,27 +906,40 @@ describe('adapter tools', () => {
       const supported = new Map<string, ReadonlySet<string>>([
         ['acme/no-variants', new Set<string>()],
         ['acme/supports', new Set(['high', 'low'])],
+        ['acme/ladder', new Set(['low', 'medium', 'high', 'xhigh'])],
       ]);
       const { config: strippedConfig, stripped } = stripUnsupportedVariantsFromConfig(config, supported);
 
+      // The duplicate ladder entries collapse to the demoted variant.
       expect(strippedConfig.tiers.standard.models).toEqual([
         'acme/no-variants',
         'acme/supports#high',
         'acme/mystery#high',
+        'acme/ladder#xhigh',
       ]);
       expect(strippedConfig.agentModels.construct).toBe('acme/no-variants');
       expect(strippedConfig.agentModelChains?.['construct']).toEqual(['acme/no-variants']);
       expect(strippedConfig.agentModels.scout).toBe('acme/supports#high');
       expect(strippedConfig.agentModelChains?.['arbiter']).toEqual(['acme/no-variants', 'acme/supports#low']);
       expect(strippedConfig.agentModels.arbiter).toBe(strippedConfig.agentModelChains?.['arbiter']?.[0]);
+      expect(strippedConfig.agentModelChains?.['guildmaster']).toEqual(['acme/ladder#xhigh', 'acme/no-variants']);
+      expect(strippedConfig.agentModels.guildmaster).toBe(strippedConfig.agentModelChains?.['guildmaster']?.[0]);
+      expect(strippedConfig.agentModels.guildmaster).toBe('acme/ladder#xhigh');
       expect(strippedConfig.customAgents['custom-x']?.model).toBe('acme/no-variants');
       expect(strippedConfig.customAgents['custom-x']?.variant).toBeUndefined();
       expect(strippedConfig.customAgents['custom-y']?.model).toBe('acme/supports#high');
       expect(strippedConfig.customAgents['custom-y']?.variant).toBe('high');
       expect(stripped.some((entry) => entry.from === 'acme/no-variants#high' && entry.to === 'acme/no-variants')).toBe(true);
+      expect(stripped).toContainEqual({
+        path: 'tiers.standard.models[4]',
+        from: 'acme/ladder#max',
+        to: 'acme/ladder#xhigh',
+      });
       // Never mutates the shared cached candidate.
       expect(config.tiers.standard.models[0]).toBe('acme/no-variants#high');
+      expect(config.tiers.standard.models[4]).toBe('acme/ladder#max');
       expect(config.agentModels.construct).toBe('acme/no-variants#high');
+      expect(config.agentModels.guildmaster).toBe('acme/ladder#max');
       expect(config.customAgents['custom-x']?.variant).toBe('low');
 
       // A learned runtime rejection drops even a catalog-miss variant.

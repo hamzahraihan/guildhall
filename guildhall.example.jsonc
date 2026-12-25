@@ -100,8 +100,9 @@
     // none — see the scout's per-model inventory). Config resolution gives
     // each bare fallback the HEAD's variant by inheritance (never a
     // middle entry's), so the fallbacks dispatch with the head variant
-    // too; an unsupported one is dropped to the host default by the
-    // adapter's catalog strip. That is why this preset does NOT use the
+    // too; an unsupported one is demoted to the nearest lower supported
+    // variant, or dropped to the host default, by the adapter's catalog
+    // rewrite. That is why this preset does NOT use the
     // agent-level "variant" form: it would apply to every entry lacking
     // its own, which is the same outcome but less explicit about where
     // the variant comes from. (This is only the preset's assignment

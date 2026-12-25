@@ -7,17 +7,28 @@
  * A bare ref (`provider/model`, no `#variant` suffix) is the host default
  * — there is no literal `#auto` special case in the host schema (the
  * variant id is an opaque branded string), and a variant-less model would
- * reject `#auto` too. "Drop the variant" therefore always means rewriting
- * to the bare ref, never to `#auto`.
+ * reject `#auto` too.
  *
  * Catalog rule: the supported-variant map only carries entries for models
  * whose catalog entry actually carried a `variants` field (an empty array
- * is authoritative: the model supports NO variants). A model missing from
+ * is authoritative: the model supports NO variants). For a catalog-known
+ * model, an unsupported requested variant rewrites to the nearest LOWER
+ * supported variant on the canonical ladder (e.g. `max` -> `xhigh`), and
+ * only when no lower ladder variant is supported — or the requested variant
+ * is off the ladder — to the bare host-default ref. A model missing from
  * the map — unknown model, field absent, or the whole catalog unavailable
  * — is a catalog miss and fail-open: its configured variant is kept
  * untouched (the reactive backstop in dispatch.ts/plugin.ts then covers a
- * host rejection).
+ * host rejection, stripping to bare).
  */
+
+/**
+ * Canonical variant ladder. Host-defined variant ids are opaque branded
+ * strings with no ordering metadata in the host schema, so the ladder order
+ * is hardcoded here; ids off this list cannot be ranked and fall to the
+ * bare ref.
+ */
+const VARIANT_LADDER = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 
 /** Split a `provider/model#variant` ref at the first `#`. */
 function splitVariantRef(ref: string): { bare: string; variant?: string } {
@@ -50,11 +61,37 @@ export function applyVariantStripSet<T extends string>(
 }
 
 /**
- * Drop an unsupported `#variant` suffix, returning the bare host-default
- * ref. Rules: a ref in the runtime strip-set always drops; a catalog-known
- * model (present in `supportedVariants`, empty set included) drops any
- * configured variant it does not define; a supported variant keeps; a
- * catalog miss (model absent from the map) keeps untouched (fail-open).
+ * Nearest lower supported ladder variant below the requested `variant`
+ * (skipping unsupported rungs and refs rejected at runtime), or `undefined`
+ * when the requested variant is off the ladder or no lower rung is usable.
+ */
+function lowerSupportedVariant(
+  bare: string,
+  variant: string,
+  supported: ReadonlySet<string>,
+  strippedRefs?: ReadonlySet<string>,
+): string | undefined {
+  const index = (VARIANT_LADDER as readonly string[]).indexOf(variant);
+  if (index < 0) return undefined;
+  for (let i = index - 1; i >= 0; i -= 1) {
+    const candidate = VARIANT_LADDER[i];
+    if (candidate === undefined) continue;
+    if (!supported.has(candidate)) continue;
+    if (strippedRefs?.has(`${bare}#${candidate}`)) continue;
+    return candidate;
+  }
+  return undefined;
+}
+
+/**
+ * Rewrite an unsupported `#variant` suffix, returning a ref the host model
+ * catalog supports. Rules: a ref in the runtime strip-set always drops to
+ * the bare ref; a catalog-known model (present in `supportedVariants`,
+ * empty set included) keeps a supported variant, demotes an unsupported one
+ * to the nearest lower supported ladder variant (e.g. `max` -> `xhigh`),
+ * and falls to the bare host-default ref when no lower ladder variant is
+ * supported or the variant is off the ladder; a catalog miss (model absent
+ * from the map) keeps untouched (fail-open).
  */
 export function stripUnsupportedVariant(
   ref: string,
@@ -66,7 +103,9 @@ export function stripUnsupportedVariant(
   if (strippedRefs?.has(ref)) return bare;
   const supported = supportedVariants?.get(bare);
   if (supported === undefined) return ref;
-  return supported.has(variant) ? ref : bare;
+  if (supported.has(variant)) return ref;
+  const lower = lowerSupportedVariant(bare, variant, supported, strippedRefs);
+  return lower === undefined ? bare : `${bare}#${lower}`;
 }
 
 /** Host wordings for "that variant does not exist on this model". */

@@ -371,7 +371,7 @@ export async function readModelCatalog(context: unknown): Promise<ModelCatalog> 
   return { pricing, variants };
 }
 
-/** One dropped unsupported variant: where it was configured, and the rewrite applied. */
+/** One rewritten unsupported variant: where it was configured, and the rewrite applied (a lower supported ladder variant or the bare host-default ref). */
 export interface StrippedModelVariant {
   readonly path: string;
   readonly from: string;
@@ -379,17 +379,19 @@ export interface StrippedModelVariant {
 }
 
 /**
- * Proactive variant strip at the config choke point: return a COPY of the
- * resolved config with every unsupported `#variant` dropped to the bare
- * host-default ref, plus the list of strips applied. The candidate is
+ * Proactive variant rewrite at the config choke point: return a COPY of the
+ * resolved config with every unsupported `#variant` rewritten — to the
+ * nearest lower supported ladder variant (`minimal < low < medium < high <
+ * xhigh < max`) when the catalog-known model defines one, else to the bare
+ * host-default ref — plus the list of rewrites applied. The candidate is
  * NEVER mutated (`loadGuildhallConfig` caches and shares it): tiers,
  * `agentModels` heads, `agentModelChains`, and custom-agent definitions
  * (model, and the inert agent-level `variant` when the model's catalog
  * entry does not define it) are rewritten on the copy; lists are deduped
- * after stripping and each head is re-derived as its chain's `[0]`, so
+ * after rewriting and each head is re-derived as its chain's `[0]`, so
  * `heads == chain[0]` is preserved. Catalog misses keep their variant
- * untouched (fail-open). A ref in the runtime strip-set also drops, even
- * for a catalog-miss model.
+ * untouched (fail-open). A ref in the runtime strip-set still drops to the
+ * bare host-default ref, even for a catalog-miss model.
  */
 export function stripUnsupportedVariantsFromConfig(
   candidate: GuildhallConfig,
@@ -436,7 +438,8 @@ export function stripUnsupportedVariantsFromConfig(
     }
     // The agent-level `variant` is inert at registration (already folded
     // into the model head), but keep it consistent: drop it when the
-    // model's catalog entry (or the runtime strip-set) rejects it.
+    // model's catalog entry (or the runtime strip-set) does not define it.
+    // The `definition.model` ref itself already demotes or drops above.
     if (definition.variant !== undefined && typeof definition.model === 'string') {
       const bare = stripVariantSuffix(definition.model);
       const supported = supportedVariants?.get(bare);
@@ -1204,12 +1207,15 @@ export default Plugin.define({
     let lastPricingInput = '';
     /**
      * One catalog read serves pricing visibility AND the proactive
-     * variant strip. Returns a sanitized COPY of the candidate (never the
-     * shared cached config itself) with unsupported variants dropped to
+     * variant rewrite. Returns a sanitized COPY of the candidate (never the
+     * shared cached config itself) with unsupported variants rewritten to
+     * the nearest lower supported ladder variant or, when none is usable,
      * the bare host-default ref; callers derive every holder (agent
      * toggles/models, custom agents, tier chains, the tools' config) from
-     * the copy at setup and on each poll. Strip and pricing warnings are
-     * deduped by signature so a poll cadence never spams either.
+     * the copy at setup and on each poll. Rewrite and pricing warnings are
+     * deduped by signature so a poll cadence never spams either. The
+     * runtime variant-rejection backstop is separate: it still strips a
+     * learned rejected ref to bare.
      *
      * `reuse` skips the `model.list()` call on a tick whose pricing input
      * signature is unchanged: the report is recomputed from the last
@@ -1242,7 +1248,7 @@ export default Plugin.define({
           const stripSignature = JSON.stringify(strippedResult.stripped);
           if (stripSignature !== lastVariantStripSignature) {
             lastVariantStripSignature = stripSignature;
-            const message = `dropped unsupported model variant(s) to the host default: ${strippedResult.stripped
+            const message = `unsupported model variant(s) rewritten: ${strippedResult.stripped
               .map((entry) => `${entry.from} -> ${entry.to} (${entry.path})`)
               .join(', ')}`;
             console.warn(`[guildhall] ${message}`);

@@ -71,6 +71,18 @@ All notable changes to Guildhall are documented here, following
   degrades to the mouse-only picker that cycles to the next preset on
   click.
 
+### Changed
+
+- Unsupported model variants now rewrite to the nearest lower supported
+  variant on the host ladder (`minimal < low < medium < high < xhigh < max`;
+  the ladder order is hardcoded because the host schema carries no variant
+  ordering metadata) before falling back to the bare host-default ref when
+  no lower variant is supported or the variant is off the ladder. Together
+  with the existing warning/toast at setup and on every poll, a configured
+  `#max` on a model lacking `max` becomes `#xhigh` (or the next supported
+  rung) instead of losing the variant outright. Catalog-miss fail-open and
+  the runtime rejection backstop (strip to bare) are unchanged.
+
 ### Fixed
 
 - The sidebar agent-row model label now keeps the model variant: a session

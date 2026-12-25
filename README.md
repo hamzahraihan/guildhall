@@ -298,8 +298,9 @@ run as the Guildmaster.
 - `/preset validate` checks the whole preset map without starting a run:
   unknown active name, an `extends` naming an undefined preset, `extends`
   cycles, invalid entries, and model pins whose variant is not in the host
-  model catalog (the same `model.list()` catalog the adapter uses to strip
-  unsupported variants). It reports nothing when everything is sound.
+  model catalog (the same `model.list()` catalog the adapter uses to
+  resolve unsupported variants). It reports nothing when everything is
+  sound.
 - `/preset export <name>` prints one preset as a standalone JSONC snippet -
   a comment header (name, source, `extends` chain) over a `presets` object
   holding the folded body - so you can share it or paste it back to fork it
@@ -540,9 +541,10 @@ agent its job variant on its verified head (`opencode/muse-ember-1.1-free`),
 and every fallback entry is written as a bare plain string with no
 `#variant` suffix. Config resolution gives each bare fallback the head's
 variant by inheritance, so the fallbacks dispatch with it too (unsupported
-ones are dropped to the host default by the adapter's catalog strip); the
-preset deliberately uses no agent-level `variant`, since inheritance already
-covers the fallbacks and the head form says where the variant comes from.
+ones are demoted to the nearest lower supported variant, or dropped to the
+host default, by the adapter's catalog rewrite); the preset deliberately
+uses no agent-level `variant`, since inheritance already covers the
+fallbacks and the head form says where the variant comes from.
 Slim's `council` agent has no Guildhall equivalent and is omitted, as is
 `cartographer` (no slim equivalent, and no head model chosen yet). Slim
 `fallback.maxRetries: 6` maps to `caps.maxAttempts: 6`. Slim per-agent
@@ -643,10 +645,11 @@ are verified **for the heads only**, expressed with the per-entry
 `{id, variant}` form on the first entry. Every fallback entry is written as
 a bare plain string with no `#variant` suffix — the fallback models'
 variant support is unverified (several define none) — and resolution gives
-each of them the head's variant by inheritance; the adapter's catalog strip
-then drops an unsupported one to the host default. The preset uses no
-agent-level `variant` (inheritance already covers the fallbacks, and the
-head form states where the variant comes from):
+each of them the head's variant by inheritance; the adapter's catalog
+rewrite then demotes an unsupported one to the nearest lower supported
+variant, or drops it to the host default. The preset uses no agent-level
+`variant` (inheritance already covers the fallbacks, and the head form
+states where the variant comes from):
 
 | Agent | Head variant (entry form) | Fallbacks |
 | --- | --- | --- |
@@ -663,8 +666,12 @@ preset: no variant, pending a head model — never faked. Where a model
 defines no variants, omit the variant for that agent/entry instead of
 guessing one.
 
-**Unsupported variants are dropped to the host default:** the installed
-host schema's canonical parser
+**Unsupported variants are demoted, then dropped:** the canonical variant
+ladder is `minimal < low < medium < high < xhigh < max`. That order is
+Guildhall's assumption: the host schema carries no variant ordering
+metadata (variant ids are opaque branded strings), so ids off this list
+cannot be ranked and fall to the bare ref. The installed host schema's
+canonical parser
 (`node_modules/@opencode/schema/dist/model.js:18-32`, `Model.Ref.parse`)
 splits any non-empty `#variant` into `{providerID, id, variant}`, so a
 variant the model does not define is not a config-load error — but at
@@ -673,11 +680,14 @@ variant.`). Guildhall therefore maintains the host model catalog
 (`model.list()`, the same single setup call used for pricing): when the
 catalog entry for a configured `provider/model` carries a `variants`
 field and the configured variant is not in it (an empty `variants: []`
-means the model defines **no** variants), the `#variant` suffix is
-dropped to the bare ref — the host default — at setup and on every
-config poll, rewritten on an in-memory copy of the resolved config
-(tier chains, agent-model heads/chains, and custom-agent models;
-your file is never edited), with a warning and toast naming each drop.
+means the model defines **no** variants), an unsupported `#variant` is
+rewritten to the nearest lower supported variant on the ladder (e.g.
+`max` -> `xhigh`, or `max` -> `high` when `xhigh` is not defined); if no
+lower ladder variant is supported (or the variant is off the ladder) it
+falls to the bare ref — the host default. This happens at setup and on
+every config poll, rewritten on an in-memory copy of the resolved config
+(tier chains, agent-model heads/chains, and custom-agent models; your
+file is never edited), with a warning and toast naming each rewrite.
 There is no `#auto` variant: the bare ref *is* the host default, and a
 variant-less model would reject a literal `#auto` too. If the catalog
 does not know the model (or the entry has no `variants` field, or the
@@ -686,8 +696,8 @@ catalog is unavailable), the configured variant is kept untouched
 backstop strips the suffix to bare, learns it for the rest of the
 process, and retries the same model/entry without consuming a fallback
 chain entry. Assign variants only where verified; an accidental
-unsupported one now degrades to the host default instead of looping
-failed dispatches.
+unsupported one now degrades to a lower supported variant or the host
+default instead of looping failed dispatches.
 
 Live reload: the plugin re-reads `guildhall.jsonc` every ~2 s and applies
 agent toggles/model pins and per-agent model chains (via `agent.reload()`), the `preset` selector,
@@ -716,8 +726,8 @@ run seeded afterwards records `degradation(paid_model_configured)` /
 and in `summary.json`). The pricing classification itself is visibility only:
 nothing is filtered, rejected or rewritten for cost reasons, so a paid model
 still dispatches (the one rewrite on this path is the unsupported-variant
-drop to the host default described under "Model variants" above, driven by
-the same `model.list()` catalog). There is no config toggle and
+rewrite — demotion or drop — described under "Model variants" above, driven
+by the same `model.list()` catalog). There is no config toggle and
 no schema key.
 
 **Trust gate (opt-in).** `guild_graph status` reports per-bucket one-shot
