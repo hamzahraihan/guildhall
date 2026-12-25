@@ -73,12 +73,15 @@ All notable changes to Guildhall are documented here, following
 
 ### Changed
 
-- The host's built-in `general` agent is hidden and blocked while Guildhall is
-  active: the plugin hides the `general` agent draft, Guildmaster denies
-  `subagent`/`general`, its prompt points ad-hoc work at Journeyman, and the
-  existing subagent `execute.before` hook refuses any dispatch targeting
-  `general`. Use Guildmaster for primary work and Journeyman for subagent
-  delegation.
+- The host's built-in `general` agent is removed while Guildhall is active:
+  the plugin removes the `general` agent registration (falling back to a
+  trailing catch-all deny permission rule when the host editor lacks
+  remove), Guildmaster denies `subagent`/`general` and its prompt points
+  ad-hoc work at Journeyman, and the existing subagent `execute.before` hook
+  refuses any dispatch targeting `general`. The `general` id is reserved in
+  Guildhall config, so `agents.general` cannot be defined. Guildmaster plans
+  and dispatches (it denies edit and shell by design), and Journeyman handles
+  general-purpose subagent work including edits and shell commands.
 - Unsupported model variants now rewrite to the nearest lower supported
   variant on the host ladder (`minimal < low < medium < high < xhigh < max`;
   the ladder order is hardcoded because the host schema carries no variant
