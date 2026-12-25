@@ -372,6 +372,7 @@ describe('adapter tools', () => {
       { action: 'read', resource: '*.env.*', effect: 'ask' },
       { action: 'read', resource: '*.env.example', effect: 'allow' },
       { action: 'edit', resource: '*', effect: 'deny' },
+      { action: 'subagent', resource: 'general', effect: 'deny' },
       { action: 'shell', resource: '*', effect: 'deny' },
     ]);
     expect(guildmaster.permissions!.at(-1)).toEqual({ action: 'shell', resource: '*', effect: 'deny' });

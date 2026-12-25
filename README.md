@@ -167,6 +167,11 @@ denied), Artificer (UI/UX lane, edit-scoped within a node's write set,
 screenshots, `subagent` denied; its model is chosen with the per-agent
 `agents.chronicler.model` pin).
 
+While Guildhall is active the host's built-in `general` agent is hidden and
+blocked: use Guildmaster for primary work, or the Journeyman subagent as the
+general-purpose replacement (it is also refused from any parent agent's
+`subagent` call).
+
 ### Install
 
 The package is published on npm as `@hamzahraihan/guildhall`. Register it

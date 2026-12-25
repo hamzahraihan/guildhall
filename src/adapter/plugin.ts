@@ -91,7 +91,7 @@ import {
   gateShellToolCall,
   truncateToolResult,
 } from './shell.ts';
-import { GUILD_AGENTS } from './agents.ts';
+import { GENERAL_AGENT_REFUSAL, GUILD_AGENTS } from './agents.ts';
 import {
   defaultUserSkillDirectories,
   discoverUserSkillNames,
@@ -1573,6 +1573,15 @@ export default Plugin.define({
           agent.hidden = true;
         });
       }
+      // While Guildhall is active the host's built-in general agent is
+      // hidden: Guildmaster replaces it for primary work and Journeyman for
+      // ad-hoc subagents. Guard get(): older hosts/mocks implement only
+      // update, and update() would create a missing agent if called blindly.
+      if (typeof editor.get === 'function' && editor.get('general')) {
+        editor.update('general', (agent) => {
+          agent.hidden = true;
+        });
+      }
     });
     // Bundled skills (interview/to-graph/handoff) register with the host
     // skill domain so agents can load them on demand. User skills shadow
@@ -2359,7 +2368,11 @@ export default Plugin.define({
         }
         if (event.tool !== 'subagent') return;
         const input = event.input as Record<string, unknown> | null;
-        if (!input || typeof input.prompt !== 'string') return;
+        if (!input) return;
+        // The host's built-in general agent is replaced by the Guildhall
+        // roster while the plugin is active: refuse it from any parent agent.
+        if (input.agent === 'general') throw new Error(GENERAL_AGENT_REFUSAL);
+        if (typeof input.prompt !== 'string') return;
         // A `guild_task` brief handed to the subagent tool by hand takes the
         // same path: parseBackgroundTaskPrompt recognises the ad-hoc marker
         // and otherwise the prompt is a run-graph node brief.

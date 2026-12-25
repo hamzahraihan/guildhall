@@ -21,6 +21,10 @@ export interface GuildAgentPermission {
   readonly effect: 'allow' | 'deny' | 'ask';
 }
 
+/** Message returned when a caller tries to dispatch the host's built-in general agent. */
+export const GENERAL_AGENT_REFUSAL =
+  'The built-in general agent is disabled while Guildhall is installed. Use guildmaster for primary work, or the journeyman subagent for general-purpose delegation.';
+
 /**
  * Host default permissions (schema agent defaults in the host), repeated
  * verbatim under each agent's own rules following the OMO-slim precedent.
@@ -60,6 +64,7 @@ export const GUILD_AGENTS: Readonly<Record<string, GuildAgentConfig>> = {
       'and whose prompt is that brief. Dispatch every dispatchable node before waiting.',
       'Workers report their own result with guild_report; use guild_report yourself only if',
       'a worker cannot. Never edit files yourself: that is the nodes\' job.',
+      'Never dispatch the built-in general agent; use the journeyman subagent for ad-hoc work.',
       'Read dynamic state from tool results, never assume it. Finish when guild_graph status',
       'shows every node done, skipped or failed, and summarize the evidence.',
       'If a node shows failed (provider) with attempts left, call guild_graph next again and',
@@ -80,6 +85,7 @@ export const GUILD_AGENTS: Readonly<Record<string, GuildAgentConfig>> = {
     permissions: [
       ...HOST_DEFAULT_PERMISSIONS,
       { action: 'edit', resource: '*', effect: 'deny' },
+      { action: 'subagent', resource: 'general', effect: 'deny' },
       { action: 'shell', resource: '*', effect: 'deny' },
     ],
   },
